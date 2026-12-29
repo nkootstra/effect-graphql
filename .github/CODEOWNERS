@@ -1,0 +1,3 @@
+# Package scripts, compiler settings and test configuration all decide what the
+# checks do, so every file needs an owner's review.
+* @nkootstra
