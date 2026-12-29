@@ -64,6 +64,16 @@ GraphQL.js is pinned as a second opinion. If it disagrees with a case, the speci
 
 Every night a workflow builds the newest GraphQL.js commit and runs the same cases with it. It does not block pull requests. To repeat a run, use the command in its report. It checks out the same commit of this repository and sets `UPSTREAM_SHA`. A difference is a reason to read the upstream change, not to change an expected result. When the run warns that a specification published a new edition, a maintainer opens an issue to review its changed rules, the cases, the migration and the compatibility.
 
+## Changesets and releases
+
+A change that users receive needs a changeset. Run `pnpm exec changeset`, choose the version step, and describe what changes, who is affected and how to migrate. Changes to tests, scripts or documentation outside the package need none; say so in the pull request. If a change to the package has no effect for users, such as a newer development dependency, run `pnpm exec changeset --empty` and write the reason in that file.
+
+A release has its own pull request, with only the result of `pnpm exec changeset version`. `check:changeset` repeats that command on the base and compares every file. The first beta also needs `pnpm exec changeset pre enter beta` before that command, and the first stable release `pnpm exec changeset pre exit`.
+
+Before 1.0.0, a patch release is a compatible fix. A minor release adds features or breaks something, with migration notes. A beta gets the npm tag `beta`, a release candidate `rc`, and only a stable version `latest`.
+
+**Publishing is disabled.** The `Publish` workflow builds and verifies an archive, and stops there. `scripts/release/policy.json` lists the versions and tags that may be published. Enabling it is a reviewed change that maintainers make for a real release, after they set up the protected `npm` environment and trusted publishing on npm. There is no npm token in this repository, and none may be added.
+
 ## Opening a pull request
 
 Maintainers and automated agents open every pull request with `pr:create`, including drafts, documentation and release changes:

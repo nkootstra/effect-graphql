@@ -12,15 +12,8 @@ import { tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { checkConsumer } from "./package/consumer.ts"
-import { inspectTarball, integrityOf } from "./package/tarball.ts"
+import { inspectTarball, integrityOf, type PackRecord, recordName } from "./package/tarball.ts"
 
-interface PackRecord {
-  readonly commit: string
-  readonly filename: string
-  readonly integrity: string
-}
-
-const recordName = "pack-record.json"
 const root = process.cwd()
 const library = join(root, "packages/graphql")
 

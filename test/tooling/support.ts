@@ -6,8 +6,10 @@ import { onTestFinished } from "vitest"
 
 export const repositoryRoot = join(import.meta.dirname, "../..")
 
-/** Tests must not read the developer's Git identity, hooks or signing setup, nor write to a CI job's summary. */
-const isolatedEnv = {
+/** Tests must not read the developer's Git identity, hooks or signing setup, their npm token, nor write to a CI job's summary. */
+const isolatedEnv: Readonly<Record<string, string | undefined>> = {
+  NPM_TOKEN: undefined,
+  NODE_AUTH_TOKEN: undefined,
   GITHUB_STEP_SUMMARY: "",
   GITHUB_OUTPUT: "",
   GIT_CONFIG_GLOBAL: "/dev/null",

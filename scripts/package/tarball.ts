@@ -47,6 +47,15 @@ const credentials = [
 /** A home directory or a source file: a path from the machine of the author ended up in the archive. */
 const localPath = /(\/Users|\/home|\\Users)[/\\]+[^\s/\\]|packages[/\\]+graphql[/\\]+(src|dist)\b/
 
+/** Written next to an archive, so that a later step can recognize it. */
+export interface PackRecord {
+  readonly commit: string
+  readonly filename: string
+  readonly integrity: string
+}
+
+export const recordName = "pack-record.json"
+
 /** The value npm records for an archive, in the format of `dist.integrity`. */
 export const integrityOf = (tarball: string): string =>
   `sha512-${createHash("sha512").update(readFileSync(tarball)).digest("base64")}`
