@@ -1,11 +1,230 @@
-import type * as Api from "../../src/index.ts"
+import { Context, Effect, Schema } from "effect"
+import * as Gql from "../../src/index.ts"
+
+// Each `@ts-expect-error` below has a neighbor that compiles and differs only
+// in what the comment names, so an unrelated error cannot satisfy it.
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
-
-// The package must not look usable before a feature works. This covers values;
-// `check:native-effect` also compares the exported types. Replace this with
-// inference contracts when the first API lands.
-export const exportsNothing: Equal<keyof typeof Api, never> = true
+declare const is: <T>() => <A>(value: A, same: Equal<A, T>) => void
+declare const accept: <T>(value: T) => void
 
 // @ts-expect-error `Equal` has to be able to report a difference.
-export const canFail: Equal<"schema", never> = true
+is<string>()(1 as number, true)
+
+const User = Schema.Struct({ id: Schema.String, name: Schema.String, nick: Schema.NullOr(Schema.String) })
+type User = typeof User.Type
+declare const user: User
+
+class Users extends Context.Service<Users, { readonly find: (id: string) => Effect.Effect<User | null> }>()("Users") {}
+class Audit extends Context.Service<Audit, { readonly note: Effect.Effect<string> }>()("Audit") {}
+class NotFound extends Schema.TaggedError<NotFound>()("NotFound", { id: Schema.String }) {}
+class Denied extends Schema.TaggedError<Denied>()("Denied", { by: Schema.String }) {}
+
+// ---------------------------------------------------------------------------
+// Inference
+// ---------------------------------------------------------------------------
+
+const UserType = Gql.object("User", User, {
+  id: Gql.property("id", Gql.nonNull(Gql.ID)),
+  note: Gql.field({
+    output: Gql.nonNull(Gql.String),
+    resolve: (parent) => {
+      is<User>()(parent, true)
+      return Effect.flatMap(Audit, ({ note }) => note)
+    }
+  })
+})
+is<Gql.ObjectType<User, Audit>>()(UserType, true)
+is<Gql.NullableType<ReadonlyArray<User>, Audit>>()(Gql.list(Gql.nonNull(UserType)), true)
+
+const userField = Gql.field({
+  args: { id: Gql.nonNull(Gql.ID), hint: Gql.String },
+  output: UserType,
+  resolve: (parent, args) => {
+    is<unknown>()(parent, true)
+    is<string>()(args.id, true)
+    is<string | null | undefined>()(args.hint, true)
+    return Effect.flatMap(Users, (users) => users.find(args.id))
+  }
+})
+is<Gql.Field<unknown, Users | Audit>>()(userField, true)
+
+const api = Gql.schema({ query: { user: userField, version: Gql.field({ output: Gql.String, resolve: () => Effect.succeed("1") }) } })
+is<Gql.SchemaDefinition<Users | Audit>>()(api, true)
+is<Effect.Effect<Gql.CompiledSchema<Users | Audit>, Gql.InvalidSchemaError>>()(Gql.compile(api), true)
+
+Gql.field({
+  output: Gql.String,
+  resolve: (_: User, args) => {
+    is<{}>()(args, true)
+    return Effect.fail(new NotFound({ id: "1" })) as Effect.Effect<string, NotFound | Denied>
+  },
+  errors: (error) => {
+    is<NotFound | Denied>()(error, true)
+    return { message: error.message }
+  }
+})
+
+// A type that refers to itself says what it needs.
+const Node: Gql.ObjectType<User, Audit> = Gql.object("Node", User, () => ({
+  self: Gql.field({ output: Node, resolve: (parent) => Effect.succeed(parent) }),
+  user: Gql.field({ output: UserType, resolve: (parent) => Effect.succeed(parent) })
+}))
+// @ts-expect-error It cannot leave out a service.
+const Incomplete: Gql.ObjectType<User> = Gql.object("Node", User, () => ({
+  user: Gql.field({ output: UserType, resolve: (parent) => Effect.succeed(parent) })
+}))
+accept(Incomplete)
+
+// ---------------------------------------------------------------------------
+// Services
+// ---------------------------------------------------------------------------
+
+accept<Gql.SchemaDefinition<Users | Audit>>(api)
+// @ts-expect-error `Audit` is missing.
+accept<Gql.SchemaDefinition<Users>>(api)
+// @ts-expect-error Every service is missing.
+accept<Gql.SchemaDefinition<never>>(api)
+
+// Either record needs `Audit`, and they have no field in common.
+const audited = Gql.field({ output: UserType, resolve: () => Effect.succeed(null) })
+declare const either: { readonly a: typeof audited } | { readonly b: typeof audited }
+is<Gql.SchemaDefinition<Audit>>()(Gql.schema({ query: either }), true)
+is<Gql.ObjectType<User, Audit>>()(Gql.object("Either", User, either), true)
+is<Gql.ObjectType<User, Audit>>()(Gql.object("Either", User, () => either), true)
+
+// ---------------------------------------------------------------------------
+// Parents
+// ---------------------------------------------------------------------------
+
+Gql.object("A", User, { a: Gql.field({ output: Gql.String, resolve: (parent: { readonly name: string }) => Effect.succeed(parent.name) }) })
+// @ts-expect-error `User` has no `zip`.
+Gql.object("A", User, { a: Gql.field({ output: Gql.String, resolve: (parent: { readonly zip: string }) => Effect.succeed(parent.zip) }) })
+
+Gql.object("A", User, { a: Gql.property("name", Gql.String) })
+// @ts-expect-error `User` has no `zip`.
+Gql.object("A", User, { a: Gql.property("zip", Gql.String) })
+
+declare const anyKey: string
+declare const prefixed: `n${string}`
+declare const oneOf: "id" | "name"
+declare const mixed: "id" | `n${string}`
+Gql.object("A", Schema.Struct({ id: Schema.String, name: Schema.String }), { a: Gql.property(oneOf, Gql.nonNull(Gql.String)) })
+// @ts-expect-error The parent may not have this key.
+Gql.object("A", Schema.Struct({ id: Schema.String, name: Schema.String }), { a: Gql.property(anyKey, Gql.nonNull(Gql.String)) })
+// @ts-expect-error The parent may not have this key.
+Gql.object("A", Schema.Struct({ id: Schema.String, name: Schema.String }), { a: Gql.property(prefixed, Gql.nonNull(Gql.String)) })
+
+// @ts-expect-error The parent may not have every one of these keys.
+Gql.object("A", Schema.Struct({ id: Schema.String, name: Schema.String }), { a: Gql.property(mixed, Gql.nonNull(Gql.String)) })
+
+Gql.schema({ query: { a: Gql.field({ output: Gql.String, resolve: (parent: unknown) => Effect.succeed(typeof parent) }) } })
+// @ts-expect-error A root field has no parent.
+Gql.schema({ query: { a: Gql.field({ output: Gql.String, resolve: (parent: User) => Effect.succeed(typeof parent) }) } })
+
+// ---------------------------------------------------------------------------
+// Null
+// ---------------------------------------------------------------------------
+
+Gql.field({ output: Gql.String, resolve: () => Effect.succeed(null) })
+// @ts-expect-error The output may not be null.
+Gql.field({ output: Gql.nonNull(Gql.String), resolve: () => Effect.succeed(null) })
+
+Gql.field({ output: Gql.list(Gql.String), resolve: () => Effect.succeed([null]) })
+// @ts-expect-error An item may not be null.
+Gql.field({ output: Gql.list(Gql.nonNull(Gql.String)), resolve: () => Effect.succeed([null]) })
+
+Gql.object("A", User, { a: Gql.property("nick", Gql.String) })
+// @ts-expect-error `nick` may be null.
+Gql.object("A", User, { a: Gql.property("nick", Gql.nonNull(Gql.String)) })
+
+const Anything = Gql.object("Anything", Schema.Unknown, { a: Gql.field({ output: Gql.String, resolve: () => Effect.succeed("") }) })
+Gql.field({ output: Gql.nonNull(Anything), resolve: () => Effect.succeed({}) })
+// @ts-expect-error The output may not be null, also when its domain includes null.
+Gql.field({ output: Gql.nonNull(Anything), resolve: () => Effect.succeed(null) })
+
+const loose: Gql.ScalarType<string | null> = { ...Gql.String }
+Gql.field({ output: Gql.nonNull(loose), resolve: () => Effect.succeed("") })
+// @ts-expect-error The output may not be null, also when the scalar says that it includes null.
+Gql.field({ output: Gql.nonNull(loose), resolve: () => Effect.succeed(null) })
+
+const required = Gql.nonNull(Gql.ID)
+const onlyInput: Gql.InputType<string> = required
+Gql.field({ output: required, resolve: () => Effect.succeed("1") })
+// @ts-expect-error A type that is only known as an input type does not say what it completes.
+Gql.field({ output: onlyInput, resolve: () => Effect.succeed("1") })
+Gql.field({ args: { id: onlyInput }, output: Gql.String, resolve: (_, { id }) => Effect.succeed(id.trim()) })
+
+accept<Gql.SchemaDefinition<Audit>>(Gql.schema({ query: { a: audited } }))
+// @ts-expect-error An object type is not a schema.
+accept<Gql.SchemaDefinition<Audit>>(UserType)
+// @ts-expect-error A schema is not an output type.
+accept<Gql.OutputType<User, Audit>>(Gql.schema({ query: { a: audited } }))
+
+// @ts-expect-error `undefined` is not `null`.
+Gql.field({ output: Gql.String, resolve: () => Effect.succeed(undefined) })
+
+accept(Gql.nonNull(Gql.list(Gql.String)))
+// @ts-expect-error A type cannot be non-null twice.
+Gql.nonNull(Gql.nonNull(Gql.list(Gql.String)))
+
+// ---------------------------------------------------------------------------
+// Arguments
+// ---------------------------------------------------------------------------
+
+Gql.field({ args: { id: Gql.nonNull(Gql.ID) }, output: Gql.String, resolve: (_, { id }) => Effect.succeed(id.trim()) })
+// @ts-expect-error An optional argument may be absent or null.
+Gql.field({ args: { id: Gql.ID }, output: Gql.String, resolve: (_, { id }) => Effect.succeed(id.trim()) })
+declare const sometimes: typeof Gql.ID | Gql.NonNullScalarType<string>
+Gql.field({
+  args: { id: sometimes },
+  output: Gql.String,
+  resolve: (_, args) => {
+    is<{ readonly id?: string | null }>()(args, true)
+    return Effect.succeed("")
+  }
+})
+// Holds without `noUncheckedIndexedAccess` too, because it does not read a key.
+is<{ readonly [x: string]: string | undefined }>()({} as Gql.DecodedArguments<Record<string, Gql.NonNullScalarType<string>>>, true)
+declare const maybe: { readonly id?: Gql.NonNullScalarType<string> }
+Gql.field({
+  args: maybe,
+  output: Gql.String,
+  resolve: (_, args) => {
+    accept<string | undefined>(args.id)
+    // @ts-expect-error The record may not declare the argument.
+    accept<string>(args.id)
+    // @ts-expect-error An ID decodes to a string.
+    accept<{ readonly id?: number }>(args)
+    return Effect.succeed("")
+  }
+})
+// @ts-expect-error An ID decodes to a string.
+Gql.field({ args: { id: Gql.nonNull(Gql.ID) }, output: Gql.String, resolve: (_, { id }) => Effect.succeed(id.toFixed()) })
+// @ts-expect-error Only declared arguments exist.
+Gql.field({ args: { id: Gql.nonNull(Gql.ID) }, output: Gql.String, resolve: (_, { key }) => Effect.succeed(key) })
+declare const symbol: unique symbol
+// @ts-expect-error A symbol is not the name of an argument.
+Gql.field({ args: { [symbol]: Gql.nonNull(Gql.ID) }, output: Gql.String, resolve: (_, args) => Effect.succeed(args[symbol]) })
+// @ts-expect-error An object type is not an input type.
+Gql.field({ args: { id: UserType }, output: Gql.String, resolve: () => Effect.succeed("") })
+
+type Identified = { readonly id: Gql.NonNullScalarType<string> }
+const trims = (_: unknown, { id }: Gql.DecodedArguments<Identified>) => Effect.succeed(id.trim())
+accept<Gql.FieldOptions<unknown, Identified, string, never, never, never>>({ args: { id: Gql.nonNull(Gql.ID) }, output: Gql.nonNull(Gql.String), resolve: trims })
+// @ts-expect-error The resolver expects an argument that is not declared.
+accept<Gql.FieldOptions<unknown, Identified, string, never, never, never>>({ output: Gql.nonNull(Gql.String), resolve: trims })
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+const fails = Effect.fail(new NotFound({ id: "1" }))
+Gql.field({ output: Gql.String, resolve: () => fails, errors: Gql.mask })
+Gql.field({ output: Gql.String, resolve: () => fails, errors: ({ id }) => ({ message: id }) })
+// @ts-expect-error Nothing says what clients learn about `NotFound`.
+Gql.field({ output: Gql.String, resolve: () => fails })
+// @ts-expect-error The policy handles another error.
+Gql.field({ output: Gql.String, resolve: () => fails, errors: ({ by }: Denied) => ({ message: by }) })
+
+accept(user)

@@ -1,0 +1,96 @@
+import { Effect, type Types } from "effect"
+import { definition, type FieldDefinition, type PublicError } from "./internal/definition.ts"
+import { toPublicError } from "./internal/failure.ts"
+import type { InputType, OutputType } from "./Type.ts"
+
+export type { PublicError }
+
+/** A field of an object type. It reads from `Parent` and needs the services `R`. */
+export interface Field<in Parent, out R = never> {
+  readonly [definition]: FieldDefinition<Parent, R>
+}
+
+/** The services that a field needs. */
+export type FieldServices<F> = F extends Field<never, infer R> ? R : never
+
+/** The services that a record of fields needs. It visits each member of a union, because `keyof` has only their common keys. */
+export type RecordServices<Fields> = Fields extends unknown ? FieldServices<Fields[keyof Fields]> : never
+
+/** The declared arguments of a field. */
+export type Arguments = Readonly<Record<string, InputType<unknown>>>
+
+/** An argument that a record may not declare is `undefined` for the resolver when it does not. */
+type Decoded<T> = T extends InputType<infer A> ? A : T
+
+/** Not distributive: a type that is only sometimes nullable makes the argument optional. */
+type Optional<T> = [T] extends [InputType<infer A>] ? null extends A ? true : false : never
+
+/** The keys with a known name. A key such as `string` does not say what a record has. */
+type LiteralKey<K extends string> = K extends unknown ? {} extends Record<K, unknown> ? never : K : never
+
+/** A required argument with a known name always has a value. */
+type RequiredKey<K extends string, T> = Optional<T> extends true ? never : LiteralKey<K>
+
+/**
+ * What a resolver receives for its declared arguments. An optional argument
+ * that a client leaves out has no key, and an explicit `null` stays `null`.
+ * A symbol is not a name, so it does not declare an argument.
+ */
+export type DecodedArguments<Args extends Arguments> = Types.Simplify<
+  & { readonly [K in keyof Args as RequiredKey<K & string, Args[K]>]: Decoded<Args[K]> }
+  & { readonly [K in keyof Args as Exclude<K & string, RequiredKey<K & string, Args[K]>>]?: Decoded<Args[K]> }
+>
+
+/** An `errors` policy that tells clients nothing. The application finds the cause in its log. */
+export const mask = "mask"
+
+/** What clients learn about a declared error: what a function makes of it, or nothing with `mask`. */
+export type ErrorPolicy<E> = typeof mask | ((error: E) => PublicError)
+
+/** `args` can only be left out when the resolver expects no arguments. */
+export type FieldOptions<Parent, Args extends Arguments, A, OutputServices, E, R> =
+  & {
+    readonly args?: Args
+    readonly output: OutputType<A, OutputServices>
+    readonly resolve: (parent: Parent, args: DecodedArguments<Args>) => Effect.Effect<A, E, R>
+  }
+  & ({} extends Args ? unknown : { readonly args: Args })
+
+/**
+ * A field that an Effect resolves. A resolver that can fail needs an `errors`
+ * policy. Any other failure is masked, such as a defect, or an interruption
+ * that starts in the resolver. Interrupting the request itself is not an error
+ * of the field.
+ */
+export function field<A, OutputServices, E, R, Parent = unknown, Args extends Arguments = {}>(
+  options: FieldOptions<Parent, Args, A, OutputServices, E, R> & { readonly errors: ErrorPolicy<NoInfer<E>> }
+): Field<Parent, R | OutputServices>
+export function field<A, OutputServices, R, Parent = unknown, Args extends Arguments = {}>(
+  options: FieldOptions<Parent, Args, A, OutputServices, never, R>
+): Field<Parent, R | OutputServices>
+export function field<A, OutputServices, E, R, Parent, Args extends Arguments = {}>(
+  { args, errors, output, resolve }: FieldOptions<Parent, Args, A, OutputServices, E, R> & { readonly errors?: ErrorPolicy<E> }
+): Field<Parent, R | OutputServices> {
+  const expose = errors === mask ? undefined : errors
+  return {
+    [definition]: {
+      args: new Map(Object.entries<InputType<unknown>>(args ?? {}).map(([name, type]) => [name, type?.[definition]] as const)),
+      output: output[definition],
+      // The executor decodes each argument with the type declared here, which TypeScript cannot follow.
+      resolve: (parent, decoded) =>
+        Effect.suspend(() => resolve(parent, decoded as DecodedArguments<Args>)).pipe(Effect.catchCause(toPublicError(expose)))
+    }
+  }
+}
+
+/** A field that reads the property `key` of its parent. */
+export const property = <const K extends string, A, R>(
+  key: K & LiteralKey<K>,
+  output: OutputType<A, R>
+): Field<{ readonly [P in K]: A }, R> => ({
+  [definition]: {
+    args: new Map<string, never>(),
+    output: output[definition],
+    resolve: (parent) => Effect.suspend(() => Effect.succeed(parent[key])).pipe(Effect.catchCause(toPublicError(undefined)))
+  }
+})

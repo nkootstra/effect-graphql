@@ -1,0 +1,62 @@
+import type { Effect } from "effect"
+
+/**
+ * The key under which a public value holds its definition. Consumers cannot
+ * name it, so what a definition contains is not part of the public API.
+ */
+export const definition: unique symbol = Symbol.for("@nkootstra/effect-graphql/definition")
+
+/** Exists only in types: the values that an output type completes. */
+export declare const accepts: unique symbol
+/** Exists only in types: the services that an output type needs. */
+export declare const needs: unique symbol
+/** Exists only in types: the values that an input type decodes to. */
+export declare const decodesTo: unique symbol
+
+/** What a response may say about a failed field. */
+export interface PublicError {
+  readonly message: string
+}
+
+export interface ScalarDefinition {
+  readonly kind: "Scalar"
+  readonly name: string
+  readonly encode: (value: unknown) => Effect.Effect<string | number, unknown>
+  readonly decode: (input: unknown) => Effect.Effect<unknown, unknown>
+}
+
+export interface ObjectDefinition<out R> {
+  readonly kind: "Object"
+  readonly name: string
+  /** Runs during compilation, so that types can refer to each other. */
+  readonly fields: () => FieldDeclarations<R>
+}
+
+export type FieldDeclarations<R> = Readonly<Record<string, { readonly [definition]: FieldDefinition<never, R> }>>
+
+export interface ListDefinition<out R> {
+  readonly kind: "List"
+  readonly item: OutputDefinition<R>
+}
+
+export interface NonNullDefinition<out Inner> {
+  readonly kind: "NonNull"
+  readonly inner: Inner
+}
+
+export interface QueryDefinition<out R> {
+  readonly kind: "Schema"
+  readonly query: ObjectDefinition<R>
+}
+
+export type NamedDefinition<R> = ScalarDefinition | ObjectDefinition<R>
+export type NullableDefinition<R> = NamedDefinition<R> | ListDefinition<R>
+export type OutputDefinition<R> = NullableDefinition<R> | NonNullDefinition<NullableDefinition<R>>
+export type InputDefinition = ScalarDefinition | NonNullDefinition<ScalarDefinition>
+
+export interface FieldDefinition<in Parent, out R> {
+  readonly args: ReadonlyMap<string, InputDefinition>
+  readonly output: OutputDefinition<R>
+  /** Every failure has become a public error. Interrupting the request has not. */
+  readonly resolve: (parent: Parent, args: Readonly<Record<string, unknown>>) => Effect.Effect<unknown, PublicError, R>
+}

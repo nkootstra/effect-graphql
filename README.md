@@ -2,7 +2,7 @@
 
 A type-safe GraphQL server engine built natively on [Effect](https://effect.website) v4.
 
-**This project is under development. There is no release on npm, and the package exports nothing yet.**
+**This project is under development. There is no release on npm. You can declare and check a schema, but you cannot run queries yet.**
 
 The goal is a server library in which every resolver is an Effect: dependencies come from layers, failures are typed, and interrupting a request releases what it acquired. It will parse, validate and execute GraphQL itself, with `effect` as its only runtime dependency.
 

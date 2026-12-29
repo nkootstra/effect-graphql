@@ -21,7 +21,8 @@
       "error",
       {
         "additionalTestBlockFunctions": [
-          "it.effect"
+          "it.effect",
+          "it.effect.each"
         ]
       }
     ],
