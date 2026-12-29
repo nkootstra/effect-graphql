@@ -15,14 +15,14 @@ interface Job {
   readonly needs?: ReadonlyArray<string>
   readonly strategy?: unknown
   readonly "continue-on-error"?: unknown
-  readonly steps: ReadonlyArray<{ readonly if?: string; readonly uses?: string; readonly run?: string; readonly "continue-on-error"?: unknown }>
+  readonly steps: ReadonlyArray<{ readonly if?: string; readonly uses?: string; readonly with?: Readonly<Record<string, unknown>>; readonly run?: string; readonly "continue-on-error"?: unknown }>
 }
 
 const text = readFileSync(join(repositoryRoot, ".github/workflows/conformance.yml"), "utf8")
 const workflow = parse(text) as Workflow
 const final = workflow.jobs["graphql-conformance"]
 /** Written out, so that removing a job from the workflow is noticed here. */
-const others = ["quality", "native-effect"]
+const others = ["quality", "native-effect", "package", "effect-contracts"]
 
 const commands = (job: string) => workflow.jobs[job]?.steps.flatMap((step) => step.run ?? [])
 
@@ -38,7 +38,30 @@ describe("the conformance workflow", () => {
 
   it("runs each check in its job", () => {
     expect(commands("quality")).toEqual(expect.arrayContaining(["lint", "typecheck", "build", "test"].map((name) => `pnpm run ${name}`)))
+    expect(commands("quality")?.at(-1)).toContain("scripts/check-commits.ts")
     expect(commands("native-effect")).toContain("node scripts/check-native-effect.ts")
+    expect(commands("package")).toContain('pnpm run check:package pack --out "$RUNNER_TEMP/package"')
+    expect(commands("effect-contracts")).toEqual(expect.arrayContaining([
+      "pnpm run test:contracts", 'pnpm run check:package consume --from "$RUNNER_TEMP/package"'
+    ]))
+  })
+
+  it("tests the lowest and the newest reviewed version of each supported Node line", () => {
+    expect(workflow.jobs["quality"]?.strategy).toEqual({ "fail-fast": false, matrix: { node: ["22.18.0", "22.24.0", "24.11.0", "24.24.0"] } })
+    // This job rejects skipped contract tests, so it covers every supported line.
+    expect(workflow.jobs["native-effect"]?.strategy).toMatchObject({ matrix: { node: ["22.18.0", "24.24.0", "26.15.1"] } })
+    expect(workflow.jobs["effect-contracts"]?.strategy).toEqual({
+      "fail-fast": false,
+      matrix: { node: ["22.18.0", "22.24.0", "24.11.0", "24.24.0", "26.0.0", "26.15.1"] }
+    })
+  })
+
+  it("runs every job with a matrix on the Node version of that matrix", () => {
+    for (const [name, { strategy, steps }] of Object.entries(workflow.jobs)) {
+      if (strategy === undefined) continue
+      const versions = steps.filter(({ uses }) => uses?.startsWith("actions/setup-node@")).map((step) => step.with?.["node-version"])
+      expect(versions, name).toEqual(["${{ matrix.node }}"])
+    }
   })
 
   it("always reports under the name that the ruleset requires", () => {

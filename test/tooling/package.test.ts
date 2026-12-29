@@ -1,0 +1,169 @@
+import { appendFileSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { describe, expect, it } from "vitest"
+import { checkConsumer } from "../../scripts/package/consumer.ts"
+import { inspectTarball, integrityOf } from "../../scripts/package/tarball.ts"
+import { copyRepository, repositoryRoot, run, temporaryDirectory, writeFiles } from "./support.ts"
+
+const manifest = JSON.parse(readFileSync(join(repositoryRoot, "packages/graphql/package.json"), "utf8")) as Readonly<
+  Record<string, unknown>
+>
+const checkout = "/home/someone/effect-graphql"
+const versions = { effect: "4.2.2", typescript: "7.1.2" }
+
+/** Packs a good library with some files or manifest fields replaced. */
+const archive = (
+  files: Readonly<Record<string, string>> = {},
+  fields: Readonly<Record<string, unknown>> = {}
+): string => {
+  const directory = temporaryDirectory()
+  const contents: Record<string, string> = {
+    "package/package.json": JSON.stringify({ ...manifest, ...fields }),
+    "package/README.md": "# Library\n",
+    "package/LICENSE": "MIT\n",
+    "package/dist/index.js": "export {}\n",
+    "package/dist/index.d.ts": "export {}\n"
+  }
+  for (const [path, text] of Object.entries(files)) contents[`package/${path}`] = text
+  writeFiles(directory, contents)
+  const { status, stderr } = run(directory, "tar", ["-czf", "library.tgz", "package"])
+  if (status !== 0) throw new Error(stderr)
+  return join(directory, "library.tgz")
+}
+
+describe("archive inspection", () => {
+  it("accepts the files and manifest of the library", () => {
+    expect(inspectTarball(archive({ "dist/latest.js": "export {}\n", "dist/Specification.js": "export {}\n" }), checkout)).toEqual([])
+  })
+
+  it.each([
+    ["source", { "src/index.ts": "export {}\n" }, "src/index.ts is not on the list"],
+    ["a fixture in the build output", { "dist/fixtures/users.js": "export {}\n" }, "dist/fixtures/users.js is not on"],
+    ["a file in a hidden directory", { "dist/.cache/config.json": "{}\n" }, "dist/.cache/config.json is not on"],
+    ["a compiled file in a hidden directory", { "dist/.cache/config.js": "export {}\n" }, "dist/.cache/config.js is not on"],
+    ["a mock", { "dist/__mocks__/users.js": "export {}\n" }, "dist/__mocks__/users.js is not on"],
+    ["a test module", { "dist/parser.spec.js": "export {}\n" }, "dist/parser.spec.js is not on"],
+    ["a hidden file", { ".npmrc": "registry=x\n" }, ".npmrc is not on the list"],
+    ["an npm token", { "dist/index.js": "// //registry.npmjs.org/:_authToken=abc\n" }, "looks like it contains a credential"],
+    ["a GitHub token", { "README.md": `github_pat_${"a".repeat(22)}_${"b".repeat(59)}\n` }, "README.md looks like it contains"],
+    ["a checkout path", { "dist/index.js": `// ${checkout}/src/index.ts\n` }, "contains a path of the machine"],
+    ["a path of another checkout", { "dist/index.js": "// /Users/someone/code/src/index.ts\n" }, "contains a path of the machine"],
+    ["npm credentials", { "README.md": "//registry.npmjs.org/:_auth=YWxpY2U6eA==\n" }, "README.md looks like it contains"],
+    ["a fixture in camel case", { "dist/userFixtures.js": "export {}\n" }, "dist/userFixtures.js is not on"],
+    ["a fixture after an acronym", { "dist/GraphQLFixtures.js": "export {}\n" }, "dist/GraphQLFixtures.js is not on"],
+    ["a basic authorization header", { "README.md": "Authorization: Basic YWRhOnNlY3JldA==\n" }, "README.md looks like it contains"],
+    ["a home directory with a space", { "dist/index.js": "// C:\\Users\\Ada L\\index.ts\n" }, "contains a path of the machine"],
+    ["a numbered fixture", { "dist/fixture1.js": "export {}\n" }, "dist/fixture1.js is not on"],
+    ["a snapshot", { "dist/__snapshots__/users.js": "export {}\n" }, "dist/__snapshots__/users.js is not on"],
+    ["a mock in Pascal case", { "dist/MockUsers.js": "export {}\n" }, "dist/MockUsers.js is not on"],
+    ["a testing directory", { "dist/testing/users.js": "export {}\n" }, "dist/testing/users.js is not on"],
+    ["a path of another build directory", { "dist/index.js": "// /tmp/build/packages/graphql/src/index.ts\n" }, "contains a path of the machine"],
+    ["a Windows path", { "dist/index.js": `const file = "C:\\\\Users\\\\ada\\\\index.ts"\n` }, "contains a path of the machine"],
+    ["a bearer token", { "README.md": "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.x\n" }, "README.md looks like it contains"],
+    ["a secret from the environment", { "README.md": "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCY\n" }, "README.md looks like it contains"],
+    ["a password in a URL", { "README.md": "https://ada:secret@registry.example.com/\n" }, "README.md looks like it contains"],
+    ["an npm access token", { "README.md": `npm_${"a".repeat(36)}\n` }, "README.md looks like it contains"],
+    ["a test helper in camel case", { "dist/testHelpers.js": "export {}\n" }, "dist/testHelpers.js is not on"]
+  ])("rejects %s", (_name, files, problem) => {
+    expect(inspectTarball(archive(files), checkout).join("\n")).toContain(problem)
+  })
+
+  it.each([
+    ["another scope", { name: "@someone/effect-graphql" }, "package.json name is @someone/effect-graphql"],
+    ["restricted access", { publishConfig: { access: "restricted" } }, `publishConfig is {"access":"restricted"}`],
+    ["other publishing options", { publishConfig: { access: "public", exports: {} } }, "package.json publishConfig is"],
+    ["an unknown import path", { exports: { ...(manifest["exports"] as object), "./internal": "./dist/index.js" } }, "package.json exports is .,./package.json,./internal"],
+    ["a local development dependency", { devDependencies: { helper: "file:../helper" } }, "helper uses file:../helper"],
+    ["a relative development dependency", { devDependencies: { helper: "../helper" } }, "helper uses ../helper"],
+    ["a nested export without a file", { exports: { ".": { import: { default: "./dist/other.js" } } } }, "missing file: ./dist/other.js"],
+    ["the repository of a fork", { repository: { url: "git+https://github.com/someone/effect-graphql.git", directory: "packages/graphql" } }, "repository.url is git+https://github.com/someone"],
+    ["another directory", { repository: { url: "git+https://github.com/nkootstra/effect-graphql.git", directory: "." } }, "repository.directory is ."],
+    ["the private flag", { private: true }, "package.json private is true"],
+    ["no Effect peer", { peerDependencies: {} }, "package.json peerDependencies is "],
+    ["a wider Node range", { engines: { node: ">=18" } }, "package.json engines.node is >=18"],
+    ["an optional peer", { peerDependenciesMeta: { effect: { optional: true } } }, "package.json peerDependenciesMeta is"],
+    ["no list of files", { files: undefined }, "package.json files is undefined"],
+    ["a script", { scripts: { postinstall: "node x.js" } }, "package.json scripts is postinstall"],
+    ["a workspace range", { dependencies: { other: "workspace:*" } }, "other uses workspace:*"],
+    ["an export without a file", { exports: { ".": "./dist/http.js" } }, "missing file: ./dist/http.js"]
+  ])("rejects a manifest with %s", (_name, fields, problem) => {
+    expect(inspectTarball(archive({}, fields), checkout).join("\n")).toContain(problem)
+  })
+})
+
+/** Packs a copy of this repository after a change to it. */
+const pack = (change: (root: string) => void) => {
+  const root = copyRepository()
+  change(root)
+  return run(root, process.execPath, ["scripts/check-package.ts", "pack", "--out", join(root, "../packed")])
+}
+
+describe("check:package pack", () => {
+  it("rejects an archive with an internal file", { timeout: 120_000 }, () => {
+    const { status, stderr } = pack((root) => writeFiles(root, { "packages/graphql/src/fixtures/users.ts": "export {}\n" }))
+    expect(stderr).toContain("dist/fixtures/users.js is not on the list")
+    expect(status).toBe(1)
+  })
+
+  it("rejects a manifest that publint rejects", { timeout: 120_000 }, () => {
+    const { status, stderr } = pack((root) => {
+      const file = "packages/graphql/package.json"
+      writeFiles(root, { [file]: JSON.stringify({ ...manifest, main: "./dist/missing.js" }) })
+    })
+    expect(stderr).toContain("publint")
+    expect(status).toBe(1)
+  })
+})
+
+describe("isolated consumer", () => {
+  it("accepts the library", { timeout: 120_000 }, () => {
+    expect(() => checkConsumer(archive(), versions)).not.toThrow()
+  })
+
+  it("rejects an export that the public surface does not list", { timeout: 120_000 }, () => {
+    const library = archive({
+      "dist/index.js": "export const parse = 1\n",
+      "dist/index.d.ts": "export declare const parse: number\n"
+    })
+    expect(() => checkConsumer(library, versions)).toThrow("not assignable to type 'false'")
+  })
+
+  it("rejects a package whose metadata cannot be read", { timeout: 120_000 }, () => {
+    const { ["./package.json"]: _, ...exports } = manifest["exports"] as Record<string, unknown>
+    expect(() => checkConsumer(archive({}, { exports }), versions)).toThrow("ERR_PACKAGE_PATH_NOT_EXPORTED")
+  })
+
+  it("rejects a package that does not support the running Node version", { timeout: 120_000 }, () => {
+    expect(() => checkConsumer(archive({}, { engines: { node: "^18.0.0" } }), versions)).toThrow("EBADENGINE")
+  })
+
+  it("rejects an extra runtime dependency", { timeout: 120_000 }, () => {
+    expect(() => checkConsumer(archive({}, { dependencies: { graphql: "17.2.0" } }), versions))
+      .toThrow("node_modules/graphql")
+  })
+})
+
+/** Packs a library, changes the archive and hands it to the command. */
+const consume = (change: string) => {
+  const tarball = archive()
+  const directory = join(tarball, "..")
+  writeFiles(directory, {
+    "pack-record.json": JSON.stringify({ filename: "library.tgz", integrity: integrityOf(tarball), commit: "abc" })
+  })
+  appendFileSync(tarball, change)
+  return run(repositoryRoot, process.execPath, ["scripts/check-package.ts", "consume", "--from", directory])
+}
+
+describe("check:package consume", () => {
+  it("rejects an archive that changed after it was packed", () => {
+    const result = consume("changed")
+    expect(result.stderr).toContain("is not the archive that was packed")
+    expect(result.status).toBe(1)
+  })
+
+  it("rejects an archive of another commit", () => {
+    const result = consume("")
+    expect(result.stderr).toContain("library.tgz was packed from abc")
+    expect(result.status).toBe(1)
+  })
+})
