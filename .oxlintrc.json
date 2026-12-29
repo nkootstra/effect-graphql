@@ -35,6 +35,19 @@
   "overrides": [
     {
       "files": [
+        "test/setup/**"
+      ],
+      "rules": {
+        "no-empty-pattern": [
+          "error",
+          {
+            "allowObjectPatternsAsParameters": true
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "packages/graphql/src/index.ts"
       ],
       "rules": {

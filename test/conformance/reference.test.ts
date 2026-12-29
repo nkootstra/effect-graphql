@@ -7,6 +7,7 @@ import type { Coverage } from "../../scripts/conformance/coverage.ts"
 import { loadCorpus } from "./corpus.ts"
 import { runReference } from "./engines.ts"
 import {
+  caseDigest,
   exceptionProblems,
   expectedFromReference,
   hasExpectedReason,
@@ -81,15 +82,22 @@ describe("rejected cases", () => {
   })
 })
 
+const digestOf = (id: string) => {
+  const input = cases.find((candidate) => candidate.id === id)
+  return input === undefined ? undefined : caseDigest(input)
+}
+
 describe("reference exceptions", () => {
   const coverage = JSON.parse(readFileSync(join(import.meta.dirname, "coverage.json"), "utf8")) as Coverage
   const context = {
     version: pinnedVersion,
     today: new Date().toISOString().slice(0, 10),
-    ruleOf: (id: string) => coverage.rules.find((rule) => rule.cases.includes(id))?.id
+    ruleOf: (id: string) => coverage.rules.find((rule) => rule.cases.includes(id))?.id,
+    digestOf
   }
   const valid: ReferenceException = {
     case: "schema.directive.selfReference",
+    caseDigest: "reviewed",
     version: pinnedVersion,
     rule: "core/Type-System.Directives",
     reason: "It differs.",
@@ -97,7 +105,7 @@ describe("reference exceptions", () => {
     expires: "2026-12-31",
     outcome: { phase: "execute", errors: [], calls: [] }
   }
-  const onDay = { ...context, today: "2026-12-31" }
+  const onDay = { ...context, today: "2026-12-31", digestOf: () => "reviewed" }
 
   it("are current and complete", () => {
     expect(exceptionProblems(exceptions, context)).toEqual([])
@@ -109,6 +117,29 @@ describe("reference exceptions", () => {
     expect(differences(input.expected, outcomeOf(id))).not.toEqual([])
   })
 
+  it("are rejected when the case changed after the review", () => {
+    const id = "schema.directive.selfReference"
+    const original = cases.find((candidate) => candidate.id === id)
+    if (original === undefined) throw new Error(`There is no case ${id}`)
+    // Written here, so that this test outlives the exception that GraphQL.js needs today.
+    const recorded: ReferenceException = {
+      ...valid,
+      caseDigest: caseDigest(original),
+      outcome: { phase: "execute", data: { a: 1 }, errors: [], calls: ["Query.a"] }
+    }
+    // The directive no longer refers to itself, so there is nothing left to get wrong.
+    const edited = { ...original, schema: original.schema.replace("String @tag", "String") }
+    const ran = runReference([edited]).outcomes[id]
+    if (ran === undefined) throw new Error(`The reference engine did not run ${id}`)
+
+    // The results alone cannot show it: GraphQL.js answers as recorded, and still differs from the case.
+    expect(differences(recorded.outcome, ran)).toEqual([])
+    expect(differences(edited.expected, ran)).not.toEqual([])
+    expect(exceptionProblems([recorded], { ...onDay, digestOf: () => caseDigest(edited) })).toEqual([
+      expect.stringContaining(`exception for ${id} was reviewed for ${recorded.caseDigest}`)
+    ])
+  })
+
   it.each<readonly [string, Partial<ReferenceException>, string]>([
     ["valid until a day that does not exist", { expires: "2027-02-31" }, "expired on 2027-02-31"],
     ["expired", { expires: "2026-12-30" }, "expired on 2026-12-30"],
@@ -117,6 +148,7 @@ describe("reference exceptions", () => {
     ["about an unknown case", { case: "schema.unknown" }, "belongs to no rule"],
     ["broader than one result", { outcome: { phase: "validate", errors: [{ locations: "unspecified" }], calls: [] } }, "has to state one exact result"],
     ["open to any list order", { outcome: { phase: "execute", errors: [], calls: [], unorderedLists: ["users"] } }, "has to state one exact result"],
+    ["reviewed for an earlier form of the case", { caseDigest: "earlier" }, "was reviewed for earlier, but the case is now reviewed"],
     ["without an owner", { owner: "" }, "needs a reason and an owner"]
   ])("are rejected when %s", (_name, change, problem) => {
     expect(exceptionProblems([valid], onDay)).toEqual([])

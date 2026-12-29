@@ -1,6 +1,7 @@
 [
   {
     "case": "schema.directive.selfReference",
+    "caseDigest": "93b9dab52bfd3f1c",
     "version": "17.2.0",
     "rule": "core/Type-System.Directives",
     "reason": "GraphQL.js accepts directive definitions that refer to themselves.",
@@ -19,6 +20,7 @@
   },
   {
     "case": "schema.directive.closedCycle",
+    "caseDigest": "a30c5a45b9892e02",
     "version": "17.2.0",
     "rule": "core/Type-System.Directives",
     "reason": "GraphQL.js accepts directive definitions that refer to themselves.",
