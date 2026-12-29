@@ -1,2 +1,37 @@
-# effect-gql
-A type-safe GraphQL engine built natively on Effect v4.
+# effect-graphql
+
+A type-safe GraphQL server engine built natively on [Effect](https://effect.website) v4.
+
+**This project is under development. There is no release on npm, and the package exports nothing yet.**
+
+The goal is a server library in which every resolver is an Effect: dependencies come from layers, failures are typed, and interrupting a request releases what it acquired. It will parse, validate and execute GraphQL itself, with `effect` as its only runtime dependency.
+
+It is not a GraphQL client. To call an existing GraphQL API from Effect, use the `effect/graphql` module that ships with Effect.
+
+## Repository
+
+| Path | Contents |
+|---|---|
+| `packages/graphql` | The library, `@nkootstra/effect-graphql` |
+| `scripts` | Repository checks and the pull request command |
+| `test/tooling` | Tests that prove those checks can fail |
+
+## Development
+
+You need Node 22.18 or later in the 22 line, or Node 24.11 or later in the 24 line, and [pnpm](https://pnpm.io). The pnpm version is pinned in `package.json`.
+
+```sh
+pnpm install
+pnpm run setup:hooks
+pnpm run check
+```
+
+`check` lints, typechecks, tests and runs the native Effect check. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to propose a change.
+
+## Security
+
+Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
