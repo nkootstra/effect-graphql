@@ -1,0 +1,30 @@
+{
+  "name": "effect-graphql-workspace",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.29.1",
+  "engines": {
+    "node": "^22.18.0 || ^24.11.0"
+  },
+  "scripts": {
+    "setup:hooks": "git config --local core.hooksPath .githooks",
+    "clean": "node scripts/clean.ts",
+    "build": "pnpm run clean && tsc -p packages/graphql/tsconfig.build.json",
+    "lint": "oxlint --deny-warnings",
+    "typecheck": "tsc -p packages/graphql/tsconfig.json && tsc -p packages/graphql/tsconfig.test.json && tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:tooling": "vitest run --project tooling",
+    "check:commits": "node scripts/check-commits.ts",
+    "check:native-effect": "node scripts/check-native-effect.ts",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run check:native-effect",
+    "pr:create": "node scripts/pr-create.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "es-module-lexer": "3.0.6",
+    "oxlint": "1.100.0",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2",
+    "yaml": "2.9.1"
+  }
+}

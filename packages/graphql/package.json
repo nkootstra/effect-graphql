@@ -1,0 +1,46 @@
+{
+  "name": "@nkootstra/effect-graphql",
+  "version": "0.0.0",
+  "description": "A type-safe GraphQL engine built natively on Effect v4. Under development.",
+  "keywords": [
+    "effect",
+    "graphql",
+    "server",
+    "typescript"
+  ],
+  "license": "MIT",
+  "author": "Niels Kootstra",
+  "homepage": "https://github.com/nkootstra/effect-graphql#readme",
+  "bugs": "https://github.com/nkootstra/effect-graphql/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nkootstra/effect-graphql.git",
+    "directory": "packages/graphql"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": "^22.18.0 || ^24.11.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "effect": "^4.2.2"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.2.2",
+    "effect": "4.2.2",
+    "vitest": "5.1.2"
+  }
+}
