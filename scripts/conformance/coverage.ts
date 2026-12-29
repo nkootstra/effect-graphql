@@ -51,7 +51,8 @@ export const controls: ReadonlyArray<{ readonly group: string; readonly title: s
   { group: "harness only: a wrong fixture server is rejected", title: "mutates-on-get fails http.get.mutation" },
   { group: "harness only: engine selection", title: "does not fall back to the pinned package" },
   { group: "rejected cases", title: "are not accepted for another reason" },
-  { group: "reference exceptions", title: "are rejected when expired" }
+  { group: "reference exceptions", title: "are rejected when expired" },
+  { group: "reference exceptions", title: "are rejected when the case changed after the review" }
 ]
 
 export interface KnownCases {

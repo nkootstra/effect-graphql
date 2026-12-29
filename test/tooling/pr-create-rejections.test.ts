@@ -68,6 +68,13 @@ describe("pr:create rejections", () => {
         [`${contracts}/skipped.test.ts`]: `import { it } from "vitest"\nit.skip("is not checked", () => {})\n`
       },
       message: "none may be skipped"
+    },
+    {
+      name: "a contract test that is marked to fail",
+      files: {
+        [`${contracts}/marked.test.ts`]: `import { expect, it } from "vitest"\nit.fails("is broken", () => expect(1).toBe(2))\n`
+      },
+      message: "A test may not be marked to fail: is broken"
     }
   ])("opens nothing for $name", ({ files, message }) => {
     const fixture = pullRequestFixture()

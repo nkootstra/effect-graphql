@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { ConformanceCase, ExpectedOutcome, Outcome } from "./outcome.ts"
@@ -8,6 +9,8 @@ import type { ConformanceCase, ExpectedOutcome, Outcome } from "./outcome.ts"
  */
 export interface ReferenceException {
   readonly case: string
+  /** The `caseDigest` of the case that was reviewed. An edited case may no longer test what GraphQL.js gets wrong. */
+  readonly caseDigest: string
   /** The exact GraphQL.js version that behaves this way. */
   readonly version: string
   /** The rule in coverage.json that GraphQL.js breaks. */
@@ -30,6 +33,10 @@ export const expectedFromReference = (
 ): ExpectedOutcome =>
   exceptions.find((exception) => exception.case === id && exception.version === version)?.outcome ?? expected
 
+/** Identifies the input and the expected result of a case. Reordering its keys also changes the digest. */
+export const caseDigest = (input: ConformanceCase): string =>
+  createHash("sha256").update(JSON.stringify(input)).digest("hex").slice(0, 16)
+
 /** Whether the text is a day that exists, as YYYY-MM-DD. */
 const isDate = (text: string): boolean => {
   const date = new Date(`${text}T00:00:00Z`)
@@ -38,11 +45,16 @@ const isDate = (text: string): boolean => {
 
 export const exceptionProblems = (
   exceptions: ReadonlyArray<ReferenceException>,
-  context: { readonly version: string; readonly today: string; readonly ruleOf: (id: string) => string | undefined }
+  context: {
+    readonly version: string
+    readonly today: string
+    readonly ruleOf: (id: string) => string | undefined
+    readonly digestOf: (id: string) => string | undefined
+  }
 ): ReadonlyArray<string> => {
   const problems: Array<string> = []
   const seen = new Set<string>()
-  for (const { case: id, version, rule, reason, owner, expires, outcome } of exceptions) {
+  for (const { case: id, caseDigest: digest, version, rule, reason, owner, expires, outcome } of exceptions) {
     const report = (problem: string) => problems.push(`exception for ${id} ${problem}`)
     // An exception covers one exact result and nothing near it.
     if (outcome.optionalCalls !== undefined || outcome.unorderedLists !== undefined || outcome.errors.some((error) => error.raisedBy !== undefined || error.locations === "unspecified")) {
@@ -52,6 +64,9 @@ export const exceptionProblems = (
     seen.add(id)
     if (version !== context.version) report(`is for GraphQL.js ${version}, not for ${context.version}`)
     if (context.ruleOf(id) !== rule) report(`names ${rule}, but the case belongs to ${context.ruleOf(id) ?? "no rule"}`)
+    if (context.digestOf(id) !== digest) {
+      report(`was reviewed for ${digest}, but the case is now ${context.digestOf(id) ?? "missing"}; check that GraphQL.js still breaks the rule in it`)
+    }
     if (reason.trim() === "" || owner.trim() === "") report("needs a reason and an owner")
     if (!isDate(expires) || expires < context.today) report(`expired on ${expires}`)
   }
