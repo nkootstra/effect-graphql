@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { globSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { parse } from "yaml"
@@ -87,11 +87,21 @@ describe("the conformance workflow", () => {
     expect(text.match(/^[ -]*if:.*$/gm)).toEqual(["    if: always()"])
     expect(workflow.permissions).toEqual({ contents: "read" })
   })
+})
 
-  it("pins every action to a commit", () => {
-    const actions = Object.values(workflow.jobs).flatMap(({ steps }) => steps.flatMap(({ uses }) => uses ?? []))
-    expect(actions.length).toBeGreaterThan(0)
-    for (const action of actions) expect(action).toMatch(/@[0-9a-f]{40}$/)
+describe("every workflow", () => {
+  const directory = join(repositoryRoot, ".github/workflows")
+
+  it.each(globSync("*.{yml,yaml}", { cwd: directory }))("%s pins its actions and keeps no credentials", (file) => {
+    const contents = readFileSync(join(directory, file), "utf8")
+    // It would turn a failed step into a successful run.
+    expect(contents).not.toContain("continue-on-error")
+    const { jobs } = parse(contents) as Workflow
+    const actions = Object.values(jobs).flatMap(({ steps }) => steps.filter(({ uses }) => uses !== undefined))
+    const checkouts = actions.filter(({ uses }) => uses?.toLowerCase().startsWith("actions/checkout@"))
+    expect(checkouts.length).toBeGreaterThan(0)
+    for (const { uses } of actions) expect(uses).toMatch(/@[0-9a-f]{40}$/)
+    for (const checkout of checkouts) expect(checkout.with?.["persist-credentials"]).toBe(false)
   })
 })
 

@@ -1,0 +1,139 @@
+name: GraphQL upstream compatibility
+on:
+  schedule:
+    - cron: "17 3 * * *"
+      timezone: Europe/Amsterdam
+  workflow_dispatch:
+    inputs:
+      upstream_sha:
+        description: Optional full GraphQL.js commit SHA for replay
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graphql-upstream-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # A failure here is a problem in this repository, not in upstream.
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/nightly/run-corpus.ts --out "$RUNNER_TEMP/pinned.json" --reference pinned
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-pinned
+          path: ${{ runner.temp }}/pinned.json
+          if-no-files-found: error
+          retention-days: 30
+      - run: pnpm run check:coverage
+
+  # The only job that runs upstream code. It gets no secrets and its result is
+  # validated as data by `report`.
+  upstream:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.build.outputs.upstream_sha }}
+      phase: ${{ steps.upload.outcome == 'success' && 'done' || steps.adapter.outcome == 'success' && 'upload' || steps.build.outcome == 'success' && 'adapter' || steps.build.outputs.phase || 'setup' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - id: build
+        run: bash scripts/nightly/build-upstream.sh
+        env:
+          UPSTREAM_SHA: ${{ inputs.upstream_sha }}
+          WORK_DIR: ${{ runner.temp }}
+      - id: adapter
+        run: node scripts/nightly/run-corpus.ts --out "$RUNNER_TEMP/upstream.json" --reference "$REFERENCE_DIR"
+        env:
+          REFERENCE_DIR: ${{ steps.build.outputs.reference_dir }}
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-upstream
+          path: ${{ runner.temp }}/upstream.json
+          if-no-files-found: error
+          retention-days: 30
+
+  standards:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+      - run: node scripts/nightly/standards.ts --out "$RUNNER_TEMP/standards.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-standards
+          path: ${{ runner.temp }}/standards.json
+          if-no-files-found: error
+          retention-days: 30
+
+  report:
+    if: always()
+    needs: [baseline, upstream, standards]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+      - run: mkdir -p "$RUNNER_TEMP/results"
+      # Each result gets its own directory, so that upstream code cannot replace the
+      # baseline. The report names every missing result, so it always runs.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        with:
+          name: result-pinned
+          path: ${{ runner.temp }}/results/pinned
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        with:
+          name: result-upstream
+          path: ${{ runner.temp }}/results/upstream
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        with:
+          name: result-standards
+          path: ${{ runner.temp }}/results/standards
+      - run: node scripts/nightly/report.ts --results "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/report.json"
+        if: always()
+        env:
+          BASELINE_RESULT: ${{ needs.baseline.result }}
+          UPSTREAM_PHASE: ${{ needs.upstream.outputs.phase }}
+          UPSTREAM_RESULT: ${{ needs.upstream.result }}
+          STANDARDS_RESULT: ${{ needs.standards.result }}
+          NATIVE_SHA: ${{ github.sha }}
+          UPSTREAM_SHA: ${{ needs.upstream.outputs.sha }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: report
+          path: ${{ runner.temp }}/report.json
+          if-no-files-found: error
+          retention-days: 30
