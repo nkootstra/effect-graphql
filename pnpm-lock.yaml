@@ -45,6 +45,12 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1))
 
+  test/conformance/reference:
+    dependencies:
+      graphql:
+        specifier: 17.2.0
+        version: 17.2.0
+
 packages:
 
   '@andrewbranch/untar.js@1.0.4':
@@ -590,6 +596,10 @@ packages:
   get-caller-file@2.0.5:
     resolution: {integrity: sha512-DyFP3BM/3YHTQOCUL/w0OZHR0lpKeGrxotcHWcqNEdnltqFwXVfhEBQ94eIo34AfQpo0rGki4cyIiftY06h2Fg==}
     engines: {node: 6.* || 8.* || >= 10.*}
+
+  graphql@17.2.0:
+    resolution: {integrity: sha512-lK/IAo0D0XU7U9cdLRhPtcNT1YzqSf1F4sutsrZhYNDe/pro6sRWk3gWGX6bhximts3AVh7Td1sPoMNSr+w1/w==}
+    engines: {node: ^22.0.0 || ^24.0.0 || >=26.0.0}
 
   has-flag@4.0.0:
     resolution: {integrity: sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==}
@@ -1298,6 +1308,8 @@ snapshots:
     optional: true
 
   get-caller-file@2.0.5: {}
+
+  graphql@17.2.0: {}
 
   has-flag@4.0.0: {}
 

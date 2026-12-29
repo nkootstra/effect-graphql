@@ -1,0 +1,85 @@
+[
+  {
+    "id": "request.variable.missingRequired",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query ($if: Boolean!) { a @skip(if: $if) }",
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "request.operation.unknownName",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query A { a } query B { b }",
+    "operationName": "C",
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "request.operation.ambiguous",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query A { a } query B { b }",
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "request.operation.named",
+    "schema": "type Query { a: Int b: Int }",
+    "root": {
+      "a": 1,
+      "b": 2
+    },
+    "document": "query A { a } query B { b }",
+    "operationName": "B",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.b"
+      ]
+    }
+  }
+]

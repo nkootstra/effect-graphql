@@ -1,0 +1,9 @@
+{
+  "name": "graphql-reference",
+  "description": "Runs the conformance corpus with GraphQL.js. Kept apart so the library cannot resolve it.",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "graphql": "17.2.0"
+  }
+}

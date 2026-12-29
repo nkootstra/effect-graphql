@@ -1,2 +1,5 @@
 packages:
   - packages/*
+  - test/conformance/reference
+minimumReleaseAgeExclude:
+  - graphql@17.2.0

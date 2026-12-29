@@ -1,0 +1,628 @@
+[
+  {
+    "id": "execution.alias.list.nullableItem",
+    "schema": "type Query { users: [User]! health: String! } type User { name: String! }",
+    "root": {
+      "health": "ok",
+      "users": [
+        {
+          "name": "Ada"
+        },
+        {
+          "name": {
+            "$error": "Name unavailable"
+          }
+        }
+      ]
+    },
+    "document": "{ health team: users { name } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "health": "ok",
+        "team": [
+          {
+            "name": "Ada"
+          },
+          null
+        ]
+      },
+      "errors": [
+        {
+          "path": [
+            "team",
+            1,
+            "name"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 24
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.health",
+        "Query.users",
+        "User.name",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "execution.alias.list.nullableList",
+    "schema": "type Query { users: [User!] health: String! } type User { name: String! }",
+    "root": {
+      "health": "ok",
+      "users": [
+        {
+          "name": "Ada"
+        },
+        {
+          "name": {
+            "$error": "Name unavailable"
+          }
+        }
+      ]
+    },
+    "document": "{ health team: users { name } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "health": "ok",
+        "team": null
+      },
+      "errors": [
+        {
+          "path": [
+            "team",
+            1,
+            "name"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 24
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.health",
+        "Query.users",
+        "User.name",
+        "User.name"
+      ],
+      "optionalCalls": [
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "execution.alias.list.nonNull",
+    "schema": "type Query { users: [User!]! health: String! } type User { name: String! }",
+    "root": {
+      "health": "ok",
+      "users": [
+        {
+          "name": "Ada"
+        },
+        {
+          "name": {
+            "$error": "Name unavailable"
+          }
+        }
+      ]
+    },
+    "document": "{ health team: users { name } }",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [
+        {
+          "path": [
+            "team",
+            1,
+            "name"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 24
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.health",
+        "Query.users",
+        "User.name",
+        "User.name"
+      ],
+      "optionalCalls": [
+        "Query.health",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "execution.order.firstEncounter",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ c ...F a } fragment F on Query { b a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "c": 3,
+        "b": 2,
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.c",
+        "Query.b",
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "execution.directives.skipInclude",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query ($yes: Boolean!) { a @skip(if: $yes) b @include(if: $yes) c @skip(if: true) @include(if: true) }",
+    "variables": {
+      "yes": true
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "execution.nonNull.root",
+    "schema": "type Query { a: Int! b: Int! }",
+    "root": {
+      "a": {
+        "$error": "a"
+      },
+      "b": {
+        "$error": "b"
+      }
+    },
+    "document": "{ outer: __typename a }",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [
+        {
+          "path": [
+            "a"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 21
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "execution.nullable.siblingErrors",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": {
+        "$error": "a"
+      },
+      "b": {
+        "$error": "b"
+      },
+      "c": 3
+    },
+    "document": "{ a b c }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": null,
+        "b": null,
+        "c": 3
+      },
+      "errors": [
+        {
+          "path": [
+            "a"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 5
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.a",
+        "Query.b",
+        "Query.c"
+      ]
+    }
+  },
+  {
+    "id": "execution.mutation.serialOrder",
+    "schema": "type Query { a: Int } type Mutation { first: Step second: Step } type Step { done: Int }",
+    "root": {
+      "first": {
+        "done": 1
+      },
+      "second": {
+        "done": 2
+      }
+    },
+    "document": "mutation { second { done } first { done } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "second": {
+          "done": 2
+        },
+        "first": {
+          "done": 1
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Mutation.second",
+        "Step.done",
+        "Mutation.first",
+        "Step.done"
+      ],
+      "callOrder": "serial"
+    }
+  },
+  {
+    "id": "execution.selection.emptyObject",
+    "schema": "type Query { user: User } type User { name: String! }",
+    "root": {
+      "user": {
+        "name": "Ada"
+      }
+    },
+    "document": "{ user {} }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": {}
+      },
+      "errors": [],
+      "calls": [
+        "Query.user"
+      ]
+    }
+  },
+  {
+    "id": "execution.introspection.typename",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ __typename }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__typename": "Query"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "execution.nonNull.siblingErrors",
+    "schema": "type Query { user: User other: Int } type User { a: Int! b: Int! }",
+    "root": {
+      "user": {
+        "a": {
+          "$error": "a failed"
+        },
+        "b": {
+          "$error": "b failed"
+        }
+      },
+      "other": 1
+    },
+    "document": "{ user { a b } other }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": null,
+        "other": 1
+      },
+      "errors": [
+        {
+          "raisedBy": "User.a",
+          "path": [
+            "user",
+            "a"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 10
+            }
+          ]
+        },
+        {
+          "raisedBy": "User.b",
+          "path": [
+            "user",
+            "b"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 12
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.user",
+        "Query.other",
+        "User.a",
+        "User.b"
+      ],
+      "optionalCalls": [
+        "User.a",
+        "User.b"
+      ]
+    }
+  },
+  {
+    "id": "execution.nonNull.completedSiblingError",
+    "schema": "type Query { a: Int } type Mutation { first: Int second: Int! third: Int }",
+    "root": {
+      "first": {
+        "$error": "first failed"
+      },
+      "second": {
+        "$error": "second failed"
+      },
+      "third": 3
+    },
+    "document": "mutation { first second third }",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [
+        {
+          "path": [
+            "first"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 12
+            }
+          ]
+        },
+        {
+          "path": [
+            "second"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 18
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Mutation.first",
+        "Mutation.second",
+        "Mutation.third"
+      ],
+      "optionalCalls": [
+        "Mutation.third"
+      ],
+      "callOrder": "serial"
+    }
+  },
+  {
+    "id": "introspection.directive.deprecated",
+    "schema": "directive @cached @deprecated(reason: \"unused\") on FIELD scalar UUID @specifiedBy(url: \"https://example.com/uuid\") input Pick @oneOf { id: UUID name: String } type Query { a(by: Pick): Int }",
+    "document": "{ __schema { all: directives(includeDeprecated: true) { name isDeprecated deprecationReason } current: directives { name } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__schema": {
+          "all": [
+            {
+              "name": "cached",
+              "isDeprecated": true,
+              "deprecationReason": "unused"
+            },
+            {
+              "name": "skip",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "include",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "deprecated",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "specifiedBy",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "oneOf",
+              "isDeprecated": false,
+              "deprecationReason": null
+            }
+          ],
+          "current": [
+            {
+              "name": "skip"
+            },
+            {
+              "name": "include"
+            },
+            {
+              "name": "deprecated"
+            },
+            {
+              "name": "specifiedBy"
+            },
+            {
+              "name": "oneOf"
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": [],
+      "unorderedLists": [
+        "__schema.all",
+        "__schema.current"
+      ]
+    }
+  },
+  {
+    "id": "execution.list.nullableListAndItems",
+    "schema": "type Query { users: [User] } type User { name: String! }",
+    "root": {
+      "users": [
+        {
+          "name": "Ada"
+        },
+        {
+          "name": null
+        },
+        null
+      ]
+    },
+    "document": "{ users { name } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "users": [
+          {
+            "name": "Ada"
+          },
+          null,
+          null
+        ]
+      },
+      "errors": [
+        {
+          "path": [
+            "users",
+            1,
+            "name"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 11
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.users",
+        "User.name",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "introspection.scalar.specifiedBy",
+    "schema": "scalar UUID @specifiedBy(url: \"https://example.com/uuid\") type Query { a: UUID }",
+    "document": "{ __type(name: \"UUID\") { name specifiedByURL } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "name": "UUID",
+          "specifiedByURL": "https://example.com/uuid"
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.argument.deprecated",
+    "schema": "type Query { a(old: Int @deprecated(reason: \"Use new\"), new: Int): Int }",
+    "document": "{ __type(name: \"Query\") { fields { args { name } all: args(includeDeprecated: true) { name isDeprecated deprecationReason } } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "fields": [
+            {
+              "args": [
+                {
+                  "name": "new"
+                }
+              ],
+              "all": [
+                {
+                  "name": "old",
+                  "isDeprecated": true,
+                  "deprecationReason": "Use new"
+                },
+                {
+                  "name": "new",
+                  "isDeprecated": false,
+                  "deprecationReason": null
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  }
+]

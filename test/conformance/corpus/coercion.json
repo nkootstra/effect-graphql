@@ -1,0 +1,189 @@
+[
+  {
+    "id": "coercion.argument.defaults",
+    "schema": "type Query { echo(first: Int = 2, tag: String = \"x\"): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"first\":2,\"tag\":\"x\"}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.argument.explicitNull",
+    "schema": "type Query { echo(first: Int = 2, tag: String = \"x\"): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(tag: null) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"first\":2,\"tag\":null}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.variable.absent",
+    "schema": "type Query { echo(first: Int = 2, tag: String = \"x\"): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($tag: String) { echo(tag: $tag) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"first\":2,\"tag\":\"x\"}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.variable.null",
+    "schema": "type Query { echo(first: Int = 2, tag: String = \"x\"): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($tag: String) { echo(tag: $tag) }",
+    "variables": {
+      "tag": null
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"first\":2,\"tag\":null}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.oneOf.literal",
+    "schema": "input Pick @oneOf { id: ID name: String } type Query { find(by: Pick!): String }",
+    "root": {
+      "find": {
+        "$arguments": true
+      }
+    },
+    "document": "{ find(by: {id: \"1\"}) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "find": "{\"by\":{\"id\":\"1\"}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.find"
+      ]
+    }
+  },
+  {
+    "id": "coercion.oneOf.variable",
+    "schema": "input Pick @oneOf { id: ID name: String } type Query { find(by: Pick!): String }",
+    "root": {
+      "find": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($by: Pick!) { find(by: $by) }",
+    "variables": {
+      "by": {
+        "name": "Ada"
+      }
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "find": "{\"by\":{\"name\":\"Ada\"}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.find"
+      ]
+    }
+  },
+  {
+    "id": "coercion.oneOf.variable.twoMembers",
+    "schema": "input Pick @oneOf { id: ID name: String } type Query { find(by: Pick!): String }",
+    "root": {
+      "find": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($by: Pick!) { find(by: $by) }",
+    "variables": {
+      "by": {
+        "id": "1",
+        "name": "Ada"
+      }
+    },
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.oneOf.variable.nullMember",
+    "schema": "input Pick @oneOf { id: ID name: String } type Query { find(by: Pick!): String }",
+    "root": {
+      "find": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($by: Pick!) { find(by: $by) }",
+    "variables": {
+      "by": {
+        "id": null
+      }
+    },
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  }
+]

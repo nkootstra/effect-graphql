@@ -1,0 +1,100 @@
+[
+  {
+    "id": "schema.oneOf.selfReference",
+    "schema": "input A @oneOf { a: A } type Query { a(x: A): Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.oneOf.closedCycle",
+    "schema": "input A @oneOf { b: B } input B @oneOf { a: A } type Query { a(x: A): Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.oneOf.cycleWithScalar",
+    "schema": "input A @oneOf { b: B text: String } input B @oneOf { a: A } type Query { a(x: A): Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "schema.directive.onDefinition",
+    "schema": "directive @owner(name: String!) on DIRECTIVE_DEFINITION directive @cached @owner(name: \"api\") @deprecated(reason: \"unused\") on FIELD type Query { a: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a @cached }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "schema.directive.wrongLocation",
+    "schema": "directive @owner on FIELD directive @cached @owner on FIELD type Query { a: Int }",
+    "document": "{ a }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.directive.selfReference",
+    "schema": "directive @tag(name: String @tag) on ARGUMENT_DEFINITION type Query { a: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.directive.closedCycle",
+    "schema": "directive @one @two on DIRECTIVE_DEFINITION directive @two @one on DIRECTIVE_DEFINITION type Query { a: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  }
+]
