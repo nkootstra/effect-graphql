@@ -33,7 +33,14 @@ issue (blocking): A nested failure exposed the schema name instead of the respon
 
 More paragraphs and `BREAKING CHANGE:` footers may follow. `scripts/check-message.mjs` lists the accepted types and labels. CI checks every commit of a pull request, because a local hook can be skipped.
 
-**Merge pull requests with "Rebase and merge".** It keeps the checked messages. GitHub's merge commits, and its default squash messages, do not follow the policy.
+**Merge pull requests with "Squash and merge", and write the message yourself.** `main` accepts nothing else. A squash merge is one commit that GitHub signs. GitHub's default message for it does not follow the policy, and CI only sees it after the merge, so write it to a file and check that first:
+
+```sh
+node scripts/check-message.mjs /tmp/message.txt &&
+  tail -n +3 /tmp/message.txt > /tmp/message-body.txt &&
+  gh pr merge <number> --squash --match-head-commit <reviewed commit> \
+    --subject "$(head -n 1 /tmp/message.txt)" --body-file /tmp/message-body.txt
+```
 
 ## Native Effect rules
 
