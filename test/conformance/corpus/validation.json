@@ -1,0 +1,168 @@
+[
+  {
+    "id": "validation.field.unknown",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ a missing }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 5
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.leaf.selection",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ a {} }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.composite.withoutSelection",
+    "schema": "type Query { user: User } type User { name: String }",
+    "root": {
+      "user": {
+        "name": "Ada"
+      }
+    },
+    "document": "{ user }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.emptyRoot",
+    "schema": "type Query { a: Int } type Subscription { a: Int }",
+    "root": {},
+    "document": "subscription { }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.cycle",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F } fragment F on Query { ...F }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 32
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.oneOf.twoMembers",
+    "schema": "input Pick @oneOf { id: ID name: String } type Query { find(by: Pick!): String }",
+    "root": {
+      "find": {
+        "$arguments": true
+      }
+    },
+    "document": "{ find(by: {id: \"1\", name: \"Ada\"}) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.oneOf.nullMember",
+    "schema": "input Pick @oneOf { id: ID name: String } type Query { find(by: Pick!): String }",
+    "root": {
+      "find": {
+        "$arguments": true
+      }
+    },
+    "document": "{ find(by: {id: null}) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.oneOf.nullableVariable",
+    "schema": "input Pick @oneOf { id: ID name: String } type Query { find(by: Pick!): String }",
+    "root": {
+      "find": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($id: ID) { find(by: {id: $id}) }",
+    "variables": {
+      "id": "1"
+    },
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  }
+]

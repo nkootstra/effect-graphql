@@ -1,0 +1,178 @@
+/** The editions this project follows. Adopting another one is a reviewed change of its rules and cases. */
+export const adoptedEditions = {
+  core: "https://spec.graphql.org/September2026/",
+  http: "https://http-spec.graphql.org/September2026/"
+} as const
+
+/** The list of rules in test/conformance/coverage.json. */
+export interface Coverage {
+  readonly editions: Readonly<Record<string, string>>
+  readonly capabilities: ReadonlyArray<Capability>
+  readonly rules: ReadonlyArray<Rule>
+  /** Rules and cases that a reviewed change removed, so that the removal is not silent. */
+  readonly retired: ReadonlyArray<{ readonly id: string; readonly reason: string }>
+}
+
+export interface Capability {
+  readonly id: string
+  readonly title: string
+  readonly milestone: string
+  readonly status: "unimplemented" | "supported"
+}
+
+export interface Rule {
+  /** The edition and the anchor of the section, such as `core/Field-Collection`. */
+  readonly id: string
+  readonly section: string
+  readonly capability: string
+  /** `false` for a section without requirements for this library. It then needs a reason. */
+  readonly applies: boolean
+  readonly reason?: string
+  readonly cases: ReadonlyArray<string>
+}
+
+export interface TestResult {
+  readonly group: string
+  readonly title: string
+  readonly status: string
+}
+
+/** The test groups that have to run each kind of case. */
+export const groups = {
+  reference: "reference only: GraphQL.js agrees with the specification, or differs as recorded",
+  http: "harness only: a correct fixture server",
+  native: "native engine"
+} as const
+
+/** Tests that show that a comparison rejects wrong results. Each has to run, so that removing one is not silent. */
+export const controls: ReadonlyArray<{ readonly group: string; readonly title: string }> = [
+  { group: "harness only: outcome comparison", title: "rejects a dropped alias" },
+  { group: "harness only: outcome comparison", title: "tells null data from absent data" },
+  { group: "harness only: a wrong fixture server is rejected", title: "mutates-on-get fails http.get.mutation" },
+  { group: "harness only: engine selection", title: "does not fall back to the pinned package" },
+  { group: "rejected cases", title: "are not accepted for another reason" },
+  { group: "reference exceptions", title: "are rejected when expired" }
+]
+
+export interface KnownCases {
+  readonly corpus: ReadonlyArray<string>
+  readonly http: ReadonlyArray<string>
+}
+
+const duplicates = (values: ReadonlyArray<string>): ReadonlyArray<string> =>
+  [...new Set(values.filter((value, index) => values.indexOf(value) !== index))]
+
+/** Compares the listed rules with the cases that exist and the tests that ran. */
+export const reconcile = (
+  coverage: Coverage,
+  known: KnownCases,
+  results: ReadonlyArray<TestResult>
+): ReadonlyArray<string> => {
+  const problems: Array<string> = []
+  const capabilities = new Map(coverage.capabilities.map((capability) => [capability.id, capability]))
+  const listed = coverage.rules.flatMap(({ cases }) => cases)
+  const existing = [...known.corpus, ...known.http]
+
+  if (JSON.stringify(coverage.editions) !== JSON.stringify(adoptedEditions)) {
+    problems.push(`editions are ${JSON.stringify(coverage.editions)}, expected ${JSON.stringify(adoptedEditions)}`)
+  }
+  for (const { id, section, applies, reason = "", cases } of coverage.rules) {
+    if (!/^\d+(\.\d+)*$/.test(section)) problems.push(`rule ${id} names no section`)
+    if (!Object.hasOwn(adoptedEditions, id.split("/")[0] ?? "")) problems.push(`rule ${id} belongs to no edition`)
+    if (typeof applies !== "boolean") problems.push(`rule ${id} does not say whether it applies`)
+    if (applies === false && (reason.trim() === "" || cases.length > 0)) {
+      problems.push(`rule ${id} does not apply, so it needs a reason and has no cases`)
+    }
+  }
+  for (const { id: rule, cases } of coverage.rules) {
+    const ofEdition = rule.startsWith("http/") ? known.http : known.corpus
+    for (const id of cases) {
+      if (existing.includes(id) && !ofEdition.includes(id)) problems.push(`case ${id} does not test the specification of ${rule}`)
+    }
+  }
+  for (const id of duplicates(coverage.rules.map((rule) => rule.id))) problems.push(`rule ${id} is listed twice`)
+  for (const section of duplicates(coverage.rules.map((rule) => `${rule.id.split("/")[0]} ${rule.section}`))) {
+    problems.push(`section ${section} is listed twice`)
+  }
+  for (const id of duplicates(coverage.capabilities.map((item) => item.id))) problems.push(`capability ${id} is listed twice`)
+  for (const id of duplicates(listed)) problems.push(`case ${id} belongs to more than one rule`)
+  for (const id of duplicates(existing)) problems.push(`case ${id} exists twice`)
+  for (const id of listed) if (!existing.includes(id)) problems.push(`case ${id} is listed but does not exist`)
+  for (const id of existing) if (!listed.includes(id)) problems.push(`case ${id} belongs to no rule`)
+  for (const { id, milestone, status } of coverage.capabilities) {
+    if (milestone.trim() === "") problems.push(`capability ${id} has no milestone`)
+    if (!coverage.rules.some((rule) => rule.capability === id && rule.applies)) problems.push(`capability ${id} has no rules that apply`)
+    if (status !== "unimplemented" && status !== "supported") problems.push(`capability ${id} has status ${String(status)}`)
+  }
+
+  const requirePass = (group: string, title: string) => {
+    const runs = results.filter((result) => result.group === group && result.title === title)
+    if (runs.length !== 1) problems.push(`${title} ran ${runs.length} times in "${group}", expected once`)
+  }
+  for (const id of known.corpus) requirePass(groups.reference, id)
+  for (const id of known.http) requirePass(groups.http, id)
+  for (const { group, title } of controls) requirePass(group, title)
+  for (const rule of coverage.rules) {
+    const capability = capabilities.get(rule.capability)
+    if (capability === undefined) problems.push(`rule ${rule.id} names an unknown capability: ${rule.capability}`)
+    if (capability?.status !== "supported") continue
+    if (rule.applies && rule.cases.length === 0) problems.push(`${capability.id} is marked as supported, but rule ${rule.id} has no case`)
+    for (const id of rule.cases) requirePass(groups.native, id)
+  }
+  for (const { group, title, status } of results) {
+    if (status !== "passed") problems.push(`"${group} > ${title}" is ${status}; every conformance test has to pass`)
+  }
+  return problems
+}
+
+/** Finds coverage that a branch lost compared with its base. */
+export const compareWithBase = (base: Coverage, current: Coverage): ReadonlyArray<string> => {
+  const problems: Array<string> = []
+  // A reason explains one change. An earlier one does not cover what this branch removes.
+  const earlier = new Set(base.retired.map(({ id, reason }) => `${id}: ${reason}`))
+  const retired = new Set(
+    current.retired.filter(({ id, reason }) => reason.trim() !== "" && !earlier.has(`${id}: ${reason}`)).map(({ id }) => id)
+  )
+  const lost = (what: string, before: ReadonlyArray<string>, after: ReadonlyArray<string>) => {
+    for (const id of before) {
+      if (!after.includes(id) && !retired.has(id)) problems.push(`${what} ${id} was removed without a reason in \`retired\``)
+    }
+  }
+  lost("rule", base.rules.map(({ id }) => id), current.rules.map(({ id }) => id))
+  for (const { id, cases } of base.rules) {
+    // A case that moves to another rule no longer supports this one.
+    lost(`case of ${id}:`, cases, current.rules.find((rule) => rule.id === id)?.cases ?? [])
+  }
+  lost("capability", base.capabilities.map(({ id }) => id), current.capabilities.map(({ id }) => id))
+  for (const { id, capability } of base.rules) {
+    const now = current.rules.find((rule) => rule.id === id)?.capability
+    if (now !== undefined && now !== capability && !retired.has(id)) {
+      problems.push(`rule ${id} moved from ${capability} to ${now} without a reason in \`retired\``)
+    }
+  }
+  for (const { id, applies } of base.rules) {
+    if (applies && current.rules.find((rule) => rule.id === id)?.applies === false && !retired.has(id)) {
+      problems.push(`rule ${id} stopped applying without a reason in \`retired\``)
+    }
+  }
+  for (const { id, status } of base.capabilities) {
+    if (status === "supported" && current.capabilities.find((item) => item.id === id)?.status === "unimplemented") {
+      problems.push(`capability ${id} went from supported to unimplemented`)
+    }
+  }
+  return problems
+}
+
+/** The capability table in SUPPORT.md. */
+export const capabilityTable = (coverage: Coverage): string =>
+  [
+    "| Capability | Status | Planned for |",
+    "|---|---|---|",
+    ...coverage.capabilities.map(({ title, status, milestone }) =>
+      `| ${title} | ${status === "supported" ? "Supported" : "Not implemented"} | ${milestone} |`
+    )
+  ].join("\n")
+
+/** Whether the first table of the page is the capability table, without rows of its own. */
+export const supportPageMatches = (page: string, coverage: Coverage): boolean =>
+  /^\|(?:.|\n(?!\n))*/m.exec(page)?.[0].trimEnd() === capabilityTable(coverage)

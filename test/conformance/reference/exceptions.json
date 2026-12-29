@@ -1,0 +1,38 @@
+[
+  {
+    "case": "schema.directive.selfReference",
+    "version": "17.2.0",
+    "rule": "core/Type-System.Directives",
+    "reason": "GraphQL.js accepts directive definitions that refer to themselves.",
+    "owner": "nkootstra",
+    "expires": "2027-06-30",
+    "outcome": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "case": "schema.directive.closedCycle",
+    "version": "17.2.0",
+    "rule": "core/Type-System.Directives",
+    "reason": "GraphQL.js accepts directive definitions that refer to themselves.",
+    "owner": "nkootstra",
+    "expires": "2027-06-30",
+    "outcome": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  }
+]

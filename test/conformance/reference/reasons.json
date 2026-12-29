@@ -1,0 +1,19 @@
+{
+  "coercion.oneOf.variable.nullMember": "\"\\$by\" has invalid value at \\.id: .*OneOf Input Object type \"Pick\"",
+  "coercion.oneOf.variable.twoMembers": "\"\\$by\" has invalid value: .*OneOf Input Object type \"Pick\", exactly one field",
+  "language.syntax.unclosed": "Expected Name, found <EOF>",
+  "request.operation.ambiguous": "Must provide operation name",
+  "request.operation.unknownName": "Unknown operation named \"C\"",
+  "request.variable.missingRequired": "\"\\$if\" has invalid value: .*\"Boolean!\" to be provided",
+  "schema.directive.wrongLocation": "\"@owner\" may not be used on DIRECTIVE_DEFINITION",
+  "schema.oneOf.closedCycle": "references itself through fields: A\\.b, B\\.a",
+  "schema.oneOf.selfReference": "references itself through fields: A\\.a",
+  "validation.composite.withoutSelection": "\"user\" of type \"User\" must have a selection",
+  "validation.field.unknown": "Cannot query field \"missing\"",
+  "validation.fragment.cycle": "fragment \"F\" within itself",
+  "validation.leaf.selection": "\"a\" must not have a selection",
+  "validation.oneOf.nullMember": "OneOf Input Object type \"Pick\".*must be non-null",
+  "validation.oneOf.nullableVariable": "\"\\$id\" .*must be non-nullable",
+  "validation.oneOf.twoMembers": "OneOf Input Object type \"Pick\", exactly one field",
+  "validation.subscription.emptyRoot": "Subscription must select one top level field"
+}

@@ -1,0 +1,99 @@
+/**
+ * Runs the conformance tests and reconciles them with the list of rules in
+ * test/conformance/coverage.json. With BASE_SHA set, it also rejects coverage
+ * that the branch lost.
+ */
+import { spawnSync } from "node:child_process"
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { env } from "node:process"
+import { loadCorpus } from "../test/conformance/corpus.ts"
+import { httpCases } from "../test/conformance/http/cases.ts"
+import {
+  capabilityTable,
+  compareWithBase,
+  type Coverage,
+  groups,
+  reconcile,
+  type TestResult, supportPageMatches } from "./conformance/coverage.ts"
+
+interface VitestReport {
+  readonly testResults: ReadonlyArray<{
+    readonly name: string
+    readonly assertionResults: ReadonlyArray<{
+      readonly ancestorTitles: ReadonlyArray<string>
+      readonly title: string
+      readonly status: string
+    }>
+  }>
+}
+
+const root = process.cwd()
+const path = "test/conformance/coverage.json"
+const projects = ["core-conformance", "reference-parity", "http-conformance"]
+
+const runTests = (): ReadonlyArray<TestResult> => {
+  const directory = mkdtempSync(join(tmpdir(), "coverage-"))
+  try {
+    const file = join(directory, "report.json")
+    const { status: exitCode, error } = spawnSync(join(root, "node_modules/.bin/vitest"), [
+      "run", ...projects.flatMap((project) => ["--project", project]),
+      "--reporter=default", "--reporter=json", `--outputFile.json=${file}`
+    ], { cwd: root, stdio: "inherit" })
+    if (error !== undefined) throw error
+    if (exitCode !== 0) throw new Error(`The conformance tests exited with ${exitCode}`)
+    const { testResults } = JSON.parse(readFileSync(file, "utf8")) as VitestReport
+    if (testResults.length !== projects.length || testResults.some(({ assertionResults }) => assertionResults.length === 0)) {
+      throw new Error(`Each of ${projects.join(", ")} has to run tests`)
+    }
+    return testResults.flatMap(({ assertionResults }) =>
+      assertionResults.map(({ ancestorTitles, title, status }) => ({ group: ancestorTitles.join(" > "), title, status }))
+    )
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+const coverageOnBase = (sha: string): Coverage | undefined => {
+  const listed = spawnSync("git", ["ls-tree", "--name-only", sha, path], { cwd: root, encoding: "utf8" })
+  if (listed.status !== 0) throw new Error(`Cannot read the base commit ${sha}\n${listed.stderr}`)
+  if (listed.stdout.trim() === "") return undefined
+  return JSON.parse(spawnSync("git", ["show", `${sha}:${path}`], { cwd: root, encoding: "utf8" }).stdout) as Coverage
+}
+
+const coverage = JSON.parse(readFileSync(join(root, path), "utf8")) as Coverage
+const known = { corpus: loadCorpus().map(({ id }) => id), http: httpCases.map(({ id }) => id) }
+const problems = [...reconcile(coverage, known, runTests())]
+
+const base = env["BASE_SHA"] ?? ""
+if (base !== "" && !/^0+$/.test(base)) {
+  const before = coverageOnBase(base)
+  if (before === undefined) console.log(`${base} has no coverage list to compare with`)
+  else problems.push(...compareWithBase(before, coverage))
+}
+if (!supportPageMatches(readFileSync(join(root, "SUPPORT.md"), "utf8"), coverage)) {
+  problems.push(`the capability table in SUPPORT.md is out of date, expected:\n${capabilityTable(coverage)}`)
+}
+
+const supported = coverage.capabilities.filter(({ status }) => status === "supported")
+const covered = coverage.rules.filter(({ cases }) => cases.length > 0)
+const summary = [
+  "### Conformance",
+  "",
+  supported.length === 0
+    ? "**Harness only.** The native engine does not exist yet, so no result below says anything about it."
+    : `Native engine: ${supported.map(({ title }) => title).join(", ")}.`,
+  "",
+  `- ${known.corpus.length} core cases ran with the pinned GraphQL.js ("${groups.reference}")`,
+  `- ${known.http.length} HTTP cases ran with a fixture server ("${groups.http}")`,
+  `- ${covered.length} of ${coverage.rules.length} listed sections have a case`,
+  "",
+  capabilityTable(coverage),
+  ""
+].join("\n")
+console.log(summary)
+const summaryFile = env["GITHUB_STEP_SUMMARY"] ?? ""
+if (summaryFile !== "") appendFileSync(summaryFile, `${summary}\n`)
+for (const problem of problems) console.error(`FAIL ${problem}`)
+if (problems.length > 0) process.exitCode = 1

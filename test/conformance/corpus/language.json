@@ -1,0 +1,86 @@
+[
+  {
+    "id": "language.syntax.unclosed",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ a",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 4
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "language.syntax.commasIgnored",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{,a,,b,}",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "language.string.unicodeEscapes",
+    "schema": "type Query { echo(text: String): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(text: \"\\u0041\\u{1F600}\\uD83D\\uDE00\") }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"text\":\"A😀😀\"}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "language.descriptions.executable",
+    "schema": "type Query { a: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "\"Reads a\" query Read(\"Whether to skip\" $skip: Boolean = false) { ...Fields @skip(if: $skip) } \"\"\"Shared\"\"\" fragment Fields on Query { a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  }
+]
