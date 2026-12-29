@@ -42,6 +42,7 @@ describe("the conformance workflow", () => {
   it("runs each check in its job", () => {
     expect(commands("quality")).toEqual(expect.arrayContaining(["lint", "typecheck", "build", "test"].map((name) => `pnpm run ${name}`)))
     expect(commands("quality")?.at(-1)).toContain("scripts/check-commits.ts")
+    expect(commands("quality")).toContain("pnpm run check:changeset")
     expect(commands("spec-coverage")).toContain("pnpm run check:coverage")
     for (const job of ["core-conformance", "reference-parity", "http-conformance"]) {
       expect(commands(job)).toContain(`pnpm run test:${job}`)
