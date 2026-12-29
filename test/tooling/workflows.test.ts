@@ -1,0 +1,88 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { describe, expect, it } from "vitest"
+import { parse } from "yaml"
+import { repositoryRoot, run } from "./support.ts"
+
+interface Workflow {
+  readonly on: Readonly<Record<string, unknown>>
+  readonly permissions: unknown
+  readonly jobs: Readonly<Record<string, Job>>
+}
+interface Job {
+  readonly if?: string
+  readonly name?: string
+  readonly needs?: ReadonlyArray<string>
+  readonly strategy?: unknown
+  readonly "continue-on-error"?: unknown
+  readonly steps: ReadonlyArray<{ readonly if?: string; readonly uses?: string; readonly run?: string; readonly "continue-on-error"?: unknown }>
+}
+
+const text = readFileSync(join(repositoryRoot, ".github/workflows/conformance.yml"), "utf8")
+const workflow = parse(text) as Workflow
+const final = workflow.jobs["graphql-conformance"]
+/** Written out, so that removing a job from the workflow is noticed here. */
+const others = ["quality", "native-effect"]
+
+const commands = (job: string) => workflow.jobs[job]?.steps.flatMap((step) => step.run ?? [])
+
+const requireSuccess = (needs: unknown, ...required: ReadonlyArray<string>) =>
+  run(repositoryRoot, process.execPath, ["scripts/ci/require-success.ts", ...required], { NEEDS: JSON.stringify(needs) })
+
+describe("the conformance workflow", () => {
+  it("waits for and requires every other job", () => {
+    expect(Object.keys(workflow.jobs)).toEqual([...others, "graphql-conformance"])
+    expect(final?.needs).toEqual(others)
+    expect(final?.steps.at(-1)?.run).toBe(`node scripts/ci/require-success.ts ${others.join(" ")}`)
+  })
+
+  it("runs each check in its job", () => {
+    expect(commands("quality")).toEqual(expect.arrayContaining(["lint", "typecheck", "build", "test"].map((name) => `pnpm run ${name}`)))
+    expect(commands("native-effect")).toContain("node scripts/check-native-effect.ts")
+  })
+
+  it("always reports under the name that the ruleset requires", () => {
+    expect(final?.if).toBe("always()")
+    expect(final?.name).toBeUndefined()
+    expect(final?.strategy).toBeUndefined()
+  })
+
+  it("runs for every pull request, merge group and push to main", () => {
+    expect(workflow.on).toEqual({ pull_request: null, merge_group: null, push: { branches: ["main"] } })
+  })
+
+  it("cannot hide a failing step or write to the repository", () => {
+    expect(text).not.toContain("continue-on-error")
+    // The final job has the only condition, `always()`. A skipped step would count as a success.
+    expect(text.match(/^[ -]*if:.*$/gm)).toEqual(["    if: always()"])
+    expect(workflow.permissions).toEqual({ contents: "read" })
+  })
+
+  it("pins every action to a commit", () => {
+    const actions = Object.values(workflow.jobs).flatMap(({ steps }) => steps.flatMap(({ uses }) => uses ?? []))
+    expect(actions.length).toBeGreaterThan(0)
+    for (const action of actions) expect(action).toMatch(/@[0-9a-f]{40}$/)
+  })
+})
+
+describe("the graphql-conformance decision", () => {
+  it("passes when every required job succeeded", () => {
+    expect(requireSuccess({ quality: { result: "success" } }, "quality").status).toBe(0)
+  })
+
+  it.each(["failure", "cancelled", "skipped"])("fails when a job ended as %s", (result) => {
+    const decision = requireSuccess({ quality: { result: "success" }, native: { result } }, "quality", "native")
+
+    expect(decision.stdout).toContain(`FAIL native: ${result}`)
+    expect(decision.status).toBe(1)
+  })
+
+  it("fails when a required job is missing, or an unlisted one appears", () => {
+    expect(requireSuccess({}, "quality").status).toBe(1)
+    expect(requireSuccess({ quality: { result: "success" }, extra: { result: "success" } }, "quality").status).toBe(1)
+  })
+
+  it("fails when it is given nothing to require", () => {
+    expect(requireSuccess({}).status).toBe(1)
+  })
+})
