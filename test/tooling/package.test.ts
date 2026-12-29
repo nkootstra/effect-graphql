@@ -1,9 +1,9 @@
-import { appendFileSync, readFileSync } from "node:fs"
+import { appendFileSync, chmodSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { checkConsumer } from "../../scripts/package/consumer.ts"
 import { inspectTarball, integrityOf } from "../../scripts/package/tarball.ts"
-import { copyRepository, repositoryRoot, run, temporaryDirectory, writeFiles } from "./support.ts"
+import { commit, copyRepository, git, repositoryRoot, run, temporaryDirectory, writeFiles } from "./support.ts"
 
 const manifest = JSON.parse(readFileSync(join(repositoryRoot, "packages/graphql/package.json"), "utf8")) as Readonly<
   Record<string, unknown>
@@ -14,7 +14,8 @@ const versions = { effect: "4.2.2", typescript: "7.1.2" }
 /** Packs a good library with some files or manifest fields replaced. */
 const archive = (
   files: Readonly<Record<string, string>> = {},
-  fields: Readonly<Record<string, unknown>> = {}
+  fields: Readonly<Record<string, unknown>> = {},
+  without: ReadonlyArray<string> = []
 ): string => {
   const directory = temporaryDirectory()
   const contents: Record<string, string> = {
@@ -25,6 +26,7 @@ const archive = (
     "package/dist/index.d.ts": "export {}\n"
   }
   for (const [path, text] of Object.entries(files)) contents[`package/${path}`] = text
+  for (const path of without) delete contents[`package/${path}`]
   writeFiles(directory, contents)
   const { status, stderr } = run(directory, "tar", ["-czf", "library.tgz", "package"])
   if (status !== 0) throw new Error(stderr)
@@ -63,9 +65,30 @@ describe("archive inspection", () => {
     ["a secret from the environment", { "README.md": "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCY\n" }, "README.md looks like it contains"],
     ["a password in a URL", { "README.md": "https://ada:secret@registry.example.com/\n" }, "README.md looks like it contains"],
     ["an npm access token", { "README.md": `npm_${"a".repeat(36)}\n` }, "README.md looks like it contains"],
+    ["a private key", { "README.md": "-----BEGIN PRIVATE KEY-----\n" }, "README.md looks like it contains"],
+    ["an OpenSSH private key", { "README.md": "-----BEGIN OPENSSH PRIVATE KEY-----\n" }, "README.md looks like it contains"],
+    ["a JSON Web Token", { "README.md": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.x\n" }, "README.md looks like it contains"],
     ["a test helper in camel case", { "dist/testHelpers.js": "export {}\n" }, "dist/testHelpers.js is not on"]
   ])("rejects %s", (_name, files, problem) => {
     expect(inspectTarball(archive(files), checkout).join("\n")).toContain(problem)
+  })
+
+  it.each(["gho", "ghp", "ghr", "ghs", "ghu"])("rejects a GitHub token that starts with %s", (prefix) => {
+    const library = archive({ "README.md": `${prefix}_${"a".repeat(36)}\n` })
+    expect(inspectTarball(library, checkout)).toEqual(["README.md looks like it contains a credential"])
+  })
+
+  it("rejects the path of a checkout outside a home directory", () => {
+    const library = archive({ "dist/index.js": "// /opt/build/effect-graphql/index.ts\n" })
+    expect(inspectTarball(library, "/opt/build/effect-graphql")).toEqual(["dist/index.js contains a path of the machine that built it"])
+  })
+
+  it.each(["README.md", "LICENSE", "dist/index.js", "dist/index.d.ts"])("rejects an archive without %s", (file) => {
+    expect(inspectTarball(archive({}, {}, [file]), checkout)).toContain(`${file} is missing`)
+  })
+
+  it("rejects an archive without a manifest", () => {
+    expect(inspectTarball(archive({}, {}, ["package.json"]), checkout)).toEqual(["package.json is missing"])
   })
 
   it.each([
@@ -85,6 +108,8 @@ describe("archive inspection", () => {
     ["no list of files", { files: undefined }, "package.json files is undefined"],
     ["a script", { scripts: { postinstall: "node x.js" } }, "package.json scripts is postinstall"],
     ["a workspace range", { dependencies: { other: "workspace:*" } }, "other uses workspace:*"],
+    ["a local optional dependency", { optionalDependencies: { helper: "file:../helper" } }, "helper uses file:../helper"],
+    ["a local peer", { peerDependencies: { effect: "file:../effect" } }, "effect uses file:../effect"],
     ["an export without a file", { exports: { ".": "./dist/http.js" } }, "missing file: ./dist/http.js"]
   ])("rejects a manifest with %s", (_name, fields, problem) => {
     expect(inspectTarball(archive({}, fields), checkout).join("\n")).toContain(problem)
@@ -95,6 +120,9 @@ describe("archive inspection", () => {
 const pack = (change: (root: string) => void) => {
   const root = copyRepository()
   change(root)
+  // The record of an archive names its commit.
+  git(root, "init", "--quiet")
+  commit(root)
   return run(root, process.execPath, ["scripts/check-package.ts", "pack", "--out", join(root, "../packed")])
 }
 
@@ -111,6 +139,17 @@ describe("check:package pack", () => {
       writeFiles(root, { [file]: JSON.stringify({ ...manifest, main: "./dist/missing.js" }) })
     })
     expect(stderr).toContain("publint")
+    expect(status).toBe(1)
+  })
+
+  it("rejects declarations that attw cannot resolve", { timeout: 120_000 }, () => {
+    const { status, stderr } = pack((root) => writeFiles(root, {
+      "packages/graphql/src/other.ts": "export {}\n",
+      // Node needs the file extension here. The comment hides that from the compiler, but not from users.
+      "packages/graphql/src/index.ts": "// @ts-ignore\nexport * from \"./other\"\n"
+    }))
+    expect(stderr).toContain("bin/attw")
+    expect(stderr).toContain("Internal resolution error")
     expect(status).toBe(1)
   })
 })
@@ -159,6 +198,32 @@ describe("check:package consume", () => {
     const result = consume("changed")
     expect(result.stderr).toContain("is not the archive that was packed")
     expect(result.status).toBe(1)
+  })
+
+  it("uses the lowest Effect version of the peer range", () => {
+    const root = copyRepository()
+    git(root, "init", "--quiet")
+    const bin = join(root, "../bin")
+    writeFiles(root, {
+      "packages/graphql/package.json": JSON.stringify({ ...manifest, peerDependencies: { effect: "^4.1.3" } }),
+      // Reports which version the consumer wants, and installs nothing.
+      "../bin/npm": `#!/bin/sh\nnode -p '"wants effect " + require("./package.json").dependencies.effect' >&2\nexit 1\n`
+    })
+    chmodSync(join(bin, "npm"), 0o755)
+    const tarball = archive()
+    const directory = join(tarball, "..")
+    writeFiles(directory, {
+      "pack-record.json": JSON.stringify({
+        filename: "library.tgz",
+        integrity: integrityOf(tarball),
+        commit: commit(root)
+      })
+    })
+    const { status, stderr } = run(root, process.execPath, ["scripts/check-package.ts", "consume", "--from", directory], {
+      PATH: `${bin}:${process.env["PATH"] ?? ""}`
+    })
+    expect(stderr).toContain("wants effect 4.1.3\n")
+    expect(status).toBe(1)
   })
 
   it("rejects an archive of another commit", () => {
