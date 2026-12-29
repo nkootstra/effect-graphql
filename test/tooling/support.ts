@@ -6,8 +6,10 @@ import { onTestFinished } from "vitest"
 
 export const repositoryRoot = join(import.meta.dirname, "../..")
 
-/** Tests must not read the developer's Git identity, hooks or signing setup. */
-const gitEnv = {
+/** Tests must not read the developer's Git identity, hooks or signing setup, nor write to a CI job's summary. */
+const isolatedEnv = {
+  GITHUB_STEP_SUMMARY: "",
+  GITHUB_OUTPUT: "",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "Fixture Author",
@@ -38,7 +40,7 @@ export const run = (
   env: Readonly<Record<string, string>> = {},
   input?: string
 ): SpawnSyncReturns<string> =>
-  spawnSync(command, args, { cwd, encoding: "utf8", env: { ...process.env, ...gitEnv, ...env }, input })
+  spawnSync(command, args, { cwd, encoding: "utf8", env: { ...process.env, ...isolatedEnv, ...env }, input })
 
 export const git = (cwd: string, ...args: ReadonlyArray<string>): string => {
   const { status, stdout, stderr } = run(cwd, "git", args)

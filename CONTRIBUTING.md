@@ -19,6 +19,7 @@ The second command enables the commit message hook. If you already use local hoo
 | `pnpm run check:coverage` | Runs the conformance cases and compares them with the list of rules |
 | `pnpm run check:package` | Packs the library, inspects the archive and uses it from a new project. Needs the npm registry |
 | `pnpm run check` | Runs all of the above |
+| `pnpm run nightly` | Compares the pinned GraphQL.js with its newest commit. Needs the network, and is not part of `check` |
 
 ## Commit messages
 
@@ -60,6 +61,8 @@ A test must fail when the behavior it names breaks. Break the code, see the test
 `test/conformance/coverage.json` lists every normative section of both specifications, the capability it belongs to, and its cases. `check:coverage` fails when a case has no section, did not run or was removed. It finds removed cases only when `BASE_SHA` names the commit to compare with, as in CI. To remove a rule or a case, add its ID and a reason to `retired`. Change a capability to `supported` only when each of its sections has a case that passes with the library itself. Then copy the printed table to [SUPPORT.md](SUPPORT.md).
 
 GraphQL.js is pinned as a second opinion. If it disagrees with a case, the specification decides. Record the difference in `test/conformance/reference/exceptions.json`, for one case and one version, with an owner and an expiry date. The library itself gets no exceptions.
+
+Every night a workflow builds the newest GraphQL.js commit and runs the same cases with it. It does not block pull requests. To repeat a run, use the command in its report. It checks out the same commit of this repository and sets `UPSTREAM_SHA`. A difference is a reason to read the upstream change, not to change an expected result. When the run warns that a specification published a new edition, a maintainer opens an issue to review its changed rules, the cases, the migration and the compatibility.
 
 ## Opening a pull request
 
