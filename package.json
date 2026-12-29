@@ -15,10 +15,14 @@
     "test": "vitest run",
     "test:tooling": "vitest run --project tooling",
     "test:contracts": "vitest run --project contracts",
+    "test:core-conformance": "vitest run --project core-conformance",
+    "test:reference-parity": "vitest run --project reference-parity",
+    "test:http-conformance": "vitest run --project http-conformance",
     "check:commits": "node scripts/check-commits.ts",
     "check:native-effect": "node scripts/check-native-effect.ts",
+    "check:coverage": "node scripts/check-coverage.ts",
     "check:package": "node scripts/check-package.ts",
-    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run check:native-effect && pnpm run check:package",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run check:native-effect && pnpm run check:coverage && pnpm run check:package",
     "pr:create": "node scripts/pr-create.ts"
   },
   "devDependencies": {

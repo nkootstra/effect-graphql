@@ -22,7 +22,10 @@ const text = readFileSync(join(repositoryRoot, ".github/workflows/conformance.ym
 const workflow = parse(text) as Workflow
 const final = workflow.jobs["graphql-conformance"]
 /** Written out, so that removing a job from the workflow is noticed here. */
-const others = ["quality", "native-effect", "package", "effect-contracts"]
+const others = [
+  "quality", "native-effect", "package", "effect-contracts",
+  "spec-coverage", "core-conformance", "reference-parity", "http-conformance"
+]
 
 const commands = (job: string) => workflow.jobs[job]?.steps.flatMap((step) => step.run ?? [])
 
@@ -39,6 +42,10 @@ describe("the conformance workflow", () => {
   it("runs each check in its job", () => {
     expect(commands("quality")).toEqual(expect.arrayContaining(["lint", "typecheck", "build", "test"].map((name) => `pnpm run ${name}`)))
     expect(commands("quality")?.at(-1)).toContain("scripts/check-commits.ts")
+    expect(commands("spec-coverage")).toContain("pnpm run check:coverage")
+    for (const job of ["core-conformance", "reference-parity", "http-conformance"]) {
+      expect(commands(job)).toContain(`pnpm run test:${job}`)
+    }
     expect(commands("native-effect")).toContain("node scripts/check-native-effect.ts")
     expect(commands("package")).toContain('pnpm run check:package pack --out "$RUNNER_TEMP/package"')
     expect(commands("effect-contracts")).toEqual(expect.arrayContaining([

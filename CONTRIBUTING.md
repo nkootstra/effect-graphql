@@ -16,6 +16,7 @@ The second command enables the commit message hook. If you already use local hoo
 | `pnpm run test` | Runs all tests |
 | `pnpm run build` | Builds ESM and declarations into `packages/graphql/dist` |
 | `pnpm run check:native-effect` | Checks that the library stays a native Effect library |
+| `pnpm run check:coverage` | Runs the conformance cases and compares them with the list of rules |
 | `pnpm run check:package` | Packs the library, inspects the archive and uses it from a new project. Needs the npm registry |
 | `pnpm run check` | Runs all of the above |
 
@@ -51,6 +52,14 @@ The files in `scripts` are plain Node programs. They start processes and read fi
 ## Tests
 
 A test must fail when the behavior it names breaks. Break the code, see the test fail, and then restore the code. Do not change an expected value, skip a test or add a delay to get a passing run. Name a check "harness only" while the feature it will cover does not exist.
+
+### Conformance cases
+
+`test/conformance/corpus` holds the GraphQL cases and `test/conformance/http/cases.ts` the HTTP cases. Write the expected result from the specification, never from what an engine returned. A case keeps its ID forever.
+
+`test/conformance/coverage.json` lists every normative section of both specifications, the capability it belongs to, and its cases. `check:coverage` fails when a case has no section, did not run or was removed. It finds removed cases only when `BASE_SHA` names the commit to compare with, as in CI. To remove a rule or a case, add its ID and a reason to `retired`. Change a capability to `supported` only when each of its sections has a case that passes with the library itself. Then copy the printed table to [SUPPORT.md](SUPPORT.md).
+
+GraphQL.js is pinned as a second opinion. If it disagrees with a case, the specification decides. Record the difference in `test/conformance/reference/exceptions.json`, for one case and one version, with an owner and an expiry date. The library itself gets no exceptions.
 
 ## Opening a pull request
 

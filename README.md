@@ -8,12 +8,15 @@ The goal is a server library in which every resolver is an Effect: dependencies 
 
 It is not a GraphQL client. To call an existing GraphQL API from Effect, use the `effect/graphql` module that ships with Effect.
 
+[SUPPORT.md](SUPPORT.md) lists what works today, and the tested versions.
+
 ## Repository
 
 | Path | Contents |
 |---|---|
 | `packages/graphql` | The library, `@nkootstra/effect-graphql` |
 | `scripts` | Repository checks and the pull request command |
+| `test/conformance` | GraphQL cases, and the list of specification sections they cover |
 | `test/tooling` | Tests that prove those checks can fail |
 
 ## Development
@@ -26,7 +29,7 @@ pnpm run setup:hooks
 pnpm run check
 ```
 
-`check` lints, typechecks, tests, runs the native Effect check and uses the packed library from a new project. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to propose a change.
+`check` lints, typechecks, tests, runs the native Effect check, compares the conformance cases with the specification and uses the packed library from a new project. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to propose a change.
 
 ## Security
 
