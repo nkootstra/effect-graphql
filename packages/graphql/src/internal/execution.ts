@@ -1,4 +1,4 @@
-import { Array as Arr, Cause, Effect, Semaphore } from "effect"
+import { Array as Arr, Cause, Effect, Exit, Fiber, Semaphore } from "effect"
 import type { CompiledSchema } from "../Schema.ts"
 import { decodeInput, describeProblem } from "./coercion.ts"
 import {
@@ -18,14 +18,18 @@ export interface ResponseMap {
 }
 
 export interface ResponseError extends PublicError {
-  readonly path: ReadonlyArray<string | number>
+  /** Where the field is in `data`. Absent when the request did not run. */
+  readonly path?: ReadonlyArray<string | number>
+  /** Where the cause is in the document. */
   readonly locations?: ReadonlyArray<Location>
 }
 
+/** What a client receives. It has the shape and the order of keys that the GraphQL specification describes. */
 export interface ExecutionResult {
-  /** Absent when no field failed. */
+  /** Absent when nothing failed. */
   readonly errors?: ReadonlyArray<ResponseError>
-  readonly data: ResponseMap | null
+  /** Absent when the request did not run, and `null` when an error left nothing of the data. */
+  readonly data?: ResponseMap | null
 }
 
 export interface ExecutionOptions {
@@ -69,6 +73,27 @@ const catchAtNullable = <R>(
   completion: Effect.Effect<ResponseValue, Propagated, R>
 ): Effect.Effect<ResponseValue, Propagated, R> => type.kind === "NonNull" ? completion : propagatedToNull(completion)
 
+/** Interrupting a fiber drops the defects of its finalizers. This raises them in the fiber that interrupted it. */
+const onlyDefects = <A, E>(exit: Exit.Exit<A, E>): Effect.Effect<void> => {
+  const defects = Exit.isFailure(exit) ? exit.cause.reasons.filter(Cause.isDieReason) : []
+  return defects.length === 0 ? Effect.void : Effect.failCause(Cause.fromReasons<never>(defects))
+}
+
+/**
+ * The fibers of nested values start, end and are interrupted inside each other,
+ * so depth uses up the stack of JavaScript. Every so many levels this continues
+ * on a new one, for each of the three.
+ */
+const withFreshStack = <A, E, R>(path: Position["path"], completion: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  path.length % 32 !== 0 ? completion : Effect.uninterruptibleMask((restore) =>
+    // The scheduler starts the fiber later, and not inside this one.
+    Effect.flatMap(Effect.forkChild(restore(completion)), (fiber) =>
+      restore(Fiber.join(fiber)).pipe(
+        Effect.onInterrupt(() => Effect.yieldNow.pipe(Effect.andThen(Fiber.interrupt(fiber)), Effect.andThen(Fiber.await(fiber)), Effect.flatMap(onlyDefects))),
+        Effect.ensuring(Effect.yieldNow)
+      ))
+  )
+
 /**
  * Runs an operation. The result has every field error that occurred; the
  * Effect itself never fails.
@@ -91,7 +116,7 @@ export const execute = Effect.fnUntraced(function*<R>(
   const permits = yield* Semaphore.make(options.concurrency)
   const errors: Array<ResponseError> = []
 
-  const record = ({ path, selection: { locations } }: Position) => ({ message }: PublicError) => {
+  const record = ({ path, selection }: Position, locations = selection.locations) => ({ message }: PublicError) => {
     errors.push({ message, path, ...(locations === undefined ? {} : { locations }) })
   }
 
@@ -100,9 +125,9 @@ export const execute = Effect.fnUntraced(function*<R>(
   // A sibling that needs another turn is cancelled, which the specification allows.
   const propagate = Effect.andThen(Effect.yieldNow, Effect.fail<Propagated>(propagated))
 
-  const fail = (position: Position, message: string): Effect.Effect<never, Propagated> =>
+  const fail = (position: Position, message: string, locations?: ReadonlyArray<Location>): Effect.Effect<never, Propagated> =>
     Effect.suspend(() => {
-      record(position)({ message })
+      record(position, locations)({ message })
       return propagate
     })
 
@@ -110,10 +135,10 @@ export const execute = Effect.fnUntraced(function*<R>(
     Effect.gen(function*() {
       const decoded: Array<readonly [string, unknown]> = []
       for (const [name, { defaultInput, type }] of field.args) {
-        const given = position.selection.args
-        if (given?.has(name) === true) {
-          const value = yield* Effect.catch(decodeInput(type, given.get(name)), (problem) =>
-            fail(position, `Argument ${describeProblem(name, problem)}`))
+        const given = position.selection.args?.get(name)
+        if (given !== undefined) {
+          const value = yield* Effect.catch(given, (problem) =>
+            fail(position, `Argument ${describeProblem(name, problem)}`, problem.location && [problem.location]))
           decoded.push([name, value])
         } else if (defaultInput !== undefined) decoded.push([name, yield* Effect.orDie(decodeInput(type, defaultInput.value))])
         else if (type.kind === "NonNull") return yield* fail(position, `Argument "${name}" is required`)
@@ -160,7 +185,9 @@ export const execute = Effect.fnUntraced(function*<R>(
   }
 
   const completeUncaught = (type: OutputDefinition<R>, value: unknown, position: Position) => {
-    if (value !== null && value !== undefined) return completeValue(type.kind === "NonNull" ? type.inner : type, value, position)
+    if (value !== null && value !== undefined) {
+      return withFreshStack(position.path, completeValue(type.kind === "NonNull" ? type.inner : type, value, position))
+    }
     return type.kind === "NonNull" ? fail(position, "The value of this field may not be null") : Effect.succeed(null)
   }
 

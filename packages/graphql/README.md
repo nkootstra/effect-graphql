@@ -2,12 +2,12 @@
 
 A type-safe GraphQL server engine built natively on [Effect](https://effect.website) v4.
 
-**This package is under development and has no npm release. You can declare and check a schema, but you cannot run queries yet.** Follow progress in the [repository](https://github.com/nkootstra/effect-graphql).
+**This package is under development and has no npm release.** It runs text queries over a schema of objects, lists and scalars. Follow progress in the [repository](https://github.com/nkootstra/effect-graphql).
 
-## Declare a schema
+## Run a query
 
 ```ts
-import { Context, Effect, Schema } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import * as Gql from "@nkootstra/effect-graphql"
 
 const User = Schema.Struct({
@@ -38,9 +38,68 @@ const api = Gql.schema({
   }
 })
 
-// Effect<CompiledSchema<Users>, InvalidSchemaError>
-const compiled = Gql.compile(api)
+const program = Effect.gen(function*() {
+  // Compile once, when the application starts.
+  const compiled = yield* Gql.compile(api)
+  return yield* Gql.execute(compiled, {
+    document: "query ($id: ID!) { user(id: $id) { name } }",
+    variables: { id: "1" }
+  })
+})
+
+const users = Layer.succeed(Users, {
+  find: (id) => Effect.succeed(id === "1" ? { id, name: "Ada", internalNote: "Prefers email" } : null)
+})
+
+const result = await Effect.runPromise(program.pipe(Effect.provide(users)))
+console.log(JSON.stringify(result))
 ```
+
+This prints:
+
+```json
+{"data":{"user":{"name":"Ada"}}}
+```
+
+`execute` never fails. A document that is not valid, an operation that does not exist or a variable that does not fit gives a result with `errors` and without `data`, and then no resolver runs. An error in a resolver gives `errors` next to the `data` of the other fields. Interrupting `execute` interrupts its resolvers.
+
+## What a query can use
+
+| Supported | Refused with an error for now |
+|---|---|
+| Queries with names, more than one operation in a document, aliases | Mutations and subscriptions |
+| Arguments with literals, lists and variables, and defaults of both | Input objects and enums |
+| Objects, lists and the five built-in scalars | Interfaces, unions and custom scalars |
+| Merging of fields with the same response key | Fragments, directives, and introspection such as `__typename` |
+
+The whole document is checked before anything runs. The error of a feature that is not supported yet says so.
+
+To check a document early or run it more than once, use `prepare`. It fails with an `InvalidRequestError`, which has the errors for the client, the `phase` that found them, and `unsupported`:
+
+```ts
+const operation = yield* Gql.prepare(compiled, "query ($id: ID!) { user(id: $id) { name } }")
+const result = yield* Gql.execute(compiled, { operation, variables: { id: "1" } })
+```
+
+## Limits
+
+`compile` takes options for what one request may cost. These are the defaults:
+
+```ts
+Gql.compile(api, {
+  concurrency: 16, // resolvers of one request that run at the same time
+  limits: {
+    bytes: 131_072, // of the document, in UTF-8
+    tokens: 10_000,
+    depth: 64, // of selection sets, lists and input objects inside each other; at most 256
+    errors: 100 // that a response reports about the document or its variables, before it says that there are more
+  }
+})
+```
+
+The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results.
+
+## Declare a schema
 
 - Clients see only declared fields. `internalNote` is not one of them.
 - The scalars are `Int`, `Float`, `String`, `Boolean` and `ID`, and `list` makes a list of any type.

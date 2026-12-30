@@ -1,0 +1,134 @@
+import { Effect, Result, Schema } from "effect"
+import { definition, settings } from "./internal/definition.ts"
+import { execute as run, type ExecutionResult } from "./internal/execution.ts"
+import type { DocumentNode, OperationNode } from "./internal/language/ast.ts"
+import { parseDocument } from "./internal/language/parser.ts"
+import { makeLocator } from "./internal/language/source.ts"
+import type { Location } from "./internal/operation.ts"
+import { decodeVariables, type OperationPlan, planOperation } from "./internal/plan.ts"
+import { validate } from "./internal/validation.ts"
+import type { CompiledSchema } from "./Schema.ts"
+
+export type { ExecutionResult, ResponseError, ResponseMap, ResponseValue } from "./internal/execution.ts"
+export type { Location }
+
+/**
+ * An operation that `prepare` has checked. It belongs to the compiled schema
+ * that it was prepared for, and can run any number of times.
+ */
+export interface PreparedOperation {
+  readonly [definition]: OperationPlan & { readonly schema: CompiledSchema<unknown> }
+}
+
+/** The values of variables, as they come from JSON. */
+export type Variables = Readonly<Record<string, unknown>>
+
+/** What a client asks for: a document, or an operation that is already prepared. */
+export type Request =
+  | {
+    readonly document: string
+    readonly operation?: never
+    /** Which operation of the document to run. It may be absent when there is only one. */
+    readonly operationName?: string | null | undefined
+    readonly variables?: Variables | null | undefined
+  }
+  | {
+    readonly operation: PreparedOperation
+    readonly document?: never
+    readonly operationName?: never
+    readonly variables?: Variables | null | undefined
+  }
+
+/** The document cannot run. No resolver has run, and `errors` is safe to send to the client. */
+export class InvalidRequestError extends Schema.TaggedError<InvalidRequestError>()("InvalidRequestError", {
+  /**
+   * `parse` when the text is not a GraphQL document or exceeds a limit,
+   * `validate` when the document does not fit the schema, and `select` when
+   * it does not have the operation that was asked for.
+   */
+  phase: Schema.Literals(["parse", "validate", "select"]),
+  /** Whether the document uses a part of GraphQL that this library does not have yet. */
+  unsupported: Schema.Boolean,
+  errors: Schema.Array(Schema.Struct({
+    message: Schema.String,
+    locations: Schema.optionalKey(Schema.Array(Schema.Struct({ line: Schema.Number, column: Schema.Number })))
+  }))
+}) {
+  override get message(): string {
+    return this.errors.map(({ locations, message }) =>
+      [...(locations ?? []).map(({ column, line }) => `${line}:${column}`), message].join(" ")).join("\n")
+  }
+}
+
+/**
+ * Reads a document, checks all of it against the schema, and selects the
+ * operation to run. Use it to check a document early, or to run the same
+ * operation more than once without that work.
+ */
+export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
+  schema: CompiledSchema<R>,
+  document: string,
+  operationName?: string | null
+): Effect.fn.Return<PreparedOperation, InvalidRequestError> {
+  const { limits } = schema[settings]
+  const locate = makeLocator(document)
+  const refuse = (phase: InvalidRequestError["phase"], problems: ReadonlyArray<{ readonly message: string; readonly offsets: ReadonlyArray<number> }>, unsupported = false) =>
+    new InvalidRequestError({
+      phase,
+      unsupported,
+      errors: problems.map(({ message, offsets }) => offsets.length === 0 ? { message } : { message, locations: offsets.map(locate) })
+    })
+
+  const parsed = parseDocument(document, limits)
+  if (Result.isFailure(parsed)) {
+    const { message, offset } = parsed.failure
+    return yield* refuse("parse", [{ message, offsets: offset === undefined ? [] : [offset] }])
+  }
+  const { unsupported, violations } = validate(parsed.success, schema[definition], limits.errors)
+  if (violations.length > 0) return yield* refuse("validate", violations, unsupported)
+
+  const operation = selectOperation(parsed.success, operationName ?? undefined)
+  if (Result.isFailure(operation)) return yield* refuse("select", [{ message: operation.failure, offsets: [] }])
+  return { [definition]: { ...planOperation(operation.success, schema[definition], locate), schema } }
+})
+
+const selectOperation = ({ operations }: DocumentNode, name: string | undefined): Result.Result<OperationNode, string> => {
+  const [first, second] = operations
+  if (name === undefined) {
+    if (first === undefined) return Result.fail("The document has no operation")
+    return second === undefined ? Result.succeed(first) : Result.fail("The document has more than one operation, so the request has to name one")
+  }
+  const named = operations.find((operation) => operation.name?.text === name)
+  return named === undefined ? Result.fail(`The document has no operation with the name ${JSON.stringify(name)}`) : Result.succeed(named)
+}
+
+/**
+ * Runs a request and returns what to send to the client. It never fails: a
+ * request that cannot run gives a result with `errors` and without `data`,
+ * and none of its resolvers run. Interrupting it interrupts its resolvers.
+ *
+ * Running an operation that was prepared for another schema is a mistake in
+ * the application, and therefore a defect.
+ */
+export const execute = Effect.fn("GraphQL.execute")(function*<R>(
+  schema: CompiledSchema<R>,
+  request: Request
+): Effect.fn.Return<ExecutionResult, never, R> {
+  const prepared = request.operation !== undefined
+    ? Result.succeed(request.operation)
+    : yield* Effect.result(prepare(schema, request.document, request.operationName))
+  if (Result.isFailure(prepared)) return { errors: prepared.failure.errors }
+  const plan = prepared.success[definition]
+  if (plan.schema !== schema) return yield* Effect.die(new Error("The operation was prepared for another schema"))
+
+  const { concurrency, limits } = schema[settings]
+  const { problems, values } = yield* decodeVariables(plan, request.variables ?? {})
+  if (problems.length > 0) {
+    const errors = problems.slice(0, limits.errors).map(({ message, offset }) => ({
+      message,
+      ...(offset === undefined ? {} : { locations: [plan.locate(offset)] })
+    }))
+    return { errors: problems.length > errors.length ? [...errors, { message: `The request has more than ${limits.errors} errors` }] : errors }
+  }
+  return yield* run(schema, { selections: plan.bind(values) }, { concurrency })
+})

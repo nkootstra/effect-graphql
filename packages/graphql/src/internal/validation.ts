@@ -22,7 +22,7 @@ type Report = (message: string, offsets: ReadonlyArray<number>) => void
 
 const quote = (text: string) => JSON.stringify(text)
 
-const groupBy = <A>(items: ReadonlyArray<A>, keyOf: (item: A) => string): ReadonlyMap<string, readonly [A, ...Array<A>]> => {
+export const groupBy = <A>(items: ReadonlyArray<A>, keyOf: (item: A) => string): ReadonlyMap<string, readonly [A, ...Array<A>]> => {
   const groups = new Map<string, [A, ...Array<A>]>()
   for (const item of items) {
     const key = keyOf(item)
@@ -94,7 +94,9 @@ const reportUnsupported = ({ fragments, operations }: DocumentNode, report: Repo
     for (const directive of directives) refuse("Directives", directive)
     for (const child of selectionSet?.selections ?? []) visit(child, false)
   }
-  for (const { directives, selectionSet, variables } of operations) {
+  for (const operation of operations) {
+    const { directives, selectionSet, type, variables } = operation
+    if (type !== "query") refuse(type === "mutation" ? "Mutations" : "Subscriptions", operation)
     for (const directive of [...variables.flatMap((variable) => variable.directives), ...directives]) refuse("Directives", directive)
     for (const selection of selectionSet.selections) visit(selection, true)
   }
@@ -102,8 +104,8 @@ const reportUnsupported = ({ fragments, operations }: DocumentNode, report: Repo
 }
 
 const validateOperation = <R>(operation: OperationNode, types: Registry<R>, report: Report) => {
-  const query = operation.type === "query" ? types.get("Query") : undefined
-  if (query?.kind !== "Object") return report(`The schema has no ${operation.type} type`, [operation.offset])
+  const query = types.get("Query")
+  if (query?.kind !== "Object") return report("The schema has no query type", [operation.offset])
 
   const variables = validateVariables(operation, types, report)
   validateSelections(operation.selectionSet, query, types, variables, report)

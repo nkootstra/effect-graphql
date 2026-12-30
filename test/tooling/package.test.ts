@@ -8,6 +8,7 @@ import { commit, copyRepository, git, repositoryRoot, run, temporaryDirectory, w
 const manifest = JSON.parse(readFileSync(join(repositoryRoot, "packages/graphql/package.json"), "utf8")) as Readonly<
   Record<string, unknown>
 >
+const readme = readFileSync(join(repositoryRoot, "packages/graphql/README.md"), "utf8")
 const checkout = "/home/someone/effect-graphql"
 const versions = { effect: "4.2.2", typescript: "7.1.2" }
 
@@ -20,7 +21,7 @@ const archive = (
   const directory = temporaryDirectory()
   const contents: Record<string, string> = {
     "package/package.json": JSON.stringify({ ...manifest, ...fields }),
-    "package/README.md": "# Library\n",
+    "package/README.md": readme,
     "package/LICENSE": "MIT\n",
     "package/dist/index.js": "export {}\n",
     "package/dist/index.d.ts": "export {}\n"
@@ -174,6 +175,15 @@ describe("isolated consumer", () => {
 
   it("accepts the library", { timeout: 120_000 }, () => {
     expect(() => checkConsumer(archive(library()), versions)).not.toThrow()
+  })
+
+  it.each([
+    ["prints something else", readme.replace(`"name":"Ada"`, `"name":"Bob"`), "output of the README program"],
+    ["does not compile", readme.replace("Gql.compile(api)", "Gql.compile()"), "readme.ts"],
+    ["is missing", "# Library\n", "The README has no program with its output"]
+  ])("rejects a README whose program %s", { timeout: 120_000 }, (_name, text, problem) => {
+    expect(text).not.toBe(readme)
+    expect(() => checkConsumer(archive({ ...library(), "README.md": text }), versions)).toThrow(problem)
   })
 
   it("rejects an export that the public surface does not list", { timeout: 120_000 }, () => {

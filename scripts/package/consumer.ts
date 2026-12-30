@@ -10,7 +10,7 @@ export interface ConsumerVersions {
 
 /** The public surface a release must have. Change it in the pull request that changes the surface. */
 const names = [
-  "Boolean", "Float", "ID", "Int", "InvalidSchemaError", "String", "compile", "field", "list", "mask", "nonNull", "object", "property", "schema", "withDefault"
+  "Boolean", "Float", "ID", "Int", "InvalidRequestError", "InvalidSchemaError", "String", "compile", "execute", "field", "list", "mask", "nonNull", "object", "prepare", "property", "schema", "withDefault"
 ]
 
 const program = `import * as Gql from "@nkootstra/effect-graphql"
@@ -73,11 +73,21 @@ const expected = {
   graphql: "ERR_MODULE_NOT_FOUND"
 }
 
+/** The first program in the README of the archive, and the output that the README promises. */
+const readmeExample = (tarball: string): { readonly program: string; readonly output: string } => {
+  const { status, stdout, stderr } = spawnSync("tar", ["-xzOf", tarball, "package/README.md"], { encoding: "utf8" })
+  if (status !== 0) throw new Error(`The README cannot be read from ${tarball}\n${stderr}`)
+  const [, source, output] = /```ts\n(.*?)```\n\nThis prints:\n\n```json\n(.*?)```/s.exec(stdout) ?? []
+  if (source === undefined || output === undefined) throw new Error("The README has no program with its output")
+  return { program: source, output }
+}
+
 /**
  * Installs the archive with Effect as its only peer in a new project outside
  * the workspace, compiles a strict program against it and runs the result.
  */
 export const checkConsumer = (tarball: string, versions: ConsumerVersions): void => {
+  const example = readmeExample(tarball)
   const directory = mkdtempSync(join(tmpdir(), "effect-graphql-consumer-"))
   const run = (command: string, args: ReadonlyArray<string>): string => {
     const { status, stdout, stderr, error } = spawnSync(command, args, { cwd: directory, encoding: "utf8" })
@@ -104,9 +114,10 @@ export const checkConsumer = (tarball: string, versions: ConsumerVersions): void
         exactOptionalPropertyTypes: true,
         outDir: "out"
       },
-      files: ["main.ts"]
+      files: ["main.ts", "readme.ts"]
     }))
     writeFileSync(join(directory, "main.ts"), program)
+    writeFileSync(join(directory, "readme.ts"), example.program)
 
     run("npm", ["install", "--engine-strict", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"])
     const lock = JSON.parse(readFileSync(join(directory, "package-lock.json"), "utf8")) as {
@@ -119,6 +130,7 @@ export const checkConsumer = (tarball: string, versions: ConsumerVersions): void
     assertEqual("installed packages", installed, ["node_modules/@nkootstra/effect-graphql", "node_modules/effect"])
     run(join(directory, "node_modules/.bin/tsc"), ["-p", "."])
     assertEqual("program output", JSON.parse(run(process.execPath, ["out/main.js"])), expected)
+    assertEqual("output of the README program", run(process.execPath, ["out/readme.js"]), example.output)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

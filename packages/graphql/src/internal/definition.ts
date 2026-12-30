@@ -7,6 +7,9 @@ import type { ValueNode } from "./language/ast.ts"
  */
 export const definition: unique symbol = Symbol.for("@nkootstra/effect-graphql/definition")
 
+/** The key under which a compiled schema holds how it runs requests. */
+export const settings: unique symbol = Symbol.for("@nkootstra/effect-graphql/settings")
+
 /** Exists only in types: the values that an output type completes. */
 export declare const accepts: unique symbol
 /** Exists only in types: the services that an output type needs. */
