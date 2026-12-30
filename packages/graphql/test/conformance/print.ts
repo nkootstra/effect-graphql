@@ -5,8 +5,9 @@
 import { Effect } from "effect"
 import { readFileSync } from "node:fs"
 import * as Gql from "../../src/index.ts"
+import { makeRecorder } from "../../../../test/conformance/recorder.ts"
 import { declareSchema } from "./sdl.ts"
 
 const schemas = JSON.parse(readFileSync(0, "utf8")) as ReadonlyArray<string>
-const print = (text: string) => Effect.map(Gql.compile(declareSchema(text, {}, () => (value) => value)), Gql.toSDL)
+const print = (text: string) => Effect.map(Gql.compile(declareSchema(text, {}, makeRecorder())), Gql.toSDL)
 console.log(JSON.stringify(await Effect.runPromise(Effect.forEach(schemas, print))))

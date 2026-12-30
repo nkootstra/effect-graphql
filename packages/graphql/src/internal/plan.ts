@@ -5,9 +5,9 @@ import { fieldsOf, type Fragments } from "./fragments.ts"
 import type { FieldNode, OperationNode, SelectionNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
 import type { Problem } from "./language/source.ts"
 import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
-import type { ArgumentProblem, Location, Selection } from "./operation.ts"
+import type { ArgumentProblem, Location, Operation, Selection } from "./operation.ts"
 import { recordOf } from "./record.ts"
-import { type FieldPlan, isComposite, namedType, type ObjectPlan, type Registry, resolvedField } from "./registry.ts"
+import { type FieldPlan, isComposite, namedType, type ObjectPlan, type Registry, resolvedField, rootNames } from "./registry.ts"
 import { sizeOf, sizeOfName, sizeOfText } from "./scalars.ts"
 import { makeSharedPlans } from "./shared.ts"
 import { groupBy, responseKeyOf, variableType } from "./validation.ts"
@@ -20,7 +20,7 @@ interface VariablePlan {
 }
 
 /** An operation that is valid for its schema and waits for its variables. */
-export interface OperationPlan {
+export interface OperationPlan extends Pick<Operation, "type"> {
   readonly types: InputContext["types"]
   readonly variables: ReadonlyArray<VariablePlan>
   readonly locate: (offset: number) => Location
@@ -39,16 +39,16 @@ export const planOperation = <R>(
     const type = variableType(node, types)
     return type === undefined ? [] : [{ name, type, offset, ...(defaultValue === undefined ? {} : { defaultValue }) }]
   })
-  const query = types.get("Query")
+  const root = types.get(rootNames[operation.type])
   const planArguments = makeArguments(types, locate)
   const share = makeShared()
   const sizes = makeSizes(fragments)
   const plan = (values: VariableValues) =>
-    query?.kind === "Object" ? planSelections([operation.selectionSet], { fragments, types, locate, planArguments, share, sizes, values }, query) : () => []
+    root?.kind === "Object" ? planSelections([operation.selectionSet], { fragments, types, locate, planArguments, share, sizes, values }, root) : () => []
   // The fields of most operations do not depend on their variables, so these are collected once.
   const isFixed = ![operation, ...fragments.values()].some(({ selectionSet }) => hasCondition(selectionSet))
   const fixed = isFixed ? plan(noVariables) : undefined
-  return { types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget) }
+  return { type: operation.type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget) }
 }
 
 /** Whether a variable decides about a selection or one below it. */

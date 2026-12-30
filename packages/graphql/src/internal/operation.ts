@@ -1,5 +1,6 @@
 import type { Effect } from "effect"
 import type { InputProblem } from "./coercion.ts"
+import type { OperationType } from "./language/ast.ts"
 
 /** Where a selection starts in the document, counted from 1. */
 export interface Location {
@@ -35,7 +36,8 @@ export interface Selection {
   readonly refused?: { readonly message: string; readonly location: Location }
 }
 
-/** A query with its response keys merged, in the order in which they appear in the response. */
+/** A query or a mutation with its response keys merged, in the order in which they appear in the response. */
 export interface Operation {
+  readonly type: OperationType
   readonly selections: ReadonlyArray<Selection>
 }

@@ -173,6 +173,9 @@ describe("generated cases", () => {
     expect(count("request", true)).toBeGreaterThan(50)
     expect(count("execute", true)).toBeGreaterThan(200)
     expect(count("execute", false)).toBeGreaterThan(200)
+    // With at least two root fields, whose order can then be wrong.
+    const mutations = outcomes.filter(({ calls, origins }) => calls[0]?.startsWith("Mutation.") && (origins ?? []).filter((origin) => origin.length === 0).length > 1)
+    expect(mutations.length).toBeGreaterThan(50)
   })
 
   it("come with every resolver and error that is possible, also those that an engine may leave out", () => {

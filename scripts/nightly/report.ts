@@ -102,7 +102,7 @@ const summary = [
   "",
   `- GraphQL.js upstream ${code(commits.upstream)}, version ${code(upstream?.version ?? "unknown")}`,
   `- GraphQL.js pinned ${code(pinned?.version ?? "unknown")}`,
-  `- This library ${code(commits.native)}, which cannot run ${Object.keys(report.refused).length} cases that need a feature it does not have`,
+  `- This library ${code(commits.native)}, without a feature that these cases need: ${Object.keys(report.refused).join(", ") || "none"}`,
   `- ${comparison.length} of ${cases.length} cases compared, of which ${report.generated} made with seed ${code(String(seed ?? "unknown"))}`,
   ...(standards ?? []).map(({ name, newest, adopted, draft }) =>
     `- ${name}: follows ${code(adopted)}, newest is ${code(newest)}, draft at ${code(draft)}`

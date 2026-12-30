@@ -660,6 +660,48 @@
     }
   },
   {
+    "id": "schema.roots.mutation",
+    "schema": "schema { query: Query mutation: Mutation } type Query { a: Int } type Mutation { b(n: Int): Int }",
+    "root": {},
+    "document": "{ __schema { queryType { name } mutationType { name fields { name args { name } } } subscriptionType { name } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__schema": {
+          "queryType": {
+            "name": "Query"
+          },
+          "mutationType": {
+            "name": "Mutation",
+            "fields": [
+              {
+                "name": "b",
+                "args": [
+                  {
+                    "name": "n"
+                  }
+                ]
+              }
+            ]
+          },
+          "subscriptionType": null
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.roots.emptyMutation",
+    "schema": "type Query { a: Int } type Mutation",
+    "document": "{ a }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
     "id": "schema.types.reachable",
     "schema": "interface Node { id: ID } type User implements Node { id: ID role: Role } enum Role { A } input In { b: Boolean } type Query { node(in: In): Node }",
     "root": {},

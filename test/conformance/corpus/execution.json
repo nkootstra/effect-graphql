@@ -310,6 +310,142 @@
     }
   },
   {
+    "id": "execution.mutation.slowestChild",
+    "schema": "type Query { a: Int } type Mutation { first: Int second: Step } type Step { slow: Part quick: Part } type Part { later: Int last: Int }",
+    "root": {
+      "first": 1,
+      "second": {
+        "slow": {
+          "$after": "Part.later",
+          "$value": {
+            "last": 2
+          }
+        },
+        "quick": {
+          "later": 3
+        }
+      }
+    },
+    "document": "mutation { second { slow { last } quick { later } } first }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "second": {
+          "slow": {
+            "last": 2
+          },
+          "quick": {
+            "later": 3
+          }
+        },
+        "first": 1
+      },
+      "errors": [],
+      "calls": [
+        "Mutation.second",
+        "Step.slow",
+        "Step.quick",
+        "Part.later",
+        "Part.last",
+        "Mutation.first"
+      ],
+      "callOrder": "serial"
+    }
+  },
+  {
+    "id": "execution.mutation.firstEncounter",
+    "schema": "type Query { a: Int } type Mutation { add: Step remove: Int clear: Int } type Step { done: Int more: Int }",
+    "root": {
+      "add": {
+        "done": 1,
+        "more": 2
+      },
+      "remove": 3,
+      "clear": 4
+    },
+    "document": "mutation { ...F remove add { more } clear } fragment F on Mutation { add { done } clear }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "add": {
+          "done": 1,
+          "more": 2
+        },
+        "clear": 4,
+        "remove": 3
+      },
+      "errors": [],
+      "calls": [
+        "Mutation.add",
+        "Step.done",
+        "Step.more",
+        "Mutation.clear",
+        "Mutation.remove"
+      ],
+      "callOrder": "serial"
+    }
+  },
+  {
+    "id": "execution.mutation.nullableError",
+    "schema": "type Query { a: Int } type Mutation { first: Step second: Int } type Step { done: Int! }",
+    "root": {
+      "first": {
+        "done": {
+          "$error": "It failed"
+        }
+      },
+      "second": 2
+    },
+    "document": "mutation { __typename first { done } second }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__typename": "Mutation",
+        "first": null,
+        "second": 2
+      },
+      "errors": [
+        {
+          "path": [
+            "first",
+            "done"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 31
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Mutation.first",
+        "Step.done",
+        "Mutation.second"
+      ],
+      "callOrder": "serial"
+    }
+  },
+  {
+    "id": "execution.mutation.selectedByName",
+    "schema": "type Query { a: Int } type Mutation { a: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "query Read { a } mutation Write { a }",
+    "operationName": "Write",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Mutation.a"
+      ]
+    }
+  },
+  {
     "id": "execution.selection.emptyObject",
     "schema": "type Query { user: User } type User { name: String! }",
     "root": {

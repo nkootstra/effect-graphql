@@ -131,5 +131,5 @@ export const execute = Effect.fn("GraphQL.execute")(function*<R>(
     }))
     return { errors: problems.length > errors.length ? [...errors, { message: `The request has more than ${limits.errors} errors` }] : errors }
   }
-  return yield* run(schema, { selections: plan.bind(values, budget) }, { concurrency, inputs: budget })
+  return yield* run(schema, { type: plan.type, selections: plan.bind(values, budget) }, { concurrency, inputs: budget })
 })

@@ -11,7 +11,7 @@ import {
 import { toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, recordOf } from "./record.ts"
-import { type FieldPlan, resolvedField } from "./registry.ts"
+import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
 
 export type ResponseValue = null | string | number | boolean | ReadonlyArray<ResponseValue> | ResponseMap
 export interface ResponseMap {
@@ -147,10 +147,11 @@ const withFreshStack = <A, E, R>(path: Position["path"], completion: Effect.Effe
  * Runs an operation. The result has every field error that occurred; the
  * Effect itself never fails.
  *
- * Siblings run concurrently. A failure ends the siblings that it makes useless,
- * because they are below the value that becomes null, and no others. That is
- * the fail-fast behavior of `Effect.forEach`, which also awaits the finalizers
- * of what it interrupts.
+ * Siblings run concurrently, except the root fields of a mutation. Each of
+ * these ends, with everything below it, before the next one starts. A failure
+ * ends the siblings that it makes useless, because they are below the value
+ * that becomes null, and no others. That is the fail-fast behavior of
+ * `Effect.forEach`, which also awaits the finalizers of what it interrupts.
  *
  * An operation that does not fit the schema is a mistake of its author, not of
  * the client, and therefore a defect.
@@ -338,7 +339,8 @@ const run = Effect.fnUntraced(function*<R>(
   const executeSelections = (
     typeName: string,
     parent: unknown,
-    position: Position
+    position: Position,
+    concurrency: 1 | "unbounded" = "unbounded"
   ): Effect.Effect<ResponseMap, Propagated, R> => {
     const type = types.get(typeName)
     const work = Effect.flatMap(select(typeName, position), (selected) => selected[0]?.refused !== undefined ? fail(position, selected[0].refused.message, [selected[0].refused.location]) : Effect.forEach(
@@ -352,11 +354,16 @@ const run = Effect.fnUntraced(function*<R>(
           (value) => [selection.responseKey, value] as const
         )
       },
-      { concurrency: "unbounded" }
+      { concurrency }
     )).pipe(Effect.map(recordOf))
     return position.selection.using?.(typeName, work) ?? work
   }
 
-  const data = yield* propagatedToNull(executeSelections("Query", undefined, { path: [], selection: { responseKey: "", field: "", selections: () => operation.selections } }))
+  const data = yield* propagatedToNull(executeSelections(
+    rootNames[operation.type],
+    undefined,
+    { path: [], selection: { responseKey: "", field: "", selections: () => operation.selections } },
+    operation.type === "mutation" ? 1 : "unbounded"
+  ))
   return errors.length === 0 ? { data } : { errors, data }
 })

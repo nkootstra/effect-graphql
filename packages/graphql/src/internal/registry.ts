@@ -16,12 +16,13 @@ import {
   type NamedDefinition,
   type ObjectDefinition,
   type OutputDefinition,
-  type QueryDefinition,
+  type RootsDefinition,
   type ScalarDefinition,
   type SignatureDefinition,
   type UnionDefinition
 } from "./definition.ts"
 import { introspectionFields, introspectionTypes } from "./introspection.ts"
+import type { OperationType } from "./language/ast.ts"
 import { isName, printInput } from "./print.ts"
 import { absentIn, declaredIn } from "./record.ts"
 import { builtInScalars, sizeOf, String as StringScalar } from "./scalars.ts"
@@ -147,8 +148,13 @@ export interface EnumPlan extends Annotated {
 
 type LeafPlan = ScalarPlan | EnumPlan
 
+/** Fixed, because a schema declares only the fields of these types. */
+export const rootNames = { query: "Query", mutation: "Mutation", subscription: "Subscription" } as const satisfies Record<OperationType, string>
+
 /** A schema that is checked and read once. */
 export interface SchemaPlan<R> extends Annotated {
+  /** The operations that clients can send. `rootNames` has the type that each of them starts with. */
+  readonly operations: ReadonlySet<OperationType>
   readonly types: Registry<R>
   readonly directives: ReadonlyMap<string, DirectivePlan>
 }
@@ -190,7 +196,7 @@ const typeLocations: Readonly<Record<NamedDefinition<never>["kind"], string>> = 
  * problems instead of only the first. A type gets its name before its fields are
  * read, so types can refer to each other and to themselves.
  */
-export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, directives: listed, query, types: others }: QueryDefinition<R>, largestDefault: number) {
+export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, directives: listed, mutation, query, types: others }: RootsDefinition<R>, largestDefault: number) {
   const diagnostics: Array<Diagnostic> = []
   const report = (path: string, message: string) => {
     diagnostics.push({ path, message })
@@ -358,6 +364,7 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
 
   const types = new Map<string, NamedPlan<R>>()
   intern(query, query.name)
+  if (mutation !== undefined) intern(mutation, mutation.name)
   for (const [index, type] of others.entries()) {
     if (type?.kind === "Object") intern(type, `types[${index}]`)
     else report(`types[${index}]`, "is not an object type")
@@ -535,6 +542,7 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
   for (const name of findDirectiveCycles(directivePlans, types)) report(`@${name}`, "refers to itself, through a directive or the type of an argument")
   for (const place of findDefaultCycles(inputs)) report(place, "has a default that contains itself, through the defaults of the fields that it leaves out")
   for (const type of types.values()) if (type.kind === "Object" || type.kind === "Interface") checkInterfaces(type, types, report)
-  const plan: SchemaPlan<R> = { types, directives: new Map([...directivePlans, ...builtInDirectives]), ...root }
+  const operations = new Set<OperationType>(mutation === undefined ? ["query"] : ["query", "mutation"])
+  const plan: SchemaPlan<R> = { operations, types, directives: new Map([...directivePlans, ...builtInDirectives]), ...root }
   return { diagnostics, plan }
 })

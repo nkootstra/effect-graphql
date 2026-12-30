@@ -10,9 +10,9 @@ class Broken extends Data.TaggedError("Broken") {}
 
 /** Serves the schema of the shared HTTP cases with the route of this example, as far as the library can declare it. */
 export const startConformanceServer = async (bodyLimit: number) => {
-  const calls: Array<"query"> = []
-  const answer = <A, E>(result: Effect.Effect<A, E>) => Effect.suspend(() => {
-    calls.push("query")
+  const calls: Array<"query" | "mutation"> = []
+  const answer = <A, E>(result: Effect.Effect<A, E>, operation: "query" | "mutation" = "query") => Effect.suspend(() => {
+    calls.push(operation)
     return result
   })
   const fail = answer(Effect.fail(new Broken()))
@@ -22,6 +22,9 @@ export const startConformanceServer = async (bodyLimit: number) => {
       broken: Gql.field({ output: Gql.String, resolve: () => fail, errors }),
       required: Gql.field({ output: Gql.nonNull(Gql.String), resolve: () => fail, errors }),
       echo: Gql.field({ args: { text: Gql.nonNull(Gql.String) }, output: Gql.String, resolve: (_, { text }) => answer(Effect.succeed(text)) })
+    },
+    mutation: {
+      touch: Gql.field({ output: Gql.nonNull(Gql.Boolean), resolve: () => answer(Effect.succeed(true), "mutation") })
     }
   })
   const runtime = ManagedRuntime.make(

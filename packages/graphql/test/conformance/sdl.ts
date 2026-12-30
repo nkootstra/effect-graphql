@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
 import type { Json } from "../../../../test/conformance/outcome.ts"
+import type { Recorder } from "../../../../test/conformance/recorder.ts"
 import * as Gql from "../../src/index.ts"
 
 /** A schema that the library cannot declare yet, with the name of the feature that it needs. */
@@ -49,7 +50,7 @@ type TypeText = Annotated & (
 )
 
 /** Reads the types and directives of a schema definition that the library can declare, and refuses the rest by name. */
-const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText>; readonly directives: ReadonlyMap<string, DirectiveText>; readonly schema: Annotated } => {
+const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText>; readonly directives: ReadonlyMap<string, DirectiveText>; readonly roots: ReadonlySet<string>; readonly schema: Annotated } => {
   const tokens = text.match(/"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?|\w+|[^\s,]/g) ?? []
   let position = 0
   const take = (expected?: string): string => {
@@ -132,11 +133,22 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
   const types = new Map<string, TypeText>()
   const directives = new Map<string, DirectiveText>()
   let schema: Annotated | undefined
+  /** The operations of the schema definition. Each of them starts with the type that has its name. */
+  let operations: ReadonlySet<string> | undefined
   while (position < tokens.length) {
     const description = readDescription()
     if (skip("schema")) {
       schema = { applied: readApplied(), ...description }
-      for (const token of ["{", "query", ":", "Query", "}"]) take(token)
+      take("{")
+      const found = new Set<string>()
+      while (!skip("}")) {
+        const operation = take()
+        take(":")
+        const type = take()
+        if (rootNames.get(operation) !== type) throw new OutsideSubset(`the type ${type} for the operation ${operation}`)
+        found.add(operation)
+      }
+      operations = found
       continue
     }
     if (skip("directive")) {
@@ -185,16 +197,22 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
     types.set(name, { ...description, kind, interfaces, applied, fields: hasFields ? parts("}", readField) : new Map() })
   }
   // Without a schema definition, a type with one of these names is the root of such operations.
-  for (const name of ["Mutation", "Subscription"]) if (schema === undefined && types.has(name)) throw new OutsideSubset(`${name.toLowerCase()}s`)
-  refuseUnreachable(types, directives)
-  return { directives, schema: schema ?? { applied: [] }, types }
+  const isRoot = (operation: string) => operations?.has(operation) ?? types.has(rootNames.get(operation) ?? "")
+  if (isRoot("subscription")) throw new OutsideSubset("subscriptions")
+  const roots = new Set(["query", "mutation"].filter(isRoot).map((operation) => rootNames.get(operation) ?? ""))
+  refuseUnreachable(types, directives, roots)
+  return { directives, roots, schema: schema ?? { applied: [] }, types }
 }
 
-/** The library only has the types that something refers to, and makes the type of a query itself. Another schema would run without this. */
-const refuseUnreachable = (types: ReadonlyMap<string, TypeText>, directives: ReadonlyMap<string, DirectiveText>) => {
-  const query = types.get("Query")
-  if (query !== undefined && (query.description !== undefined || query.applied.length > 0 || (query.kind === "Object" && query.interfaces.length > 0))) {
-    throw new OutsideSubset("a description, directives or interfaces on Query")
+const rootNames: ReadonlyMap<string, string> = new Map([["query", "Query"], ["mutation", "Mutation"], ["subscription", "Subscription"]])
+
+/** The library only has the types that something refers to, and makes the root types itself. Another schema would run without this. */
+const refuseUnreachable = (types: ReadonlyMap<string, TypeText>, directives: ReadonlyMap<string, DirectiveText>, roots: ReadonlySet<string>) => {
+  for (const name of roots) {
+    const root = types.get(name)
+    if (root !== undefined && (root.description !== undefined || root.applied.length > 0 || (root.kind === "Object" && root.interfaces.length > 0))) {
+      throw new OutsideSubset(`a description, directives or interfaces on ${name}`)
+    }
   }
   const reached = new Set([...types].flatMap(([name, { kind }]) => kind === "Object" ? [name] : []))
   const reach = (reference: TypeReference) => {
@@ -239,8 +257,8 @@ const scalars = { Int: Gql.Int, Float: Gql.Float, String: Gql.String, Boolean: G
  *
  * The types come from text, so TypeScript cannot know what they accept.
  */
-export const declareSchema = (text: string, root: Json, onCall: (field: string, parent: unknown) => (value: Json) => unknown): Gql.SchemaDefinition<never> => {
-  const { directives, schema, types } = readTypes(text)
+export const declareSchema = (text: string, root: Json, { onCall, whenCalled }: Pick<Recorder, "onCall" | "whenCalled">): Gql.SchemaDefinition<never> => {
+  const { directives, roots, schema, types } = readTypes(text)
   const declared = new Map<string, Gql.ObjectType<never> | Gql.InputOutputType<never>>()
 
   const declaredDirectives = new Map<string, AnyDirective>()
@@ -313,6 +331,10 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
             const source = parentOf(parent)
             const value = isRecord(source) ? source[name] ?? null : null
             if (isRecord(value) && typeof value["$error"] === "string") return Effect.fail(value["$error"])
+            const after = isRecord(value) ? value["$after"] : undefined
+            if (isRecord(value) && typeof after === "string") {
+              return Effect.callback<never>((resume) => whenCalled(after, () => resume(Effect.succeed(inType(type, give(value["$value"] ?? null)) as never))))
+            }
             return Effect.succeed(inType(type, give(isRecord(value) && value["$arguments"] === true ? JSON.stringify(sorted(received as Json)) : value)) as never)
           }),
         errors: (message) => ({ message })
@@ -350,7 +372,7 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
     })) as unknown as AnyDirective)
   }
   for (const [name, type] of types) {
-    if (name === "Query") continue
+    if (roots.has(name)) continue
     if (type.kind === "Scalar") declared.set(name, Gql.scalar(name, { codec: Schema.Json, ...annotationsOf(type) }) as unknown as Gql.InputOutputType<never>)
     else if (type.kind === "InputObject") {
       const { fields, isOneOf } = type
@@ -362,11 +384,15 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
     else if (type.kind === "Interface") declareInterface(name, type)
     else declared.set(name, Gql.union(name, () => type.members.map((member) => declared.get(member) as Gql.ObjectType<never>), annotationsOf(type)) as unknown as Gql.ObjectType<never>)
   }
-  const query = types.get("Query")
-  const objects = [...types].flatMap(([name, type]) => type.kind === "Object" && name !== "Query" ? [declared.get(name) as Gql.ObjectType<never>] : [])
+  const rootFields = (name: string) => {
+    const type = types.get(name)
+    return fieldsOf(name, type?.kind === "Object" ? type.fields : new Map(), () => root)
+  }
+  const objects = [...types].flatMap(([name, type]) => type.kind === "Object" && !roots.has(name) ? [declared.get(name) as Gql.ObjectType<never>] : [])
   return Gql.schema({
     ...annotationsOf(schema),
-    query: fieldsOf("Query", query?.kind === "Object" ? query.fields : new Map(), () => root),
+    query: rootFields("Query"),
+    ...(roots.has("Mutation") ? { mutation: rootFields("Mutation") } : {}),
     types: objects,
     directives: [...declaredDirectives.values()]
   })

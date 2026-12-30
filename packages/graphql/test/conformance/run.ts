@@ -18,7 +18,7 @@ const messages = (errors: ReadonlyArray<{ readonly message: string }>): string =
 const runCase = Effect.fn(function*({ document = "", id, operationName, root = {}, schema, variables }: EngineInput) {
   const recorder = makeRecorder()
   const declared = yield* Effect.result(Effect.try({
-    try: () => declareSchema(schema, root, recorder.onCall),
+    try: () => declareSchema(schema, root, recorder),
     catch: (error) => {
       // Anything else is a mistake in the case, and has to stop the run.
       if (!(error instanceof OutsideSubset)) throw error

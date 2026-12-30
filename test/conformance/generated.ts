@@ -1,7 +1,7 @@
 import type { EngineInput, Json } from "./outcome.ts"
 
 const schema = `
-directive @tag(n: Int, by: Filter, role: Role = GUEST) repeatable on QUERY | FIELD | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION
+directive @tag(n: Int, by: Filter, role: Role = GUEST) repeatable on QUERY | MUTATION | FIELD | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION
 directive @once(id: ID!) on FIELD | INLINE_FRAGMENT
 enum Role { ADMIN GUEST @deprecated }
 input Filter { role: Role n: Int = 5 @deprecated(reason: "Old") text: String! = "t" id: ID! and: [Filter!] pick: Pick }
@@ -12,6 +12,7 @@ union Subject = User | Team
 type Query { node: Node nodes: [Node!] subject: Subject subjects: [Subject]! user(id: ID, first: Int! = 2): User! users(first: Int, tags: [String!]): [User!] team: [User]! grid: [[Int!]]
   echo(n: Int, x: Float, on: Boolean, text: String = "none", id: ID, ns: [Int], rows: [[Int!]],
   role: Role, roles: [Role!], any: Any, by: Filter = { id: "1", pick: { ns: [1] } }, picks: [Pick!]): String any: Any role: Role count: Int! broken: String @deprecated }
+type Mutation { save(id: ID, first: Int! = 2): User! node: Node nodes: [Node!] user(id: ID, first: Int! = 2): User users(first: Int, tags: [String!]): [User!] subject: Subject count: Int! broken: String }
 type Team implements Node { id: ID! name: String friends(first: Int = 1): [User!] owner: User tags: [String] score: Int lead: User active: Boolean }
 type User implements Node { owner: Node id: ID! name: String score: Float! active: Boolean tags: [String!]! roles: [Role] friends(first: Int = 1): [User!] best: User lead: User! }
 `
@@ -38,6 +39,10 @@ const query: ReadonlyArray<Field> = [
   { name: "count" },
   { name: "broken" }
 ]
+const mutation: ReadonlyArray<Field> = [
+  { name: "save", args: { id: "ID", first: "Int!" }, children: "User" },
+  ...query.filter(({ name }) => ["node", "nodes", "user", "users", "subject", "count", "broken"].includes(name))
+]
 const friends: Field = { name: "friends", args: { first: "Int" }, children: "User" }
 const node: ReadonlyArray<Field> = [{ name: "id" }, { name: "name" }, { name: "__typename" }, friends, { name: "owner", children: "Node" }]
 const user: ReadonlyArray<Field> = [
@@ -48,7 +53,7 @@ const user: ReadonlyArray<Field> = [
 const team: ReadonlyArray<Field> = [
   { name: "__typename" }, { name: "id" }, { name: "name" }, friends, { name: "owner", children: "User" }, { name: "tags" }, { name: "score" }, { name: "active" }, { name: "lead", children: "User" }
 ]
-const fieldsOf: Readonly<Record<string, ReadonlyArray<Field>>> = { Query: query, User: user, Node: node, Team: team, Subject: [{ name: "__typename" }] }
+const fieldsOf: Readonly<Record<string, ReadonlyArray<Field>>> = { Query: query, Mutation: mutation, User: user, Node: node, Team: team, Subject: [{ name: "__typename" }] }
 /** The fields of the introspection types, with the type of those that have fields. */
 const introspectionFields: Readonly<Record<string, ReadonlyArray<ReadonlyArray<string>>>> = {
   __Type: [["kind"], ["name"], ["specifiedByURL"], ["isOneOf"], ["fields", "__Field"], ["interfaces", "__Type"], ["enumValues", "__EnumValue"], ["inputFields", "__InputValue"], ["ofType", "__Type"]],
@@ -161,7 +166,7 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
   let fragments: Array<{ readonly name: string; readonly type: string; readonly text: string }> = []
   /** Moves selections to a fragment, which is sometimes on another type or in a cycle. */
   const fragment = (narrowed: string, parts: ReadonlyArray<string>, use: Use): string => {
-    const type = chance(0.03) ? pick(["Query", "User", "Role", "Missing"]) : narrowed
+    const type = chance(0.03) ? pick(["Query", "Mutation", "User", "Role", "Missing"]) : narrowed
     if (chance(0.4)) return `...${chance(0.4) ? "" : ` on ${type}`}${makeDirectives(use)} { ${parts.join(" ")} }`
     const name = `F${fragments.length}`
     const cycle = chance(0.02) ? ` ...${name}` : ""
@@ -210,16 +215,17 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
       if (chance(isAbstract(type) ? 0.8 : 0.1)) {
         // On an interface, a union or a member, and rarely on a type that cannot be there.
         const narrowed = pick(["User", "Team", "Node", "Subject"])
-        if (type !== "Query") for (const on of chance(0.5) ? [narrowed, narrowed === "User" ? "Team" : "User"] : [narrowed]) parts.push(`... on ${on}${makeDirectives(use)} ${select(on, depth - 1)}`)
+        if (type !== "Query" && type !== "Mutation") for (const on of chance(0.5) ? [narrowed, narrowed === "User" ? "Team" : "User"] : [narrowed]) parts.push(`... on ${on}${makeDirectives(use)} ${select(on, depth - 1)}`)
       }
       if (parts.length > 0 && chance(0.2)) parts.push(fragment(type, parts.splice(Math.floor(random() * parts.length)), use))
       const known = fragments.filter((other) => other.type === type)
       if (known.length > 0 && chance(0.3)) parts.push(`...${pick(known as [typeof known[number], ...typeof known]).name}${makeDirectives(use)}`)
       return parts.length === 0 && chance(0.7) ? `{ ${pick(fields as readonly [Field, ...ReadonlyArray<Field>]).name} }` : `{ ${parts.join(pick([" ", "\n", ", ", " # comment\r\n"]))} }`
     }
-    const body = select("Query", 3)
+    const operation = chance(0.3) ? "mutation" : "query"
+    const body = select(operation === "query" ? "Query" : "Mutation", 3)
     const annotated = makeDirectives(use, false)
-    const head = declared.length > 0 ? `query ${name}(${declared.join(", ")})${annotated} ` : name === "" && annotated === "" ? "" : `query ${name}${annotated} `
+    const head = declared.length > 0 ? `${operation} ${name}(${declared.join(", ")})${annotated} ` : name === "" && annotated === "" && operation === "query" ? "" : `${operation} ${name}${annotated} `
     return { text: `${head}${body}`, variables }
   }
 
@@ -248,6 +254,7 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
         subject: makeNode(3),
         subjects: times(3, () => makeNode(2)),
         user: makeUser(3),
+        save: makeUser(2),
         users: times(3, () => makeUser(2)),
         team: times(3, () => makeUser(2)),
         grid: times(3, () => pick<Json>([[1, 2], [], [3, null], null, [4, "x"]])),

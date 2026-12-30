@@ -1,6 +1,7 @@
 import { typeName } from "./coercion.ts"
 import { builtInDirectives } from "./directives.ts"
-import type { AnnotationsPlan, ArgumentPlan, DirectivePlan, NamedPlan, SchemaPlan, SignaturePlan } from "./registry.ts"
+import type { OperationType } from "./language/ast.ts"
+import { type AnnotationsPlan, type ArgumentPlan, type DirectivePlan, type NamedPlan, rootNames, type SchemaPlan, type SignaturePlan } from "./registry.ts"
 import { builtInScalars } from "./scalars.ts"
 
 interface Annotated {
@@ -85,9 +86,9 @@ const printType = (type: NamedPlan<unknown>): string => {
 const printDirective = (directive: DirectivePlan): string =>
   `directive @${directive.name}${printArguments(directive.args)}${directivesOf(directive)}${directive.isRepeatable ? " repeatable" : ""} on ${directive.locations.join(" | ")}`
 
-/** Without it, a type with one of these names would be taken for the type that such an operation starts with. */
-const needsRoots = ({ annotations, types }: SchemaPlan<unknown>): boolean =>
-  annotations !== undefined || types.has("Mutation") || types.has("Subscription")
+/** Without them, an ordinary type with the name of a root type would be taken for the type that such an operation starts with. */
+const needsRoots = ({ annotations, operations, types }: SchemaPlan<unknown>): boolean =>
+  annotations !== undefined || Object.entries(rootNames).some(([operation, name]) => types.has(name) && !operations.has(operation as OperationType))
 
 /**
  * Writes the schema in the GraphQL language, in the order in
@@ -96,7 +97,7 @@ const needsRoots = ({ annotations, types }: SchemaPlan<unknown>): boolean =>
  * the types of introspection.
  */
 export const printSchema = (plan: SchemaPlan<unknown>): string => [
-  ...needsRoots(plan) ? [`${describe(plan)}schema${directivesOf(plan)} {\n  query: Query\n}`] : [],
+  ...needsRoots(plan) ? [`${describe(plan)}schema${directivesOf(plan)} {\n${[...plan.operations].map((operation) => `  ${operation}: ${rootNames[operation]}\n`).join("")}}`] : [],
   ...[...plan.directives.values()].filter(({ name }) => !builtInDirectives.has(name)).map((directive) => `${describe(directive)}${printDirective(directive)}`),
   ...[...plan.types.values()].filter(({ name }) => !builtInScalars.has(name) && !name.startsWith("__")).map((type) => `${describe(type)}${printType(type)}`)
 ].map((part) => `${part}\n`).join("\n")
