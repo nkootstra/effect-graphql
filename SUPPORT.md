@@ -8,7 +8,7 @@ The library targets the September 2026 editions of the [GraphQL specification](h
 
 | Capability | Status | Planned for |
 |---|---|---|
-| Field execution, lists and null propagation | Partly supported | writes and batching |
+| Field execution, lists and null propagation | Supported | writes and batching |
 | Response format and serialization | Supported | query coverage |
 | Parsing | Supported | query coverage |
 | Operation selection and input coercion | Supported | query coverage |
@@ -16,13 +16,13 @@ The library targets the September 2026 editions of the [GraphQL specification](h
 | Schema definition and validation | Supported | query coverage |
 | Introspection and SDL printing | Supported | query coverage |
 | Schema coordinates | Not implemented | not planned |
-| Mutations | Not implemented | writes and batching |
+| Mutations | Supported | writes and batching |
 | GraphQL over HTTP | Not implemented | first beta |
 | Subscriptions | Not implemented | after the first beta |
 
 Passing tests do not prove full compliance with the specification. A capability is "Partly supported" when the library passes some of its cases, and becomes "Supported" when every section it covers has a passing case.
 
-What works today is a query over objects, interfaces, unions, lists, enums, the five built-in scalars and custom ones, with aliases, arguments, input objects, variables, defaults, fragments, directives, introspection and more than one operation in a document. `toSDL` prints the schema. The library does not support mutations and subscriptions yet. A schema cannot declare them, so a document that has one of them is not valid, and nothing in it runs. The [package README](packages/graphql/README.md#what-a-query-can-use) has the full list.
+What works today is a query or a mutation over objects, interfaces, unions, lists, enums, the five built-in scalars and custom ones, with aliases, arguments, input objects, variables, defaults, fragments, directives, introspection and more than one operation in a document. `toSDL` prints the schema. The library does not support subscriptions yet. A schema cannot declare them, so a document that has one is not valid, and nothing in it runs. The [package README](packages/graphql/README.md#what-a-document-can-use) has the full list.
 
 The library has no HTTP support. [`examples/http`](examples/http/README.md) shows how an application can serve one route for `POST` requests itself. That code is not part of the package, and its documentation lists what it lacks. CI runs the HTTP cases with it that need no missing feature. They say nothing about the library, so its row above stays "Not implemented".
 

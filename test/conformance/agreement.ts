@@ -50,6 +50,24 @@ const treeOf = ({ calls, origins = [] }: Outcome): ReadonlyArray<Call> | undefin
   return roots
 }
 
+/**
+ * What is wrong with the order of the root fields of a mutation. Each starts
+ * after everything below the one before, in the order of the document. An engine
+ * may only leave out the last ones, when an error makes all of the data null.
+ */
+const serialProblems = ({ calls, origins = [] }: Outcome, complete: Complete): ReadonlyArray<string> => {
+  const roots: Array<number> = []
+  for (const [index] of calls.entries()) {
+    const parent = origins[index]?.[0]
+    roots.push(parent === undefined ? index : roots[parent] ?? index)
+  }
+  if (!calls[0]?.startsWith("Mutation.")) return []
+  if (roots.some((root, index) => root < (roots[index - 1] ?? 0))) return [`calls: ${text(calls)} from ${text(origins)} has a root field that starts before the one before it has ended`]
+  const started = calls.filter((_, index) => roots[index] === index)
+  const expected = complete.calls.flatMap(({ call, path }) => path.length === 1 ? [call] : [])
+  return text(started) === text(expected.slice(0, started.length)) ? [] : [`calls: ${text(started)} do not start in the order ${text(expected)}`]
+}
+
 /** Every call that is possible, of which some are required. */
 const possibleTree = (calls: Complete["calls"], isRequired: (path: Path) => boolean, isUnreported: (path: Path) => boolean, parent: Path = []): Array<Call> =>
   calls.filter(({ path }) => text(parentOf(path)) === text(parent)).map(({ call, path }) => ({
@@ -79,8 +97,12 @@ const fits = (ran: ReadonlyArray<Call>, [first, ...others]: ReadonlyArray<Call>)
  */
 export const completeProblems = (complete: Complete | undefined): ReadonlyArray<string> => {
   if (complete === undefined) return ["complete: nothing says which errors and resolvers are possible"]
-  // Without propagation nothing makes the root null.
-  if (complete.data === null) return ["complete: nothing explains that all of the data is null"]
+  // Without propagation only an error in the conditions of the root fields does this. It has no path, and no resolver runs.
+  if (complete.data === null) {
+    const [error, ...others] = complete.errors
+    const isExplained = error !== undefined && error.path === undefined && others.length + complete.calls.length === 0
+    return isExplained ? [] : ["complete: nothing explains that all of the data is null"]
+  }
   const [errors, nulls] = [complete.errors.map(({ path }) => text(path)), complete.needsError.map(text)].map((paths) => text(paths.toSorted()))
   return errors === nulls ? [] : [`complete: its errors are at ${errors}, but the nulls that need one at ${nulls}`]
 }
@@ -95,6 +117,7 @@ export const completeProblems = (complete: Complete | undefined): ReadonlyArray<
  *   At least one reported error makes exactly that null.
  * - Each error is a possible one with a path, and no place has two. A possible
  *   error is only missing when it is inside the null of another one.
+ * - The root fields of a mutation run in order. See `serialProblems`.
  * - Only resolvers inside such a null may be left out, except those that lead to
  *   a reported error. Each runs after the one that returned its object. When
  *   one ran and its field fails, that error is reported, because the resolvers of
@@ -118,7 +141,7 @@ export const outcomeProblems = (outcome: Outcome, complete: Complete | undefined
 
   const same = (error: ErrorPosition) => text([error.path, locationsOf(error)])
   const reported = new Set(errors.map(same))
-  if (errors.some(({ path = [] }) => path.length === 0)) found.push(`errors: one has no path in ${text(errors)}`)
+  if (complete.data !== null && errors.some(({ path = [] }) => path.length === 0)) found.push(`errors: one has no path in ${text(errors)}`)
   if (new Set(errors.map(({ path }) => text(path))).size < errors.length) found.push(`errors: one place has two in ${text(errors)}`)
   const possible = new Set(complete.errors.map(same))
   for (const error of errors) if (!possible.has(same(error))) found.push(`errors: ${text(error)} is not possible`)
@@ -139,7 +162,7 @@ export const outcomeProblems = (outcome: Outcome, complete: Complete | undefined
   else if (!fits(ran, possibleTree(complete.calls, isRequired, isUnreported))) {
     found.push(`calls: ${text(outcome.calls)} from ${text(outcome.origins)} is not possible`)
   }
-  return found
+  return [...found, ...serialProblems(outcome, complete)]
 }
 
 /**

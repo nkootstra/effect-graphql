@@ -119,6 +119,10 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
         paths.push(pathOf(info.path))
         const value = isObject(parent) ? parent[info.fieldName] ?? null : null
         if (isObject(value) && typeof value["$error"] === "string") throw new Error(value["$error"])
+        const after = isObject(value) ? value["$after"] : undefined
+        if (isObject(value) && typeof after === "string") {
+          return new Promise((resume) => recorder.whenCalled(after, () => resume(give(value["$value"] ?? null))))
+        }
         const given = isObject(value) && value["$arguments"] === true ? JSON.stringify(sorted(args as Json)) : value
         returned.set(JSON.stringify(pathOf(info.path)), given)
         return give(given)
@@ -141,8 +145,8 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
       needsError: needsError(data),
       calls: all.calls.map((call, index) => ({ call, path: all.paths[index] ?? [] })),
       errors: all.response.errors.map((error) => {
-        if (error.path === undefined) throw new Error("An execution error has no path")
-        return { ...error, nulls: placeOf(error.path) }
+        // Without a path it is about all of the data.
+        return { ...error, nulls: placeOf(error.path ?? []) }
       })
     }
   }

@@ -2,7 +2,7 @@
 
 A type-safe GraphQL server engine built natively on [Effect](https://effect.website) v4.
 
-**This package is under development and has no npm release.** It runs text queries over a schema of objects, lists, enums and scalars. Follow progress in the [repository](https://github.com/nkootstra/effect-graphql).
+**This package is under development and has no npm release.** It runs text queries and mutations over a schema that you declare in code. Follow progress in the [repository](https://github.com/nkootstra/effect-graphql).
 
 ## Run a query
 
@@ -65,11 +65,11 @@ This prints:
 
 The library has no HTTP support yet. The repository has [an example](https://github.com/nkootstra/effect-graphql/tree/main/examples/http) of a server with one route that you can run. It is not part of this package and not for production.
 
-## What a query can use
+## What a document can use
 
 | Supported | Not supported yet |
 |---|---|
-| Queries with names, more than one operation in a document, aliases | Mutations and subscriptions |
+| Queries and mutations with names, more than one operation in a document, aliases | Subscriptions |
 | Arguments with literals, lists, input objects and variables, and defaults of all of these | |
 | Objects, interfaces, unions, lists, enums, the five built-in scalars and your own | |
 | Merging of fields with the same response key, fragments, and `__typename` | |
@@ -112,6 +112,32 @@ Fields with the same key are compared again for each object type that they can b
 The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. Limit the size of a request before you run it. Resolvers that use the same variable can get the same object, so do not change it.
 
 Nothing limits the size of a response yet, so do not let clients that you do not trust send their own queries. Lists inside lists multiply, and a small query can then ask for very much work. Lists of an interface or a union cost the most: selections for one of the types make the library plan again for each combination of types, so the work can grow to the objects in the response times the selections in the document. A document of 41 KB with 11 levels of such lists took over 2 seconds of processor time. A request keeps at most 50,000 selections of these plans, or one that is larger, drops the oldest and plans them again when it needs them. The objects that are not finished use at most as many at each depth. Others wait, so such a query can run fewer resolvers at once than `concurrency` allows. A large request does give other requests a turn while it runs, and stops at an interruption, so a deadline with `Effect.timeout` works. Such a request is therefore not synchronous, also when all its resolvers are: `Effect.runSync` works for small ones only.
+
+## Mutations
+
+```ts
+const api = Gql.schema({
+  query: { user },
+  mutation: {
+    renameUser: Gql.field({
+      args: { id: Gql.nonNull(Gql.ID), name: Gql.nonNull(Gql.String) },
+      output: UserType,
+      resolve: (_, { id, name }) => Users.use((users) => users.rename(id, name)),
+      errors: () => ({ message: "You cannot rename this user" })
+    })
+  }
+})
+```
+
+The root fields of a mutation run one after the other, in the order of the document. A root field is complete when everything that the client selects below it is, and only then the next one starts. The fields below it run at the same time, like those of a query, so write in the root fields only.
+
+- A root field that fails where null is allowed gives an error, and the next one runs.
+- A root field that fails where null is not allowed makes all of `data` null, and the later ones do not start.
+- Interrupting `execute` interrupts the root field that runs, and the later ones do not start.
+
+**Nothing undoes the writes of the root fields that ran before.** The library has no transactions: two root fields are two writes, also in one document. When writes belong together, make them one root field, and use a transaction of your database inside its resolver. An interruption, such as a deadline or a client that disconnects, can stop a resolver between two effects. Wrap what has to end in `Effect.uninterruptible`.
+
+A document can have a query and a mutation, and `operationName` picks one. The library runs either of them, so a server that accepts `GET` requests has to refuse mutations there itself.
 
 ## Declare a schema
 
@@ -231,7 +257,7 @@ const user = Gql.field({
 })
 ```
 
-- Every part of a schema that you declare takes `description` and `appliedDirectives`. The type `Query`, which `schema` makes for you, does not, and it cannot implement an interface. Fields, arguments, fields of input objects, values of enums and directives take `deprecated` too.
+- Every part of a schema that you declare takes `description` and `appliedDirectives`. The types `Query` and `Mutation`, which `schema` makes for you, do not, and they cannot implement an interface. Fields, arguments, fields of input objects, values of enums and directives take `deprecated` too.
 - An argument or a field of an input object is only a type, so `Gql.annotate` adds these to it. Put it around `withDefault`. For the values of an enum, pass `values`: `Gql.enum("Role", { ADMIN: "admin" }, { values: { ADMIN: { deprecated: "Use OWNER" } } })`.
 - A scalar takes `specifiedBy`, the URL of its specification.
 - A client can use a directive of your own at the locations of a query that it is for, such as `FIELD`, when a type uses it or when you list it: `Gql.schema({ query, directives: [Traced] })`. The library checks where you and your clients use it and how it is written, but it does not run it, and it does not check the values that variables have at runtime in its arguments. A variable that is `null` for an argument that cannot be null is therefore no error there. The library also does not check the literal of a scalar of your own that has a variable inside, because nothing reads it.

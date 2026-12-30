@@ -3,10 +3,10 @@ import { typeName } from "./coercion.ts"
 import type { InputDefinition, LeafDefinition } from "./definition.ts"
 import { type Budget, fieldsOf, type Fragments, type On, quote, readFragments } from "./fragments.ts"
 import { findDeepIntrospection, maximumLists } from "./introspection-depth.ts"
-import type { DirectiveNode, DocumentNode, FieldNode, FragmentNode, NameNode, OperationNode, SelectionSetNode, TypeNode, ValueNode, VariableDefinitionNode } from "./language/ast.ts"
+import type { DirectiveNode, DocumentNode, FieldNode, FragmentNode, NameNode, OperationNode, OperationType, SelectionSetNode, TypeNode, ValueNode, VariableDefinitionNode } from "./language/ast.ts"
 import type { DocumentLimits } from "./language/source.ts"
 import { absentIn } from "./record.ts"
-import { type ArgumentPlan, type CompositePlan, fieldOf, type InputObjectPlan, isComposite, namedType, type Registry, type SchemaPlan, type SignaturePlan } from "./registry.ts"
+import { type ArgumentPlan, type CompositePlan, fieldOf, type InputObjectPlan, isComposite, namedType, type Registry, rootNames, type SchemaPlan, type SignaturePlan } from "./registry.ts"
 import { builtInScalars } from "./scalars.ts"
 import { writtenIn } from "./literal.ts"
 
@@ -72,7 +72,7 @@ export const variableType = <R>(node: TypeNode, types: Registry<R>): InputDefini
  * schema does not have, is refused for that alone. The other rules could not
  * judge the rest of it.
  */
-export const validate = <R>(document: DocumentNode, { directives, types }: SchemaPlan<R>, limits: Pick<DocumentLimits, "depth" | "errors" | "selections">): Violations => {
+export const validate = <R>(document: DocumentNode, { directives, operations: operationTypes, types }: SchemaPlan<R>, limits: Pick<DocumentLimits, "depth" | "errors" | "selections">): Violations => {
   const violations: Array<Violation> = []
   const literals: Array<LiteralCheck> = []
   let isFull = false
@@ -87,7 +87,7 @@ export const validate = <R>(document: DocumentNode, { directives, types }: Schem
     report("A request cannot define types", [document.typeSystemDefinition.offset])
     return { violations, literals, fragments: new Map<string, FragmentNode>() }
   }
-  checkOperationTypes(document, report)
+  checkOperationTypes(document, operationTypes, report)
   if (violations.length > 0) return { violations, literals, fragments: new Map<string, FragmentNode>() }
 
   for (const [name, operations] of groupBy(document.operations, (operation) => operation.name?.text ?? "")) {
@@ -105,16 +105,18 @@ export const validate = <R>(document: DocumentNode, { directives, types }: Schem
 
   // Reads every operation with its fragments in place, before anything else does that. What it finds is reported last.
   const conflicts = new Map<string, Violation>()
-  const query = types.get("Query")
-  if (isBounded && query?.kind === "Object") {
+  const rootOf = ({ type }: OperationNode) => types.get(rootNames[type])
+  if (isBounded) {
     // Many operations can have the same conflict through a fragment, with a long name. It is one error, and is written once.
     const refuse: Refuse = (offsets, message) => {
       const pair = offsets.join(" ")
       if (!conflicts.has(pair) && conflicts.size <= limits.errors) conflicts.set(pair, { message: message(), offsets })
     }
     const merging: Merging = { selections: { left: limits.selections }, comparisons: { left: limits.selections * comparisonsPerSelection }, idOf: makeFieldIds(), isKnown: makeKnownGroups(), refuse }
-    const isWithin = document.operations.every(({ selectionSet }) =>
-      validateMerging([{ parent: query, node: selectionSet }], { types, fragments }, merging))
+    const isWithin = document.operations.every((operation) => {
+      const root = rootOf(operation)
+      return !isComposite(root) || validateMerging([{ parent: root, node: operation.selectionSet }], { types, fragments }, merging)
+    })
     if (!isWithin) {
       report(merging.selections.left >= 0
         ? `The fields with the same key on different types need more than ${limits.selections * comparisonsPerSelection} comparisons`
@@ -145,10 +147,6 @@ export const validate = <R>(document: DocumentNode, { directives, types }: Schem
   for (const operation of document.operations) {
     // Each operation can use the same large fragment, so reading all of them for errors that nobody sees could take too long.
     if (findings.isFull()) break
-    if (query?.kind !== "Object") {
-      report("The schema has no query type", [operation.offset])
-      continue
-    }
     // Without the budget above, following the fragments of each operation could take too long.
     // Fields in conflict end the count of that budget, and it does not count variables, so these have one too.
     const parts = isBounded ? partsOf(operation, uses) : undefined
@@ -159,7 +157,8 @@ export const validate = <R>(document: DocumentNode, { directives, types }: Schem
       break
     }
     const variables = readVariables(operation, parts?.flatMap((part) => names.get(part) ?? []), { types, directives }, findings)
-    checkDefinition(operation, query)
+    const root = rootOf(operation)
+    checkDefinition(operation, isComposite(root) ? root : undefined)
     for (const part of parts ?? []) for (const same of usages.get(part)?.values() ?? []) validateUsages(same, variables, findings)
   }
   if (isBounded) {
@@ -185,9 +184,9 @@ export const validateLiterals = Effect.fnUntraced(function*({ literals, violatio
 })
 
 /** Nothing else says what the fields of such an operation are, so no other rule can judge the document. */
-const checkOperationTypes = ({ operations }: DocumentNode, report: Report) => {
+const checkOperationTypes = ({ operations }: DocumentNode, known: ReadonlySet<OperationType>, report: Report) => {
   for (const { offset, type } of operations) {
-    if (type !== "query") report(`The schema has no ${type} type`, [offset])
+    if (!known.has(type)) report(`The schema has no ${type} type`, [offset])
   }
 }
 

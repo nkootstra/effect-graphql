@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import type { Field, RecordServices } from "./Field.ts"
 import { type Annotations, annotationsOf, type DirectiveType } from "./Directive.ts"
-import { definition, type QueryDefinition, settings } from "./internal/definition.ts"
+import { definition, type ObjectDefinition, type RootsDefinition, settings } from "./internal/definition.ts"
 import { checkOptions, type CompileOptions, type Settings } from "./internal/settings.ts"
 import { makeRegistry, type SchemaPlan } from "./internal/registry.ts"
 import { printSchema } from "./internal/sdl.ts"
@@ -11,7 +11,7 @@ export type { CompileOptions }
 
 /** A schema that is declared, but not checked yet. `R` is the union of the services that its fields need. */
 export interface SchemaDefinition<out R> {
-  readonly [definition]: QueryDefinition<R>
+  readonly [definition]: RootsDefinition<R>
 }
 
 /** A valid schema, ready to use for any number of requests. It holds no request and no services. */
@@ -21,29 +21,47 @@ export interface CompiledSchema<out R> {
 }
 
 /**
- * Declares a schema by the fields of its query type. A root field has no parent value.
+ * Declares a schema by the fields of its query type, and of its mutation type
+ * when clients can write. A root field has no parent value.
  *
- * `R` comes from the type of the record, so write it in the call. The README
+ * The fields of a query run at the same time. Those of a mutation run one after
+ * the other: each is complete, with everything below it, before the next one
+ * starts.
+ *
+ * `R` comes from the types of the records, so write them in the call. The README
  * says why, under "Write records in the call".
  *
  * `types` is for object types that no field refers to, because only an
  * interface leads to them. `directives` is for those that clients can use. A
  * directive that the schema applies itself is found without it.
  */
-export const schema = <F extends Readonly<Record<string, Field<unknown, unknown>>>, T extends ReadonlyArray<ObjectType<never, unknown>> = []>(
+export const schema = <
+  F extends Readonly<Record<string, Field<unknown, unknown>>>,
+  T extends ReadonlyArray<ObjectType<never, unknown>> = [],
+  M extends Readonly<Record<string, Field<unknown, unknown>>> = {}
+>(
   options: Annotations<"SCHEMA"> & {
     readonly query: F
+    readonly mutation?: M
     readonly types?: T
     readonly directives?: ReadonlyArray<DirectiveType<never>>
   }
-): SchemaDefinition<RecordServices<F> | ServicesOf<T[number]>> => ({
+): SchemaDefinition<RecordServices<F> | RecordServices<M> | ServicesOf<T[number]>> => ({
   [definition]: {
     kind: "Schema",
-    query: { kind: "Object", name: "Query", interfaces: [], fields: () => declareFields(options.query) },
+    query: rootType("Query", options.query),
+    ...(options.mutation === undefined ? {} : { mutation: rootType("Mutation", options.mutation) }),
     types: ((options.types ?? []) as ReadonlyArray<ObjectType<never, ServicesOf<T[number]>>>).map((type) => type?.[definition]),
     directives: (options.directives ?? []).map((directive) => directive?.[definition]),
     ...annotationsOf(options)
   }
+})
+
+const rootType = <F extends Readonly<Record<string, Field<unknown, unknown>>>>(name: string, fields: F): ObjectDefinition<RecordServices<F>> => ({
+  kind: "Object",
+  name,
+  interfaces: [],
+  fields: () => declareFields(fields)
 })
 
 /** The schema cannot be used. `diagnostics` has every problem, except those inside a second type with a name that is taken. */

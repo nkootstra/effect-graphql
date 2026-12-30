@@ -265,7 +265,7 @@ describe("interfaces and unions", () => {
       const locate = vi.fn<ReturnType<typeof makeLocator>>(makeLocator(document))
       const inputs = { left: 0 }
       const selections = planOperation(operation, new Map(), types, locate).bind(new Map(), inputs)
-      expect(yield* run(schema, { selections }, { concurrency: 1, inputs })).toEqual({ data: { id: 1 } })
+      expect(yield* run(schema, { type: "query", selections }, { concurrency: 1, inputs })).toEqual({ data: { id: 1 } })
       expect(locate).not.toHaveBeenCalled()
       const [selection] = selections
       expect(selection?.locations).toHaveLength(100)

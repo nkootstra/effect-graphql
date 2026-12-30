@@ -83,7 +83,7 @@ describe("nightly report", () => {
       differing: [],
       replay: `git checkout ${nativeSha} && pnpm install --frozen-lockfile && SEED=7 UPSTREAM_SHA=${upstreamSha} pnpm run nightly`
     })
-    expect(stdout).toContain("which cannot run 3 cases")
+    expect(stdout).toContain("without a feature that these cases need: validation.subscription.emptyRoot")
   })
 
   it.each<readonly [string, () => EngineReport, string, string]>([
@@ -91,10 +91,10 @@ describe("nightly report", () => {
     ["rejects a case for another reason", () => withOutcome("validation.leaf.selection", { reason: "Oops" }, native), "validation.leaf.selection", "reason: Oops"],
     ["refuses a case that it should run", () => ({ ...native, refused: { ...native.refused, [target]: "Not today" } }), target, "refused: Not today"],
     ["runs a case that it should refuse", () => {
-      const { "execution.mutation.serialOrder": _, ...refused } = native.refused ?? {}
-      return { ...native, refused, outcomes: { ...native.outcomes, "execution.mutation.serialOrder": { phase: "execute", data: {}, errors: [], calls: [] } } }
-    }, "execution.mutation.serialOrder", "expected to be refused as \"The schema needs mutations\""],
-    ["refuses a case for another feature", () => ({ ...native, refused: { ...native.refused, "execution.mutation.serialOrder": "The schema needs enums" } }), "execution.mutation.serialOrder", "expected to be refused as \"The schema needs mutations\", got The schema needs enums"],
+      const { "validation.subscription.emptyRoot": _, ...refused } = native.refused ?? {}
+      return { ...native, refused, outcomes: { ...native.outcomes, "validation.subscription.emptyRoot": { phase: "execute", data: {}, errors: [], calls: [] } } }
+    }, "validation.subscription.emptyRoot", "expected to be refused as \"The schema needs subscriptions\""],
+    ["refuses a case for another feature", () => ({ ...native, refused: { ...native.refused, "validation.subscription.emptyRoot": "The schema needs enums" } }), "validation.subscription.emptyRoot", "expected to be refused as \"The schema needs subscriptions\", got The schema needs enums"],
     ["differs from GraphQL.js in a generated case", () => withOutcome("generated.7.0", { phase: "schema" }, native), "generated.7.0", "with pinned: phase: schema and"],
     ["refuses a generated case", () => ({ ...native, refused: { ...native.refused, "generated.7.0": "Not today" } }), "generated.7.0", "refused: Not today"]
   ])("fails when the library %s", (_name, change, id, problem) => {

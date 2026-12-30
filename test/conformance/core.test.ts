@@ -62,7 +62,9 @@ describe("native engine: cases that need a feature it does not have", () => {
 describe("harness only: schemas that the library cannot declare", () => {
   it.each([
     ["a type that nothing refers to", "type Query { a: Int } union U = Query", "the type U, which nothing refers to"],
-    ["interfaces on Query", "interface N { a: Int } type Query implements N { a: Int }", "a description, directives or interfaces on Query"]
+    ["interfaces on Query", "interface N { a: Int } type Query implements N { a: Int }", "a description, directives or interfaces on Query"],
+    ["a description of Mutation", "type Query { a: Int } \"Writes\" type Mutation { a: Int }", "a description, directives or interfaces on Mutation"],
+    ["another name for the type of a mutation", "schema { query: Query mutation: Write } type Query { a: Int } type Write { a: Int }", "the type Write for the operation mutation"]
   ])("are refused, and not run as another schema: %s", (id, schema, needs) => {
     const report = runNative([{ id, schema, document: "{ a }" }])
     expect(report.outcomes[id]).toBeUndefined()
@@ -324,6 +326,55 @@ describe("harness only: agreement of two engines", () => {
     expect(problems(right, left)).not.toEqual([])
   })
 
+  // mutation { a { x } b c }, where Mutation.c fails and cannot be null.
+  const serial: Outcome = {
+    phase: "execute",
+    data: null,
+    errors: [at(21, "c")],
+    ...ran(["Mutation.a"], ["A.x", 0], ["Mutation.b"], ["Mutation.c"]),
+    complete: {
+      data: { a: { x: 1 }, b: 2, c: null, d: 4 },
+      needsError: [["c"]],
+      calls: [
+        { call: "Mutation.a", path: ["a"] },
+        { call: "A.x", path: ["a", "x"] },
+        { call: "Mutation.b", path: ["b"] },
+        { call: "Mutation.c", path: ["c"] },
+        { call: "Mutation.d", path: ["d"] }
+      ],
+      errors: [{ ...at(21, "c"), nulls: [] }]
+    }
+  }
+
+  it("compares requests in which a condition of a root field is null", () => {
+    // query ($on: Boolean = true) { a @include(if: $on) }, with null for the variable
+    const refused: Outcome = {
+      phase: "execute",
+      data: null,
+      errors: [{ locations: [{ line: 1, column: 46 }] }],
+      ...ran(),
+      complete: { data: null, needsError: [], calls: [], errors: [{ locations: [{ line: 1, column: 46 }], nulls: [] }] }
+    }
+    expect(problems(refused, refused)).toEqual([])
+    expect(problems(refused, { ...refused, errors: [{ locations: [{ line: 1, column: 45 }] }] })).not.toEqual([])
+    expect(problems(refused, { ...refused, errors: [] })).not.toEqual([])
+    expect(problems(refused, { ...refused, data: {} })).not.toEqual([])
+    expect(problems(refused, { ...refused, ...ran(["Query.a"]) })).not.toEqual([])
+  })
+
+  it("accepts a mutation that stops after an error, or goes on in order", () => {
+    expect(problems(serial, serial)).toEqual([])
+    expect(problems(serial, { ...serial, ...ran(["Mutation.a"], ["A.x", 0], ["Mutation.b"], ["Mutation.c"], ["Mutation.d"]) })).toEqual([])
+  })
+
+  it.each<readonly [string, Partial<Outcome>, string]>([
+    ["starts a root field before one below the root field before it", ran(["Mutation.a"], ["Mutation.b"], ["A.x", 0], ["Mutation.c"]), "starts before the one before it has ended"],
+    ["runs its root fields in another order", ran(["Mutation.b"], ["Mutation.a"], ["A.x", 1], ["Mutation.c"]), "do not start in the order"],
+    ["leaves out a root field before the last one", ran(["Mutation.a"], ["A.x", 0], ["Mutation.c"]), "do not start in the order"]
+  ])("rejects a mutation that %s", (_name, change, problem) => {
+    expect(problems(serial, { ...serial, ...change }).join("\n")).toContain(problem)
+  })
+
   // Each outcome is compared with itself as well, because two engines can make the same mistake.
   it.each<readonly [string, Outcome, string]>([
     ["a rejection with null data", { ...wrong, data: null }, "data: a rejected request"],
@@ -422,6 +473,22 @@ describe("harness only: recorder", () => {
     onCall("User.name", one)
     expect(take()).toEqual({ calls: ["Query.a", "Query.b", "User.name", "User.name", "User.name"], origins: [[], [], [1, 1], [0], [0]] })
     expect(take()).toEqual({ calls: [], origins: [] })
+  })
+
+  it("continues what waits for a call in a later turn, before or after that call, once", async () => {
+    const { onCall, whenCalled } = makeRecorder()
+    const resumed: Array<string> = []
+    whenCalled("Query.a", () => resumed.push("waited"))
+    whenCalled("Query.b", () => resumed.push("never"))
+    expect(resumed).toEqual([])
+    onCall("Query.a", {})
+    onCall("Query.a", {})
+    whenCalled("Query.a", () => resumed.push("called before"))
+    expect(resumed).toEqual([])
+    await new Promise((done) => {
+      setImmediate(done)
+    })
+    expect(resumed).toEqual(["waited", "called before"])
   })
 })
 

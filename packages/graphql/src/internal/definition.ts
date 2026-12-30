@@ -161,9 +161,11 @@ export interface NonNullDefinition<out Inner> {
   readonly inner: Inner
 }
 
-export interface QueryDefinition<out R> extends Annotated {
+export interface RootsDefinition<out R> extends Annotated {
   readonly kind: "Schema"
   readonly query: ObjectDefinition<R>
+  /** Absent when clients cannot write. */
+  readonly mutation?: ObjectDefinition<R>
   /** Object types that no field refers to, because only an interface leads to them. */
   readonly types: ReadonlyArray<ObjectDefinition<R>>
   /** The directives that clients can use, and others that the schema has without using them. */

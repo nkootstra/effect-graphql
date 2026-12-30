@@ -63,6 +63,25 @@ const api = Gql.schema({ query: { user: userField, version: Gql.field({ output: 
 is<Gql.SchemaDefinition<Users | Audit>>()(api, true)
 is<Effect.Effect<Gql.CompiledSchema<Users | Audit>, Gql.InvalidSchemaError>>()(Gql.compile(api), true)
 
+// The services of a mutation count too, and those of a query stay.
+const audits = Gql.field({ output: Gql.String, resolve: () => Effect.flatMap(Audit, ({ note }) => note) })
+is<Gql.SchemaDefinition<Audit>>()(Gql.schema({ query: { stub }, mutation: { audits } }), true)
+is<Gql.SchemaDefinition<Users | Audit>>()(Gql.schema({ query: { user: userField }, mutation: { audits } }), true)
+is<Gql.SchemaDefinition<never>>()(Gql.schema({ query: { stub }, mutation: { stub } }), true)
+is<Gql.SchemaDefinition<Audit>>()(Gql.schema({ query: { stub }, types: [UserType], mutation: { stub } }), true)
+Gql.schema({
+  query: { stub },
+  mutation: {
+    // @ts-expect-error A root field has no parent.
+    rename: Gql.field({ output: Gql.String, resolve: (parent: User) => Effect.succeed(parent.name) })
+  }
+})
+Gql.field({
+  output: Gql.String,
+  // @ts-expect-error A resolver that can fail needs `errors`, also in a mutation.
+  resolve: () => Effect.fail(new NotFound({ id: "1" }))
+})
+
 Gql.field({
   output: Gql.String,
   resolve: (_: User, args) => {

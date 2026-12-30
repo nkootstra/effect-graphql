@@ -3169,6 +3169,108 @@
     }
   },
   {
+    "id": "validation.mutation.queryField",
+    "schema": "type Query { a: Int } type Mutation { b: Int }",
+    "root": {},
+    "document": "mutation { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 12
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.mutation.schemaField",
+    "schema": "type Query { a: Int } type Mutation { b: Int }",
+    "root": {},
+    "document": "mutation { __schema { queryType { name } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 12
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.mutation.directives",
+    "schema": "directive @read on QUERY directive @write on MUTATION type Query { a: Int } type Mutation { b: Int }",
+    "root": {
+      "b": 1
+    },
+    "document": "mutation @write { b }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "b": 1
+      },
+      "errors": [],
+      "calls": [
+        "Mutation.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.mutation.wrongDirective",
+    "schema": "directive @read on QUERY directive @write on MUTATION type Query { a: Int } type Mutation { b: Int }",
+    "root": {},
+    "document": "mutation @read { b }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 10
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.mutation.conflict",
+    "schema": "type Query { a: Int } type Mutation { set(n: Int): Int }",
+    "root": {},
+    "document": "mutation { set(n: 1) set(n: 2) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 12
+            },
+            {
+              "line": 1,
+              "column": 22
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
     "id": "validation.operation.noSubscriptionType",
     "schema": "type Query { a: Int b: Int c: Int }",
     "root": {

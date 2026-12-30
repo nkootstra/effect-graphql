@@ -75,7 +75,8 @@ export interface EngineInput {
   /**
    * The root value. An object with `$error` makes its field fail, and `$arguments`
    * makes its field return the arguments it received as JSON text with sorted keys,
-   * because the specification does not order them.
+   * because the specification does not order them. `$after` makes its field wait
+   * for the first call of another resolver, and then return the `$value` next to it.
    */
   readonly root?: { readonly [key: string]: Json }
   readonly document?: string
