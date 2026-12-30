@@ -363,18 +363,22 @@ describe("a small document with a large response", () => {
 
   it.effect("wakes what waits after an interruption at any step", () =>
     Effect.gen(function*() {
-      const stuck: Array<readonly [number, number]> = []
-      for (let before = 0; before < 3; before++) {
-        for (const operations of [3, 4, 5]) {
-          const Part = Gql.object("Part", Schema.Struct({}), {
-            list: listOfOnes(10, Effect.void),
-            broken: Gql.field({ output: Gql.nonNull(Gql.Int), resolve: () => Effect.as(steps(before), 1.5) })
-          })
-          const part = Gql.field({ output: Part, resolve: () => Effect.succeed({}) })
-          const later = listOfOnes(10, Effect.repeat(Effect.yieldNow, { times: 100 }))
-          const schema = yield* Gql.compile(Gql.schema({ query: { first: listOfOnes(1_000, Effect.void), part, later } }))
-          const exit = yield* endsWithin(5_000, Gql.execute(schema, { document: "{ first part { list broken } later }" }).pipe(Effect.provideService(References.MaxOpsBeforeYield, operations)))
-          if (exit === undefined || Exit.isFailure(exit)) stuck.push([before, operations])
+      const stuck: Array<readonly [inList: number, before: number, operations: number]> = []
+      for (let inList = 0; inList < 3; inList++) {
+        for (let before = 0; before < 2; before++) {
+          for (const operations of [3, 4, 5]) {
+            const breaking = yield* Deferred.make<void>()
+            const Part = Gql.object("Part", Schema.Struct({}), {
+              list: listOfOnes(10, steps(inList)),
+              broken: Gql.field({ output: Gql.nonNull(Gql.Int), resolve: () => Effect.andThen(steps(before), Effect.as(Deferred.succeed(breaking, undefined), 1.5)) })
+            })
+            const part = Gql.field({ output: Part, resolve: () => Effect.succeed({}) })
+            // Waits for the interruption itself: a wait of many turns takes seconds when other processes use the CPU.
+            const later = listOfOnes(10, Effect.andThen(Deferred.await(breaking), Effect.repeat(Effect.yieldNow, { times: 2 })))
+            const schema = yield* Gql.compile(Gql.schema({ query: { first: listOfOnes(1_000, Effect.void), part, later } }))
+            const exit = yield* endsWithin(1_000, Gql.execute(schema, { document: "{ first part { list broken } later }" }).pipe(Effect.provideService(References.MaxOpsBeforeYield, operations)))
+            if (exit === undefined || Exit.isFailure(exit)) stuck.push([inList, before, operations])
+          }
         }
       }
       expect(stuck).toEqual([])
