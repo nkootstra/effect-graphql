@@ -14,6 +14,7 @@ interface AppliedText {
   readonly args: Readonly<Record<string, Json>>
 }
 interface Annotated {
+  readonly description?: string
   readonly applied: ReadonlyArray<AppliedText>
 }
 interface ArgumentText extends Annotated {
@@ -48,8 +49,8 @@ type TypeText = Annotated & (
 )
 
 /** Reads the types and directives of a schema definition that the library can declare, and refuses the rest by name. */
-const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText>; readonly directives: ReadonlyMap<string, DirectiveText> } => {
-  const tokens = text.match(/"[^"]*"|-?\d+(?:\.\d+)?|\w+|[^\s,]/g) ?? []
+const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText>; readonly directives: ReadonlyMap<string, DirectiveText>; readonly schema: Annotated } => {
+  const tokens = text.match(/"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?|\w+|[^\s,]/g) ?? []
   let position = 0
   const take = (expected?: string): string => {
     const token = tokens[position++]
@@ -60,6 +61,17 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
   const entries = <A>(close: string, read: () => A): ReadonlyMap<string, A> => {
     const found = new Map<string, A>()
     while (!skip(close)) found.set(take(), read())
+    return found
+  }
+  /** The text before a part of the schema, which is a string in quotes here and never a block string. */
+  const readDescription = (): { readonly description?: string } =>
+    tokens[position]?.startsWith("\"") === true ? { description: JSON.parse(take()) as string } : {}
+  const parts = <A extends Annotated>(close: string, read: () => A): ReadonlyMap<string, A> => {
+    const found = new Map<string, A>()
+    while (!skip(close)) {
+      const description = readDescription()
+      found.set(take(), { ...read(), ...description })
+    }
     return found
   }
   const readType = (): TypeReference => {
@@ -104,7 +116,7 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
     }
     return applied
   }
-  const readArguments = () => skip("(") ? entries(")", readArgument) : new Map<string, ArgumentText>()
+  const readArguments = () => skip("(") ? parts(")", readArgument) : new Map<string, ArgumentText>()
   const readNames = (separator: string): ReadonlyArray<string> => {
     skip(separator)
     const names = [take()]
@@ -119,7 +131,14 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
 
   const types = new Map<string, TypeText>()
   const directives = new Map<string, DirectiveText>()
+  let schema: Annotated = { applied: [] }
   while (position < tokens.length) {
+    const description = readDescription()
+    if (skip("schema")) {
+      schema = { applied: readApplied(), ...description }
+      for (const token of ["{", "query", ":", "Query", "}"]) take(token)
+      continue
+    }
     if (skip("directive")) {
       take("@")
       const name = take()
@@ -127,32 +146,32 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
       const applied = readApplied()
       const isRepeatable = skip("repeatable")
       take("on")
-      directives.set(name, { args, applied, isRepeatable, locations: readNames("|") })
+      directives.set(name, { ...description, args, applied, isRepeatable, locations: readNames("|") })
       continue
     }
     if (skip("scalar")) {
-      types.set(take(), { kind: "Scalar", applied: readApplied() })
+      types.set(take(), { ...description, kind: "Scalar", applied: readApplied() })
       continue
     }
     if (skip("input")) {
       const name = take()
       const applied = readApplied()
       take("{")
-      types.set(name, { kind: "InputObject", applied, isOneOf: applied.some((other) => other.name === "oneOf"), fields: entries("}", readArgument) })
+      types.set(name, { ...description, kind: "InputObject", applied, isOneOf: applied.some((other) => other.name === "oneOf"), fields: parts("}", readArgument) })
       continue
     }
     if (skip("enum")) {
       const name = take()
       const applied = readApplied()
       take("{")
-      types.set(name, { kind: "Enum", applied, values: entries("}", () => ({ applied: readApplied() })) })
+      types.set(name, { ...description, kind: "Enum", applied, values: parts("}", () => ({ applied: readApplied() })) })
       continue
     }
     if (skip("union")) {
       const name = take()
       const applied = readApplied()
       take("=")
-      types.set(name, { kind: "Union", applied, members: readNames("|") })
+      types.set(name, { ...description, kind: "Union", applied, members: readNames("|") })
       continue
     }
     const kind = skip("interface") ? "Interface" : "Object"
@@ -162,11 +181,11 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
     const interfaces = skip("implements") ? readNames("&") : []
     const applied = readApplied()
     // A type can be written without fields, which is a mistake in the schema and not in the case.
-    const hasFields = tokens[position] === "{" || (position < tokens.length && !["type", "interface", "union", "enum", "input", "scalar", "directive"].includes(tokens[position] ?? ""))
+    const hasFields = tokens[position] === "{" || (position < tokens.length && !tokens[position]?.startsWith("\"") && !["type", "interface", "union", "enum", "input", "scalar", "directive", "schema"].includes(tokens[position] ?? ""))
     if (hasFields) take("{")
-    types.set(name, { kind, interfaces, applied, fields: hasFields ? entries("}", readField) : new Map() })
+    types.set(name, { ...description, kind, interfaces, applied, fields: hasFields ? parts("}", readField) : new Map() })
   }
-  return { directives, types }
+  return { directives, schema, types }
 }
 
 export const isRecord = (value: unknown): value is Readonly<Record<string, Json>> =>
@@ -188,12 +207,12 @@ const scalars = { Int: Gql.Int, Float: Gql.Float, String: Gql.String, Boolean: G
  * The types come from text, so TypeScript cannot know what they accept.
  */
 export const declareSchema = (text: string, root: Json, onCall: (field: string, parent: unknown) => (value: Json) => unknown): Gql.SchemaDefinition<never> => {
-  const { directives, types } = readTypes(text)
+  const { directives, schema, types } = readTypes(text)
   const declared = new Map<string, Gql.ObjectType<never> | Gql.InputOutputType<never>>()
 
   const declaredDirectives = new Map<string, AnyDirective>()
   /** The library writes these three itself, for what an option says. */
-  const annotationsOf = ({ applied }: Annotated) => {
+  const annotationsOf = ({ applied, description }: Annotated) => {
     const builtIn = (name: string, arg: string) => {
       const found = applied.find((other) => other.name === name)
       if (found === undefined) return undefined
@@ -203,6 +222,7 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
     const deprecated = builtIn("deprecated", "reason")
     const specifiedBy = builtIn("specifiedBy", "url")
     return {
+      ...(description === undefined ? {} : { description }),
       ...(deprecated === undefined ? {} : { deprecated }),
       ...(specifiedBy === undefined ? {} : { specifiedBy }),
       appliedDirectives: applied.flatMap(({ args, name }) =>
@@ -248,10 +268,10 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
     return type === undefined ? value : Gql.as(type as Gql.ObjectType<unknown>, value)
   }
   const fieldsOf = (parentName: string, fields: ReadonlyMap<string, FieldText>, parentOf: (parent: unknown) => unknown) =>
-    Object.fromEntries([...fields].map(([name, { applied, args, type }]) => [
+    Object.fromEntries([...fields].map(([name, { args, type, ...annotated }]) => [
       name,
       Gql.field({
-        ...annotationsOf({ applied }),
+        ...annotationsOf(annotated),
         args: argumentsOf(args) as Gql.Arguments,
         output: typeOf(type),
         resolve: (parent: unknown, received) =>
@@ -268,8 +288,8 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
 
   /** An interface has to exist before the types that implement it, also when the text has it later. */
   const started = new Set<string>()
-  const optionsOf = ({ applied, interfaces }: WithFields & Annotated) => ({
-    ...annotationsOf({ applied }),
+  const optionsOf = ({ interfaces, ...annotated }: WithFields & Annotated) => ({
+    ...annotationsOf(annotated),
     implements: interfaces.map((name) => {
       const type = types.get(name)
       if (type?.kind === "Interface") declareInterface(name, type)
@@ -280,17 +300,17 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
     if (started.has(name)) return
     // In a circle of interfaces, one of them misses the other.
     started.add(name)
-    const signatures = () => Object.fromEntries([...type.fields].map(([field, { applied, args, type: output }]) =>
-      [field, Gql.signature({ ...annotationsOf({ applied }), args: argumentsOf(args) as Gql.Arguments, output: typeOf(output) })]))
+    const signatures = () => Object.fromEntries([...type.fields].map(([field, { args, type: output, ...annotated }]) =>
+      [field, Gql.signature({ ...annotationsOf(annotated), args: argumentsOf(args) as Gql.Arguments, output: typeOf(output) })]))
     declared.set(name, Gql.interface(name, signatures, optionsOf(type)) as unknown as Gql.ObjectType<never>)
   }
   const declareObject = (name: string, type: WithFields & Annotated) =>
     declared.set(name, Gql.object(name, Schema.Unknown, () => fieldsOf(name, type.fields, (parent) => parent), optionsOf(type)) as unknown as Gql.ObjectType<never>)
 
   // The options are read when the schema is compiled, so a directive can use every type and directive.
-  for (const [name, { applied, args, isRepeatable, locations }] of directives) {
+  for (const [name, { args, isRepeatable, locations, ...annotated }] of directives) {
     declaredDirectives.set(name, Gql.directive(name, () => ({
-      ...annotationsOf({ applied }),
+      ...annotationsOf(annotated),
       args: argumentsOf(args) as Gql.Arguments,
       locations: locations as ReadonlyArray<Gql.ExecutableLocation>,
       repeatable: isRepeatable
@@ -311,5 +331,10 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
   }
   const query = types.get("Query")
   const objects = [...types].flatMap(([name, type]) => type.kind === "Object" && name !== "Query" ? [declared.get(name) as Gql.ObjectType<never>] : [])
-  return Gql.schema({ query: fieldsOf("Query", query?.kind === "Object" ? query.fields : new Map(), () => root), types: objects, directives: [...declaredDirectives.values()] })
+  return Gql.schema({
+    ...annotationsOf(schema),
+    query: fieldsOf("Query", query?.kind === "Object" ? query.fields : new Map(), () => root),
+    types: objects,
+    directives: [...declaredDirectives.values()]
+  })
 }

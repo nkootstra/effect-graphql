@@ -2,7 +2,8 @@ import { Effect } from "effect"
 import { typeName } from "./coercion.ts"
 import type { InputDefinition, LeafDefinition } from "./definition.ts"
 import { type Budget, fieldsOf, type Fragments, type On, quote, readFragments } from "./fragments.ts"
-import type { DirectiveNode, DocumentNode, FieldNode, FragmentNode, NameNode, OperationNode, SelectionNode, SelectionSetNode, TypeNode, ValueNode, VariableDefinitionNode } from "./language/ast.ts"
+import { findDeepIntrospection, maximumLists } from "./introspection-depth.ts"
+import type { DirectiveNode, DocumentNode, FieldNode, FragmentNode, NameNode, OperationNode, SelectionSetNode, TypeNode, ValueNode, VariableDefinitionNode } from "./language/ast.ts"
 import type { DocumentLimits } from "./language/source.ts"
 import { absentIn } from "./record.ts"
 import { type ArgumentPlan, type CompositePlan, fieldOf, type InputObjectPlan, isComposite, namedType, type Registry, type SchemaPlan, type SignaturePlan } from "./registry.ts"
@@ -162,6 +163,11 @@ export const validate = <R>(document: DocumentNode, { directives, types }: Schem
     checkDefinition(operation, query)
     for (const part of parts ?? []) for (const same of usages.get(part)?.values() ?? []) validateUsages(same, variables, findings)
   }
+  if (isBounded) {
+    for (const { name, offset } of findDeepIntrospection(document, fragments)) {
+      report(`${quote(name)} selects more than ${maximumLists} lists inside each other, so its result could be very large`, [offset])
+    }
+  }
   for (const { message, offsets } of conflicts.values()) report(message, offsets)
   return { unsupported: false, violations, literals, fragments }
 }
@@ -179,22 +185,9 @@ export const validateLiterals = Effect.fnUntraced(function*({ literals, violatio
   return all
 })
 
-const reportUnsupported = ({ fragments, operations }: DocumentNode, report: Report) => {
-  const refuse = (feature: string, { offset }: { readonly offset: number }) => report(`${feature} are not supported yet`, [offset])
-  const visit = (selection: SelectionNode, isRoot: boolean) => {
-    if (selection.kind === "Field" && isRoot && (selection.name === "__schema" || selection.name === "__type")) {
-      refuse("Introspection fields", selection)
-    }
-    if (selection.kind === "FragmentSpread") return
-    for (const child of selection.selectionSet?.selections ?? []) visit(child, isRoot && selection.kind === "InlineFragment")
-  }
-  for (const operation of operations) {
-    const { selectionSet, type } = operation
-    if (type !== "query") refuse(type === "mutation" ? "Mutations" : "Subscriptions", operation)
-    for (const selection of selectionSet.selections) visit(selection, true)
-  }
-  for (const { selectionSet, typeCondition } of fragments) {
-    for (const selection of selectionSet.selections) visit(selection, typeCondition.text === "Query")
+const reportUnsupported = ({ operations }: DocumentNode, report: Report) => {
+  for (const { offset, type } of operations) {
+    if (type !== "query") report(`${type === "mutation" ? "Mutations" : "Subscriptions"} are not supported yet`, [offset])
   }
 }
 

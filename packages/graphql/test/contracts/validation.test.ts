@@ -91,6 +91,9 @@ describe("fields", () => {
     ["{ __proto__ }", "1:3 The type \"Query\" has no field \"__proto__\""],
     ["{ constructor }", "1:3 The type \"Query\" has no field \"constructor\""],
     // Only the root of an operation has this field.
+    ["{ __schema { x } }", "1:14 The type \"__Schema\" has no field \"x\""],
+    ["{ __type { name } }", "1:3 \"Query.__type\" needs the argument \"name\" of type \"String!\""],
+    ["{ __schema }", "1:3 \"Query.__schema\" needs a selection of the fields of \"__Schema\""],
     ["{ user(id: 1) { __schema { x } } }", "1:17 The type \"User\" has no field \"__schema\""],
     ["{ value { name } }", "1:9 \"Query.value\" has no fields to select, because its type is \"String\""],
     ["{ value {} }", "1:9 \"Query.value\" has no fields to select, because its type is \"String\""],
@@ -242,14 +245,10 @@ describe("fields with the same response key", () => {
 
 describe("features outside the supported subset", () => {
   it.effect.each<readonly [string, ...ReadonlyArray<string>]>([
-    ["{ ... { __schema { x } } ...F } fragment F on Query { __type(name: \"A\") { x } }", ...["1:9", "1:55"].map((place) => `${place} Introspection fields are not supported yet`)],
     ["mutation { value }", "1:1 Mutations are not supported yet"],
     ["{ value } subscription S { value }", "1:11 Subscriptions are not supported yet"],
-    ["{ kind: __schema { x } }", "1:3 Introspection fields are not supported yet"],
-    ["{ __schema { x } }", "1:3 Introspection fields are not supported yet"],
-    ["{ __type(name: \"A\") { x } }", "1:3 Introspection fields are not supported yet"],
     // The other rules do not judge a document that uses such a feature, in any operation.
-    ["query A { missing(a: $b) } query B { __schema { x } }", "1:38 Introspection fields are not supported yet"]
+    ["query A { missing(a: $b) } mutation B { value }", "1:28 Mutations are not supported yet"]
   ])("are refused as such: %s", ([text, ...lines]) =>
     Effect.gen(function*() {
       expect(yield* check(text)).toEqual({ unsupported: true, lines })
@@ -278,7 +277,7 @@ describe("limits", () => {
   it.effect.each([0, -1, Number.NaN])("never turn an invalid document into a valid one, also when the maximum is %s", (maximum) =>
     Effect.gen(function*() {
       expect((yield* check("{ missing other }", maximum)).lines).toEqual([`The document has more than ${maximum} errors`])
-      expect(yield* check("{ __schema { x } }", maximum)).toMatchObject({ unsupported: true, lines: [expect.anything()] })
+      expect(yield* check("mutation { a }", maximum)).toMatchObject({ unsupported: true, lines: [expect.anything()] })
     }))
 
   it.effect("hold for a name that is repeated more often than a call can have arguments", () =>
@@ -327,7 +326,7 @@ describe("limits", () => {
       const plan = types.get("Wide")
       if (plan?.kind !== "InputObject") throw new Error("There is no Wide")
       let reads = 0
-      types.set("Wide", { ...plan, fields: new Map([...plan.fields].map(([name, { defaultInput = { value: 1, size: 1 }, ...field }]) => [name, { ...field, get defaultInput() {
+      types.set("Wide", { ...plan, fields: new Map([...plan.fields].map(([name, { defaultInput = { value: 1, size: 1, text: "1" }, ...field }]) => [name, { ...field, get defaultInput() {
         reads++
         return defaultInput
       } }])) })

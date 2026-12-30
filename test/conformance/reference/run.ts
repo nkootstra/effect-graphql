@@ -159,6 +159,8 @@ const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNod
   const types = new Map<string, GraphQL.GraphQLOutputType>()
   const info = new graphql.TypeInfo(schema)
   const keys: Array<string> = []
+  /** The fields of the schema itself, which no resolver of the case returned. */
+  const introspected = new Set<string>()
   const operation = graphql.getOperationAST(document, operationName)
   if (operation == null) throw new Error("There is no operation to run")
   graphql.visit(withFragments(document, operation), graphql.visitWithTypeInfo(info, {
@@ -167,6 +169,7 @@ const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNod
         keys.push((alias ?? name).value)
         const type = info.getType()
         if (type != null) types.set(JSON.stringify(keys), type)
+        if (name.value.startsWith("__")) introspected.add(JSON.stringify(keys))
       },
       leave: () => {
         keys.pop()
@@ -192,7 +195,9 @@ const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNod
     return Array.isArray(list) ? (list as ReadonlyArray<Json>)[step] : undefined
   }
   const needsError = (value: Json, path: ReadonlyArray<string | number> = []): ReadonlyArray<ReadonlyArray<string | number>> => {
-    if (value === null) return isForbidden(path) || returnedAt(path) !== null ? [path] : []
+    // GraphQL.js reads the schema itself, so there it only has to follow the types.
+    const isIntrospection = path.some((_, index) => introspected.has(JSON.stringify(path.slice(0, index + 1).filter((step) => typeof step === "string"))))
+    if (value === null) return isForbidden(path) || !isIntrospection && returnedAt(path) !== null ? [path] : []
     // What is inside a custom scalar has no type of its own.
     if (path.length > 0 && graphql.isLeafType(graphql.getNullableType(typeAt(path)))) return []
     if (Array.isArray(value)) return value.flatMap((item: Json, index) => needsError(item, [...path, index]))

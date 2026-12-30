@@ -7,7 +7,7 @@ import type { Problem } from "./language/source.ts"
 import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
 import type { ArgumentProblem, Location, Selection } from "./operation.ts"
 import { recordOf } from "./record.ts"
-import { type FieldPlan, isComposite, namedType, type ObjectPlan, type Registry } from "./registry.ts"
+import { type FieldPlan, isComposite, namedType, type ObjectPlan, type Registry, resolvedField } from "./registry.ts"
 import { sizeOf, sizeOfName, sizeOfText } from "./scalars.ts"
 import { makeSharedPlans } from "./shared.ts"
 import { groupBy, responseKeyOf, variableType } from "./validation.ts"
@@ -141,7 +141,7 @@ const planSelections = <R>(
   count?.([...groups.values()].reduce((sum, group) => sum + 1 + group.filter(({ selectionSet }) => selectionSet !== undefined).length, 0))
   const plans = [...groups].map(([responseKey, group]) => {
     const [{ name: field }] = group
-    const declaration = parent.fields.get(field)
+    const declaration = resolvedField(parent, field)
     const bindArguments = declaration && planArguments(group[0], declaration)
     let located: ReadonlyArray<Location> | undefined
     const locations = () => located ??= offsetsOf(responseKey).map(locate)

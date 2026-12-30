@@ -2618,5 +2618,719 @@
       ],
       "calls": []
     }
+  },
+  {
+    "id": "introspection.schema.all",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __schema { description queryType { name } mutationType { name } subscriptionType { name } types { name } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__schema": {
+          "description": "About",
+          "queryType": {
+            "name": "Query"
+          },
+          "mutationType": null,
+          "subscriptionType": null,
+          "types": [
+            {
+              "name": "Query"
+            },
+            {
+              "name": "In"
+            },
+            {
+              "name": "Role"
+            },
+            {
+              "name": "Int"
+            },
+            {
+              "name": "One"
+            },
+            {
+              "name": "User"
+            },
+            {
+              "name": "ID"
+            },
+            {
+              "name": "String"
+            },
+            {
+              "name": "Named"
+            },
+            {
+              "name": "Node"
+            },
+            {
+              "name": "Any"
+            },
+            {
+              "name": "Date"
+            },
+            {
+              "name": "Boolean"
+            },
+            {
+              "name": "__Schema"
+            },
+            {
+              "name": "__Type"
+            },
+            {
+              "name": "__TypeKind"
+            },
+            {
+              "name": "__Field"
+            },
+            {
+              "name": "__InputValue"
+            },
+            {
+              "name": "__EnumValue"
+            },
+            {
+              "name": "__Directive"
+            },
+            {
+              "name": "__DirectiveLocation"
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": [],
+      "unorderedLists": [
+        "__schema.types"
+      ]
+    }
+  },
+  {
+    "id": "introspection.type.unknown",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"Missing\") { name } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": null
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.type.variable",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "query { __type(name: \"Query\") { ...F } } fragment F on __Type { __typename name fields { name } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "__typename": "__Type",
+          "name": "Query",
+          "fields": [
+            {
+              "name": "user"
+            },
+            {
+              "name": "any"
+            },
+            {
+              "name": "named"
+            },
+            {
+              "name": "date"
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.type.object",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"User\") { kind name specifiedByURL fields { name } interfaces { name } possibleTypes { name } enumValues { name } inputFields { name } ofType { name } isOneOf } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "kind": "OBJECT",
+          "name": "User",
+          "specifiedByURL": null,
+          "fields": [
+            {
+              "name": "id"
+            },
+            {
+              "name": "name"
+            },
+            {
+              "name": "friends"
+            }
+          ],
+          "interfaces": [
+            {
+              "name": "Named"
+            },
+            {
+              "name": "Node"
+            }
+          ],
+          "possibleTypes": null,
+          "enumValues": null,
+          "inputFields": null,
+          "ofType": null,
+          "isOneOf": null
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.type.interface",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"Node\") { kind name specifiedByURL fields { name } interfaces { name } possibleTypes { name } enumValues { name } inputFields { name } ofType { name } isOneOf } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "kind": "INTERFACE",
+          "name": "Node",
+          "specifiedByURL": null,
+          "fields": [
+            {
+              "name": "id"
+            }
+          ],
+          "interfaces": [],
+          "possibleTypes": [
+            {
+              "name": "User"
+            }
+          ],
+          "enumValues": null,
+          "inputFields": null,
+          "ofType": null,
+          "isOneOf": null
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.type.union",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"Any\") { kind name specifiedByURL fields { name } interfaces { name } possibleTypes { name } enumValues { name } inputFields { name } ofType { name } isOneOf } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "kind": "UNION",
+          "name": "Any",
+          "specifiedByURL": null,
+          "fields": null,
+          "interfaces": null,
+          "possibleTypes": [
+            {
+              "name": "User"
+            }
+          ],
+          "enumValues": null,
+          "inputFields": null,
+          "ofType": null,
+          "isOneOf": null
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.type.enum",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"Role\") { kind name specifiedByURL fields { name } interfaces { name } possibleTypes { name } enumValues { name } inputFields { name } ofType { name } isOneOf } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "kind": "ENUM",
+          "name": "Role",
+          "specifiedByURL": null,
+          "fields": null,
+          "interfaces": null,
+          "possibleTypes": null,
+          "enumValues": [
+            {
+              "name": "ADMIN"
+            }
+          ],
+          "inputFields": null,
+          "ofType": null,
+          "isOneOf": null
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.type.inputObject",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"In\") { kind name specifiedByURL fields { name } interfaces { name } possibleTypes { name } enumValues { name } inputFields { name } ofType { name } isOneOf } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "kind": "INPUT_OBJECT",
+          "name": "In",
+          "specifiedByURL": null,
+          "fields": null,
+          "interfaces": null,
+          "possibleTypes": null,
+          "enumValues": null,
+          "inputFields": [
+            {
+              "name": "role"
+            },
+            {
+              "name": "ns"
+            },
+            {
+              "name": "need"
+            }
+          ],
+          "ofType": null,
+          "isOneOf": false
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.type.oneOf",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"One\") { kind name specifiedByURL fields { name } interfaces { name } possibleTypes { name } enumValues { name } inputFields { name } ofType { name } isOneOf } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "kind": "INPUT_OBJECT",
+          "name": "One",
+          "specifiedByURL": null,
+          "fields": null,
+          "interfaces": null,
+          "possibleTypes": null,
+          "enumValues": null,
+          "inputFields": [
+            {
+              "name": "a"
+            }
+          ],
+          "ofType": null,
+          "isOneOf": true
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.type.scalar",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"Date\") { description kind name specifiedByURL fields { name } interfaces { name } possibleTypes { name } enumValues { name } inputFields { name } ofType { name } isOneOf } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "description": "Dated",
+          "kind": "SCALAR",
+          "name": "Date",
+          "specifiedByURL": "https://example.com",
+          "fields": null,
+          "interfaces": null,
+          "possibleTypes": null,
+          "enumValues": null,
+          "inputFields": null,
+          "ofType": null,
+          "isOneOf": null
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.type.wrapping",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"User\") { fields { name type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { name } } } } } } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "ID",
+                  "ofType": null
+                }
+              }
+            },
+            {
+              "name": "name",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            },
+            {
+              "name": "friends",
+              "type": {
+                "kind": "LIST",
+                "name": null,
+                "ofType": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "LIST",
+                    "name": null,
+                    "ofType": {
+                      "kind": "NON_NULL",
+                      "name": null,
+                      "ofType": {
+                        "name": "User"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.field.deprecated",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"Query\") { fields(includeDeprecated: true) { name description isDeprecated deprecationReason } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "fields": [
+            {
+              "name": "user",
+              "description": "One",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "any",
+              "description": null,
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "named",
+              "description": null,
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "date",
+              "description": null,
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "old",
+              "description": null,
+              "isDeprecated": true,
+              "deprecationReason": "Gone"
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.inputValue.defaults",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"In\") { inputFields(includeDeprecated: true) { name defaultValue isDeprecated deprecationReason } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "inputFields": [
+            {
+              "name": "role",
+              "defaultValue": "GUEST",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "ns",
+              "defaultValue": "[1, 2]",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "need",
+              "defaultValue": null,
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "gone",
+              "defaultValue": null,
+              "isDeprecated": true,
+              "deprecationReason": "No longer supported"
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.enumValue.deprecated",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __type(name: \"Role\") { enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "enumValues": [
+            {
+              "name": "ADMIN",
+              "description": "First",
+              "isDeprecated": false,
+              "deprecationReason": null
+            },
+            {
+              "name": "GUEST",
+              "description": null,
+              "isDeprecated": true,
+              "deprecationReason": "Old"
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "introspection.directive.own",
+    "schema": "\"About\" schema { query: Query } directive @mark(\"Text\" text: String! = \"a\") repeatable on FIELD | QUERY enum Role { \"First\" ADMIN GUEST @deprecated(reason: \"Old\") } input In { role: Role = GUEST ns: [Int!] = [1, 2] need: Int! gone: Int @deprecated } input One @oneOf { a: Int } \"Dated\" scalar Date @specifiedBy(url: \"https://example.com\") interface Node { id: ID! } interface Named implements Node { id: ID! name: String } type User implements Named & Node { id: ID! name: String friends(first: Int! = 5): [[User!]!] } union Any = User type Query { \"One\" user(in: In, one: One): User any: Any named: Named date: Date old: Role @deprecated(reason: \"Gone\") }",
+    "document": "{ __schema { directives { name isRepeatable locations args { name defaultValue type { kind } } } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__schema": {
+          "directives": [
+            {
+              "name": "mark",
+              "isRepeatable": true,
+              "locations": [
+                "FIELD",
+                "QUERY"
+              ],
+              "args": [
+                {
+                  "name": "text",
+                  "defaultValue": "\"a\"",
+                  "type": {
+                    "kind": "NON_NULL"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "skip",
+              "isRepeatable": false,
+              "locations": [
+                "FIELD",
+                "FRAGMENT_SPREAD",
+                "INLINE_FRAGMENT"
+              ],
+              "args": [
+                {
+                  "name": "if",
+                  "defaultValue": null,
+                  "type": {
+                    "kind": "NON_NULL"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "include",
+              "isRepeatable": false,
+              "locations": [
+                "FIELD",
+                "FRAGMENT_SPREAD",
+                "INLINE_FRAGMENT"
+              ],
+              "args": [
+                {
+                  "name": "if",
+                  "defaultValue": null,
+                  "type": {
+                    "kind": "NON_NULL"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "deprecated",
+              "isRepeatable": false,
+              "locations": [
+                "FIELD_DEFINITION",
+                "ARGUMENT_DEFINITION",
+                "INPUT_FIELD_DEFINITION",
+                "ENUM_VALUE",
+                "DIRECTIVE_DEFINITION"
+              ],
+              "args": [
+                {
+                  "name": "reason",
+                  "defaultValue": "\"No longer supported\"",
+                  "type": {
+                    "kind": "NON_NULL"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "specifiedBy",
+              "isRepeatable": false,
+              "locations": [
+                "SCALAR"
+              ],
+              "args": [
+                {
+                  "name": "url",
+                  "defaultValue": null,
+                  "type": {
+                    "kind": "NON_NULL"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "oneOf",
+              "isRepeatable": false,
+              "locations": [
+                "INPUT_OBJECT"
+              ],
+              "args": []
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": [],
+      "unorderedLists": [
+        "__schema.directives"
+      ]
+    }
+  },
+  {
+    "id": "introspection.directive.locations",
+    "schema": "type Query { a: Int }",
+    "document": "{ __type(name: \"__DirectiveLocation\") { enumValues(includeDeprecated: true) { name } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "enumValues": [
+            {
+              "name": "QUERY"
+            },
+            {
+              "name": "MUTATION"
+            },
+            {
+              "name": "SUBSCRIPTION"
+            },
+            {
+              "name": "FIELD"
+            },
+            {
+              "name": "FRAGMENT_DEFINITION"
+            },
+            {
+              "name": "FRAGMENT_SPREAD"
+            },
+            {
+              "name": "INLINE_FRAGMENT"
+            },
+            {
+              "name": "VARIABLE_DEFINITION"
+            },
+            {
+              "name": "SCHEMA"
+            },
+            {
+              "name": "SCALAR"
+            },
+            {
+              "name": "OBJECT"
+            },
+            {
+              "name": "FIELD_DEFINITION"
+            },
+            {
+              "name": "ARGUMENT_DEFINITION"
+            },
+            {
+              "name": "INTERFACE"
+            },
+            {
+              "name": "UNION"
+            },
+            {
+              "name": "ENUM"
+            },
+            {
+              "name": "ENUM_VALUE"
+            },
+            {
+              "name": "INPUT_OBJECT"
+            },
+            {
+              "name": "INPUT_FIELD_DEFINITION"
+            },
+            {
+              "name": "DIRECTIVE_DEFINITION"
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": [],
+      "unorderedLists": [
+        "__type.enumValues"
+      ]
+    }
   }
 ]

@@ -1,4 +1,4 @@
-import { Array as Arr, Cause, Effect, Predicate, Schema, SchemaTransformation, String as Text } from "effect"
+import { Array as Arr, Cause, Effect, Equal, Predicate, Schema, SchemaTransformation, String as Text } from "effect"
 import type { decodesTo, Literal, ScalarDefinition } from "./definition.ts"
 import type { ValueNode } from "./language/ast.ts"
 import { writtenIn } from "./literal.ts"
@@ -173,6 +173,81 @@ const readJson = (literal: Literal): unknown => {
   }
 }
 
+/** Writes a number in the GraphQL language. */
+export const printNumber = (value: number): string => {
+  if (Object.is(value, -0)) return "-0"
+  const text = JSON.stringify(value).replace("+", "")
+  // An integer this large is only read as the same number when it is written as a float.
+  return Number.isInteger(value) && !Number.isSafeInteger(value) && !text.includes("e") ? `${text}.0` : text
+}
+
+/** The literals that could stand for a value of a scalar with its own reading of them. JSON has a text for some of what the language has a literal for, such as a large integer. */
+const literalsOf = (json: unknown, text: string): ReadonlyArray<readonly [text: string, literal: Literal]> => {
+  const literal = literalOf(json)
+  if (typeof json !== "string") return [[text, literal]]
+  const other = /^-?(0|[1-9][0-9]*)$/.test(json) ? "Int"
+    : /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?$/.test(json) ? "Float"
+    : undefined
+  if (other !== undefined) return [[text, literal], [json, { kind: other, text: json }]]
+  return /^(?!(true|false|null)$)[_A-Za-z][_0-9A-Za-z]*$/.test(json) ? [[text, literal], [json, { kind: "Enum", name: json }]] : [[text, literal]]
+}
+/** Keeps what is left to read itself, because JSON can be deeper than calls can be. */
+const literalOf = (json: unknown): Literal => {
+  /** Each fills the literal of one list or object. */
+  const pending: Array<() => void> = []
+  const begin = (value: unknown): Literal => {
+    if (typeof value === "string") return { kind: "String", text: value }
+    if (typeof value === "boolean") return { kind: "Boolean", value }
+    if (typeof value === "number") {
+      const text = printNumber(value)
+      return { kind: /[.e]/.test(text) ? "Float" : "Int", text }
+    }
+    if (Arr.isArray(value)) {
+      const items: Array<Literal> = []
+      pending.push(() => {
+        for (const item of value) items.push(begin(item))
+      })
+      return { kind: "List", items }
+    }
+    if (!Predicate.isObject(value)) return { kind: "Null" }
+    const fields: Array<{ readonly name: string; readonly value: Literal }> = []
+    pending.push(() => {
+      for (const [name, part] of Object.entries<unknown>(value)) fields.push({ name, value: begin(part) })
+    })
+    return { kind: "Object", fields }
+  }
+  const literal = begin(json)
+  for (let fill = pending.pop(); fill !== undefined; fill = pending.pop()) fill()
+  return literal
+}
+
+/**
+ * Compares lists and plain objects without calls inside each other, and leaves
+ * every other value to Effect. It compares two parts once, because a codec can
+ * give a value that contains itself, or has one part in very many places.
+ */
+const isSame = (one: unknown, other: unknown): boolean => {
+  const left: Array<readonly [unknown, unknown]> = [[one, other]]
+  const compared = new Map<unknown, Set<unknown>>()
+  for (let pair = left.pop(); pair !== undefined; pair = left.pop()) {
+    const [a, b] = pair
+    if (Predicate.isObjectOrArray(a)) {
+      const others = compared.get(a) ?? new Set()
+      if (others.has(b)) continue
+      compared.set(a, others.add(b))
+    }
+    if (Arr.isArray(a) && Arr.isArray(b)) {
+      if (a.length !== b.length) return false
+      for (const [index, item] of a.entries()) left.push([item, b[index]])
+    } else if (Predicate.isObject(a) && Predicate.isObject(b) && isPlain(a) && isPlain(b)) {
+      const keys = Object.keys(a)
+      if (keys.length !== Object.keys(b).length || !keys.every((key) => Object.hasOwn(b, key))) return false
+      for (const key of keys) left.push([Reflect.get(a, key), Reflect.get(b, key)])
+    } else if (!Equal.equals(a, b)) return false
+  }
+  return true
+}
+
 /**
  * A scalar that the application defines. Its code can fail in any way, and none
  * may end the request: each means that the value does not fit. An interruption
@@ -193,10 +268,8 @@ export const customScalar = <A, E extends Schema.Json>(
   const encode = Schema.encodeUnknownEffect(codec)
   const decode = (input: unknown) =>
     Effect.filterOrFail(Schema.decodeUnknownEffect(codec)(input), (value) => value !== null && value !== undefined, () => "The codec returned no value")
-  return {
-    kind: "Scalar",
-    name,
-    encode: (value) =>
+  const own = {
+    encode: (value: unknown) =>
       Effect.suspend(() => encode(value)).pipe(
         // The check is for what the response has. Reading a value again could give something else.
         Effect.map(copyJson),
@@ -204,12 +277,34 @@ export const customScalar = <A, E extends Schema.Json>(
         Effect.filterOrFail((json): json is E => json !== null && isJson(json), () => "The codec did not return JSON"),
         Effect.sandbox
       ),
-    decode: (input) => Effect.catchCause(Effect.suspend(() => decode(input)), refuse),
+    decode: (input: unknown) => Effect.catchCause(Effect.suspend(() => decode(input)), refuse),
     ...(inputOf === jsonOf ? { mayAccept: (literal: ValueNode) => jsonOf(writtenIn(literal)) !== undefined } : {}),
-    decodeLiteral: (literal) =>
+    decodeLiteral: (literal: Literal) =>
       Effect.suspend((): Effect.Effect<unknown, unknown> => {
         const input = inputOf(literal)
         return input === undefined ? Effect.fail("The literal does not fit") : decode(input)
       }).pipe(Effect.catchCause(refuse))
+  }
+  return {
+    kind: "Scalar",
+    name,
+    ...own,
+    ...(inputOf === jsonOf ? {} : {
+      writeLiteral: (json: unknown, text: string) =>
+        Effect.gen(function*() {
+          const value = yield* own.decode(json)
+          // Some values never equal another one, such as functions. Only what the codec writes for them can tell.
+          const isComparable = isSame(value, yield* own.decode(json))
+          return yield* Effect.firstSuccessOf(literalsOf(json, text).map(([written, literal]) =>
+            own.decodeLiteral(literal).pipe(
+              // A resolver has to receive the same. Values that differ can still have the same JSON.
+              Effect.filterOrFail((read) => !isComparable || isSame(read, value)),
+              Effect.flatMap(own.encode),
+              Effect.filterOrFail((read) => isSame(read, json)),
+              Effect.as(written)
+            )
+          ))
+        }).pipe(Effect.sandbox)
+    })
   }
 }

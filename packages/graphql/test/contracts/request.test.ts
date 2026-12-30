@@ -195,7 +195,7 @@ describe("a request that cannot run", () => {
     ["a syntax error", { document: "{ user(id: 1) { id }" }, "Expected"],
     ["a validation error after a valid field", { document: "{ user(id: 1) { id } missing }" }, "has no field"],
     ["a validation error in another operation", { document: "query A { user(id: 1) { id } } query B { missing }", operationName: "A" }, "has no field"],
-    ["a feature that is not supported", { document: "{ user(id: 1) { id } __schema { x } }" }, "not supported yet"],
+    ["a feature that is not supported", { document: "{ user(id: 1) { id } __schema { types { name } } } mutation M { a }", operationName: "M" }, "not supported yet"],
     ["a mutation", { document: "mutation { user(id: 1) { id } }" }, "Mutations are not supported yet"],
     ["an unknown operation", { document: "query A { user(id: 1) { id } }", operationName: "B" }, "no operation with the name \"B\""],
     ["a long unknown operation", { document: "query A { user(id: 1) { id } }", operationName: "B".repeat(1_000) }, `no operation with the name "${"B".repeat(100)}…"`],
@@ -245,7 +245,7 @@ describe("prepare", () => {
   it.effect.each<readonly [document: string, phase: string, unsupported: boolean, message: string]>([
     ["{ echo", "parse", false, "1:7 Expected a name, found the end of the document"],
     ["{ a\n b }", "validate", false, "1:3 The type \"Query\" has no field \"a\"\n2:2 The type \"Query\" has no field \"b\""],
-    ["{ __schema { x } }", "validate", true, "1:3 Introspection fields are not supported yet"],
+    ["mutation { a }", "validate", true, "1:1 Mutations are not supported yet"],
     ["mutation { echo }", "validate", true, "1:1 Mutations are not supported yet"],
     ["query A { echo } query B { echo }", "select", false, "The document has more than one operation, so the request has to name one"]
   ])("fails for %j with a typed error", ([document, phase, unsupported, message]) =>

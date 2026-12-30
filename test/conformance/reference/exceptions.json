@@ -105,5 +105,88 @@
       ],
       "calls": []
     }
+  },
+  {
+    "case": "introspection.directive.locations",
+    "caseDigest": "ca9786a378267880",
+    "version": "17.2.0",
+    "rule": "core/The-__Directive-Type",
+    "reason": "GraphQL.js has a location for the variables of a fragment, which it supports as an experiment. The specification has no such location.",
+    "owner": "nkootstra",
+    "expires": "2027-06-30",
+    "outcome": {
+      "phase": "execute",
+      "data": {
+        "__type": {
+          "enumValues": [
+            {
+              "name": "QUERY"
+            },
+            {
+              "name": "MUTATION"
+            },
+            {
+              "name": "SUBSCRIPTION"
+            },
+            {
+              "name": "FIELD"
+            },
+            {
+              "name": "FRAGMENT_DEFINITION"
+            },
+            {
+              "name": "FRAGMENT_SPREAD"
+            },
+            {
+              "name": "INLINE_FRAGMENT"
+            },
+            {
+              "name": "VARIABLE_DEFINITION"
+            },
+            {
+              "name": "FRAGMENT_VARIABLE_DEFINITION"
+            },
+            {
+              "name": "SCHEMA"
+            },
+            {
+              "name": "SCALAR"
+            },
+            {
+              "name": "OBJECT"
+            },
+            {
+              "name": "FIELD_DEFINITION"
+            },
+            {
+              "name": "ARGUMENT_DEFINITION"
+            },
+            {
+              "name": "INTERFACE"
+            },
+            {
+              "name": "UNION"
+            },
+            {
+              "name": "ENUM"
+            },
+            {
+              "name": "ENUM_VALUE"
+            },
+            {
+              "name": "INPUT_OBJECT"
+            },
+            {
+              "name": "INPUT_FIELD_DEFINITION"
+            },
+            {
+              "name": "DIRECTIVE_DEFINITION"
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
   }
 ]

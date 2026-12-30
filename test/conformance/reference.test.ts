@@ -6,7 +6,7 @@ import { describe, expect, it, onTestFinished } from "vitest"
 import type { Coverage } from "../../scripts/conformance/coverage.ts"
 import { disagreements, outcomeProblems } from "./agreement.ts"
 import { loadCorpus } from "./corpus.ts"
-import { runNative, runReference } from "./engines.ts"
+import { rebuildSchemas, runNative, runReference } from "./engines.ts"
 import {
   caseDigest,
   exceptionProblems,
@@ -17,7 +17,7 @@ import {
   type ReferenceException
 } from "./exceptions.ts"
 import { generateCases } from "./generated.ts"
-import { differences, type Phase } from "./outcome.ts"
+import { differences, type Json, type Phase } from "./outcome.ts"
 
 /** Change this only in a reviewed update of the comparator. */
 const pinnedVersion = "17.2.0"
@@ -81,6 +81,41 @@ describe("rejected cases", () => {
     expect(hasExpectedReason("validation.leaf.selection", outcome, reasons)).toBe(false)
     const { reason: _, ...silent } = outcome
     expect(hasExpectedReason("validation.leaf.selection", silent, reasons)).toBe(false)
+  })
+})
+
+/** A location that only GraphQL.js has, which the case introspection.directive.locations covers. */
+const isExtra = (value: unknown) => (value as { readonly name?: unknown } | null)?.name === "FRAGMENT_VARIABLE_DEFINITION"
+
+/** Puts the types and directives in order, and leaves out the texts about those of the specification, which each engine writes itself. */
+const comparable = (data: Json | undefined) => {
+  type Part = { readonly name: string }
+  const { __schema: found } = data as unknown as { readonly __schema: { readonly types: ReadonlyArray<Part>; readonly directives: ReadonlyArray<Part> } }
+  const own = ["Int", "Float", "String", "Boolean", "ID", "skip", "include", "deprecated", "specifiedBy", "oneOf"]
+  const sorted = (parts: ReadonlyArray<Part>) =>
+    parts.toSorted((a, b) => a.name < b.name ? -1 : 1).map((part) =>
+      JSON.parse(JSON.stringify(part, (key, value: unknown) => key === "description" && (part.name.startsWith("__") || own.includes(part.name)) ? "" : Array.isArray(value) ? value.filter((item) => !isExtra(item)) : value)) as Json)
+  return { ...found, types: sorted(found.types), directives: sorted(found.directives) }
+}
+
+describe("a client that knows a schema only from introspection", () => {
+  const schema = readFileSync(join(import.meta.dirname, "rebuilt.graphql"), "utf8")
+  const document = rebuildSchemas([]).query
+  const input = { id: "rebuilt", schema, document }
+  const [library, reference] = [runNative([input]), runReference([input])].map(({ outcomes }) => outcomes["rebuilt"])
+
+  it("rebuilds the schema that was declared", () => {
+    expect(library).toMatchObject({ phase: "execute", errors: [], calls: [] })
+    const { schemas: [rebuilt, declared] } = rebuildSchemas([{ introspected: library?.data ?? null }, { text: schema }])
+    expect(rebuilt).toBe(declared)
+    // Only a text that has everything says something about the parts of a schema.
+    for (const part of ["schema {", "directive @", "repeatable", "scalar ", "@specifiedBy", "enum ", "input ", "@oneOf", "interface ", "implements", "union ", "@deprecated", `= { need: 1 }`]) {
+      expect(declared).toContain(part)
+    }
+  })
+
+  it("gets the same answer from the library and GraphQL.js", () => {
+    expect(comparable(library?.data)).toEqual(comparable(reference?.data))
   })
 })
 

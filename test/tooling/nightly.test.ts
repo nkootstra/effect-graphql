@@ -83,7 +83,7 @@ describe("nightly report", () => {
       differing: [],
       replay: `git checkout ${nativeSha} && pnpm install --frozen-lockfile && SEED=7 UPSTREAM_SHA=${upstreamSha} pnpm run nightly`
     })
-    expect(stdout).toContain("which cannot run 6 cases")
+    expect(stdout).toContain("which cannot run 3 cases")
   })
 
   it.each<readonly [string, () => EngineReport, string, string]>([
@@ -234,7 +234,7 @@ describe("nightly report", () => {
     expect(written.differing).toMatchObject([{ id: "schema.directive.selfReference", upstream: [], pinned: [] }])
     // The exception does not apply to a newer version, and the change still has to be visible.
     expect(report({ "upstream.json": { ...corrected, version: "17.3.0" } }).written.differing.map(({ id }) => id))
-      .toEqual(["coercion.float.underflow", "schema.directive.selfReference", "schema.directive.closedCycle", "validation.oneOf.variableWithDefault", "validation.fragment.implementedInterface"])
+      .toEqual(["coercion.float.underflow", "introspection.directive.locations", "schema.directive.selfReference", "schema.directive.closedCycle", "validation.oneOf.variableWithDefault", "validation.fragment.implementedInterface"])
   })
 
   it("notices a rejection without a reason", () => {
@@ -272,7 +272,7 @@ describe("nightly report", () => {
 
   it("does not apply an exception to another version of GraphQL.js", () => {
     const { written } = report({ "upstream.json": { ...pinned, version: "17.3.0" } })
-    expect(written.differing.map(({ id }) => id)).toEqual(["coercion.float.underflow", "schema.directive.selfReference", "schema.directive.closedCycle", "validation.oneOf.variableWithDefault", "validation.fragment.implementedInterface"])
+    expect(written.differing.map(({ id }) => id)).toEqual(["coercion.float.underflow", "introspection.directive.locations", "schema.directive.selfReference", "schema.directive.closedCycle", "validation.oneOf.variableWithDefault", "validation.fragment.implementedInterface"])
   })
 
   it("accepts results that differ only where the specification leaves room", () => {

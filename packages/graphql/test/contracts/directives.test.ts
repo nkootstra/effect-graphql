@@ -225,7 +225,7 @@ describe("directives in a schema", () => {
       }
       const { types } = (yield* compile(new Team()))[definition]
       const planned = types.get("Query")
-      expect(planned?.kind === "Object" && planned.fields.get("a")?.annotations?.applied).toEqual([{ name: "owner", args: new Map([["team", "accounts"]]) }])
+      expect(planned?.kind === "Object" && planned.fields.get("a")?.annotations?.applied).toEqual([{ name: "owner", args: new Map([["team", '"accounts"']]) }])
       const refused = yield* Effect.flip(compile({ get team(): string {
         throw new Error("Not ready")
       } }))
@@ -257,7 +257,7 @@ describe("directives in a schema", () => {
       const { directives, types } = (yield* Gql.compile(Gql.schema({ query: { o: Gql.field({ output: O, resolve: () => Effect.succeed({}) }) } })))[definition]
       expect(types.get("O")?.annotations).toEqual({
         description: "An object",
-        applied: [{ name: "paint", args: new Map([["color", "RED"]]) }, { name: "note", args: new Map() }, { name: "paint", args: new Map<string, unknown>([["color", "RED"], ["by", null]]) }]
+        applied: [{ name: "paint", args: new Map([["color", "RED"]]) }, { name: "note", args: new Map() }, { name: "paint", args: new Map([["color", "RED"], ["by", "null"]]) }]
       })
       expect([...directives.keys()]).toEqual(["paint", "note", "skip", "include", "deprecated", "specifiedBy", "oneOf"])
     }))

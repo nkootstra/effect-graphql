@@ -1,0 +1,15 @@
+"All of it" schema @note(text: "root") { query: Query }
+"Says more" directive @note("What it says" text: String! "How much" level: Int = 1 @deprecated(reason: "Unused")) repeatable on SCHEMA | OBJECT | FIELD_DEFINITION | ENUM_VALUE
+directive @cached(by: By = { id: "a" }, roles: [Role!] = [ADMIN, GUEST]) on FIELD | QUERY
+directive @old @deprecated(reason: "Use cached") on FIELD
+"A role" enum Role { "May do \"all\"\n of it" ADMIN GUEST @deprecated NONE @deprecated(reason: "Use GUEST") @note(text: "x") }
+"Text of a date" scalar Date @specifiedBy(url: "https://example.com/date")
+scalar Any
+"One of them" input By @oneOf { id: ID "By mail" email: String }
+input Filter { role: Role = GUEST roles: [Role] = [ADMIN, null] text: String! = "a \"b\" \\ \n é" ratio: Float = 1.5e30 whole: Float = 3 by: By = { email: "x" } and: [Filter!] at: Date = "2026-01-01" any: Any = { a: [1, "ADMIN", { b: null }], c: true } off: Boolean = false id: ID = "12" gone: Int @deprecated(reason: "Never used") need: Int! }
+"Has an ID" interface Node { "The ID" id: ID! }
+interface Named implements Node { id: ID! name(short: Boolean = false): String }
+"A person" type User implements Named & Node @note(text: "a") @note(text: "b", level: 2) { id: ID! name(short: Boolean = false, "Extra" extra: Int = -7): String! friends("How many" first: Int! = 10, filter: Filter = { need: 1 }): [[User!]!] old: Int @deprecated(reason: "Use name") joined: Date }
+type Team implements Node { id: ID! members: [User!]! }
+"Either" union Subject = User | Team
+type Query { "Any node" node(id: ID!): Node named: Named subject: Subject subjects: [Subject!]! filter(by: Filter, list: [[Int!]] = [[1], []]): Int old(a: Int @deprecated(reason: "Drop it")): Role @deprecated(reason: "Gone") }
