@@ -12,7 +12,7 @@ The second command enables the commit message hook. If you already use local hoo
 | Command | What it does |
 |---|---|
 | `pnpm run lint` | Lints everything |
-| `pnpm run typecheck` | Checks the library, its type contracts and the scripts |
+| `pnpm run typecheck` | Checks the library, its type contracts, the example and the scripts |
 | `pnpm run test` | Runs all tests |
 | `pnpm run build` | Builds ESM and declarations into `packages/graphql/dist` |
 | `pnpm run check:native-effect` | Checks that the library stays a native Effect library |
@@ -54,6 +54,8 @@ Library code in `packages/graphql/src`:
 `check:native-effect` enforces this on resolved symbols, on the module graph and on the built package, and then runs the type and behavior contracts. The rules are in `scripts/native-effect/rules.ts`. There is no way to exempt a line. A change that needs an exception must change the rule itself, and state its reason, owner and end date for review.
 
 The check cannot judge meaning. Reviewers still look for unneeded async boundaries, unsafe casts and hand-written replacements for Effect primitives.
+
+The code in `examples` shows how an application uses the library, so a file there may start a runtime and use a platform package. Such a package is a dependency of the example and never of the library.
 
 The files in `scripts` are plain Node programs. They start processes and read files, and they must keep working when the library or Effect is broken, so they do not use Effect.
 
