@@ -183,9 +183,9 @@ const route = GqlHttp.route(api, { path: "/graphql", request: Layer.merge(viewer
 A page on any website can make the browser of your user send requests to your server, with the cookies of that user. The endpoint refuses these by default:
 
 - A request for a page of another origin gets status 403 before it is read. The browser says where the page is from in `Sec-Fetch-Site` and `Origin`, and a page cannot change that. A subdomain is another origin too.
-- A body has to be `application/json`, which a page cannot send to another origin before the browser has asked the server for permission. A `GET` never runs a mutation. So a mutation does not run either when an old browser sends neither header.
+- A body has to be `application/json`, which a page cannot send to another origin before the browser has asked the server for permission. A `GET` never runs a mutation. So a mutation does not run either when an old browser sends neither header. It can then send a `GET` that runs a query, but the page cannot read the response.
 
-Clients that are not a browser do not send these headers, and nothing changes for them.
+Clients that are not a browser do not send these headers, and nothing changes for them. A browser without `Sec-Fetch-Site` is judged by comparing `Origin` with `Host`, so let a proxy in front of the server keep the `Host` that the browser sent.
 
 If your pages are on another origin, name each one:
 
@@ -197,7 +197,7 @@ const route = GqlHttp.route(api, {
 })
 ```
 
-The route then also answers the question of the browser with the headers of CORS, so do not put `HttpRouter.cors` around it. Write an origin as the browser does: the scheme, the host and a port that is not the usual one, without a path or a slash at the end. Use `"*"` only for data that everyone may read. Cookies are never allowed with it, whatever `allowCredentials` says.
+The route then also answers the question of the browser with the headers of CORS, so do not put `HttpRouter.cors` around it. Write an origin as the browser does: the scheme, the host and a port that is not the usual one, without a path or a slash at the end. The server does not start with anything else. Use `"*"` only for data that everyone may read. Cookies are never allowed with it, whatever `allowCredentials` says.
 
 This does not say who the user is. Do that in the `request` layer, and [check in the resolver](#authorization) what the user may see. A schema that a client cannot read is not a protection either, because names can be guessed. The library therefore has no option to turn introspection off.
 
@@ -205,7 +205,7 @@ This does not say who the user is. Do that in the `request` layer, and [check in
 
 The operation, with the services of its request, may take 30 seconds. After that its resolvers and batches are interrupted, their finalizers run, and the client gets `data: null` and an error that says so. The response waits for these finalizers, and for a write that uses `Effect.uninterruptible`. A mutation keeps what it wrote before, and its error says that too. For a shorter deadline of one resolver, use `Effect.timeout` in it.
 
-A body that does not arrive within that time gets status 408, and the connection closes. The time for the headers of a request is up to the server. Node has `headersTimeout` for that, 60 seconds by default.
+A body that does not arrive within that time gets status 408, and the connection closes. The time for the headers of a request is up to the server. Node has `headersTimeout` for that, 60 seconds by default. Sending the response is up to the server too: a client that stops reading keeps its connection and the rest of the response in memory, until a `timeout` of the Node server closes it. There is none by default.
 
 ### What a client gets
 

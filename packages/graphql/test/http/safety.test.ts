@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Request, RequestResolver } from "effect"
+import { HttpRouter } from "effect/http"
 import { TestClock } from "effect/testing"
 import * as GqlHttp from "../../src/http.ts"
 import * as Gql from "../../src/index.ts"
@@ -102,24 +103,30 @@ describe("a deadline", () => {
     }))
 
   it.effect("ends a request whose body does not arrive, with status 408, and its connection", () => {
-    const { calls, server } = endpoint({ timeout: "5 seconds" })
+    const { calls, schema } = counting()
     return Effect.gen(function*() {
-      const text = written({ query: "mutation { touch }" })
-      const { response } = yield* open(text.slice(0, -1))
-      const answer = yield* Effect.forkChild(response)
-      // Nothing tells that the server began to read, so time goes on until it answers.
-      let seconds = 0
-      yield* Effect.andThen(TestClock.adjust("1 second"), Effect.yieldNow).pipe(
-        Effect.repeat({ until: () => answer.pollUnsafe() !== undefined || ++seconds > 1_000 })
-      )
-      expect(seconds).toBeLessThan(1_000)
+      const started = yield* Deferred.make<void>()
+      const announced = HttpRouter.middleware((handled) => Effect.andThen(Deferred.succeed(started, undefined), handled))
+      const route = GqlHttp.route(schema, { path: "/graphql", timeout: "100 seconds" }).pipe(Layer.provide(announced.layer))
+      yield* Effect.gen(function*() {
+        const { response } = yield* open(written({ query: "mutation { touch }" }).slice(0, -1))
+        const answer = yield* Effect.forkChild(response)
+        yield* Deferred.await(started)
+        let seconds = 0
+        yield* Effect.andThen(TestClock.adjust("1 second"), Effect.yieldNow).pipe(
+          Effect.repeat({ until: () => answer.pollUnsafe() !== undefined || ++seconds > 900 })
+        )
+        // The answer needs a moment to come back over the connection, and time goes on meanwhile.
+        expect(seconds).toBeGreaterThanOrEqual(99)
+        expect(seconds).toBeLessThan(900)
 
-      const received = yield* Fiber.join(answer)
-      expect(received).toMatch(/^HTTP\/1\.1 408 /)
-      expect(received).toMatch(/^connection: close\r$/im)
-      expect(received).toContain(`{"errors":[{"message":"The body did not arrive within 5s"}]}`)
-      expect(calls).toEqual([])
-    }).pipe(server)
+        const received = yield* Fiber.join(answer)
+        expect(received).toMatch(/^HTTP\/1\.1 408 /)
+        expect(received).toMatch(/^connection: close\r$/im)
+        expect(received).toContain(`{"errors":[{"message":"The body did not arrive within 1m 40s"}]}`)
+        expect(calls).toEqual([])
+      }).pipe(withServer(route))
+    })
   })
 })
 
@@ -212,6 +219,16 @@ describe("CORS", () => {
       expect(Object.keys(reply.headers).filter((name) => name.startsWith("access-control-"))).toEqual([])
     }).pipe(server)
   })
+
+  it.effect.each(["https://app.example.com/", "app.example.com", "https://App.example.com", "*", "null", "https://app.example.com/graphql"])(
+    "refuses to start with %s, which no browser sends as an origin",
+    (origin) => Effect.gen(function*() {
+      const { schema } = counting()
+      const built = yield* Effect.exit(Effect.void.pipe(withServer(GqlHttp.route(schema, { path: "/graphql", allowedOrigins: [app, origin] }))))
+
+      expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain(`allowedOrigins has "${origin}", which is not an origin`)
+    })
+  )
 
   it.effect.each([[[app]], [[app, other]]])("answers only the origins %o, without cookies", ([allowedOrigins]) => {
     const { calls, server } = endpoint({ allowedOrigins })

@@ -17,7 +17,7 @@ import { definition } from "./internal/definition.ts"
 import type { OperationType } from "./internal/language/ast.ts"
 import { negotiate, type ResponseType } from "./internal/http/accept.ts"
 import { readBody, readParameters, type Refused, refuse } from "./internal/http/envelope.ts"
-import { isForeign } from "./internal/http/origin.ts"
+import { isForeign, isOrigin } from "./internal/http/origin.ts"
 import { compile, type CompileOptions, type InvalidSchemaError, type SchemaDefinition } from "./Schema.ts"
 
 /** Where and how a schema is served. */
@@ -33,7 +33,7 @@ export interface RouteOptions<Services = never, E = never, Needs = never> extend
   /** The largest body that is read. The default is 256 KiB. */
   readonly maxBodySize?: ByteSize.ByteSize | undefined
   /**
-   * How long a request may take to arrive, and then how long its operation may run: 30 seconds each by default. After
+   * How long the body of a request may take to arrive, and then how long its operation may run: 30 seconds each by default. After
    * that the operation is interrupted. The response waits for its finalizers, and for what cannot be interrupted.
    */
   readonly timeout?: Duration.Input | undefined
@@ -95,6 +95,9 @@ export const route = <R, Services = never, E = never, Needs = never>(
       request: requestLayer,
       timeout: allowedTime = Duration.seconds(30)
     } = options
+    // A browser never sends such a text, so nothing else would say that the pages of this origin are refused.
+    const wrong = allowedOrigins === "*" ? undefined : allowedOrigins.find((origin) => !isOrigin(origin))
+    if (wrong !== undefined) return yield* Effect.die(new Error(`allowedOrigins has ${JSON.stringify(wrong)}, which is not an origin such as "https://app.example.com"`))
     const timeout = Duration.fromInputUnsafe(allowedTime)
     const compiled = yield* compile(schema, options)
 
@@ -121,7 +124,7 @@ export const route = <R, Services = never, E = never, Needs = never>(
     const runInTime = <E2, R2>(kind: OperationType, operation: Effect.Effect<ExecutionResult, E2, R2>) =>
       Effect.timeoutOrElse(operation, { duration: timeout, orElse: () => Effect.succeed(stopped(kind, timeout)) })
 
-    const share: ReturnType<typeof HttpMiddleware.cors> = allowedOrigins.length === 0 ? identity : HttpMiddleware.cors({
+    const share: ReturnType<typeof HttpMiddleware.cors> = allowedOrigins !== "*" && allowedOrigins.length === 0 ? identity : HttpMiddleware.cors({
       ...(allowedOrigins === "*" ? {} : { allowedOrigins: (origin: string) => allowedOrigins.includes(origin), credentials: allowCredentials }),
       allowedMethods: ["GET", "HEAD", "POST"],
       maxAge: 600
