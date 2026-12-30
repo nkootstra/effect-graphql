@@ -1,4 +1,4 @@
-import { Schema, SchemaTransformation, String as Text } from "effect"
+import type { Schema } from "effect"
 import type { Field, RecordServices } from "./Field.ts"
 import {
   type accepts,
@@ -15,6 +15,7 @@ import {
   type OutputDefinition,
   type ScalarDefinition
 } from "./internal/definition.ts"
+import * as scalars from "./internal/scalars.ts"
 
 /** A type that completes values of `A`. `R` is the union of the services that the fields below it need. */
 export interface OutputType<in A, out R = never> {
@@ -68,37 +69,22 @@ export interface ObjectType<in A, out R = never> extends NullableType<A, R> {
   readonly [definition]: ObjectDefinition<R>
 }
 
-const scalar = <A>(name: string, codec: Schema.Codec<A, string | number | boolean>): ScalarType<A> => ({
-  [definition]: {
-    kind: "Scalar",
-    name,
-    encode: Schema.encodeUnknownEffect(codec),
-    decode: Schema.decodeUnknownEffect(codec)
-  }
-})
-
-/** GraphQL text is valid Unicode, so half of a surrogate pair is refused. */
-const UnicodeString = Schema.String.check(Schema.makeFilter(Text.isWellFormed))
+const scalar = <A>(built: scalars.TypedScalar<A>): ScalarType<A> => ({ [definition]: built })
 
 /** The built-in `String` type. */
-const StringScalar = scalar("String", UnicodeString)
+const StringScalar = scalar(scalars.String)
 
 /** The built-in `ID` type. An argument may be a string or an integer, and decodes to a string. */
-const IDScalar = scalar(
-  "ID",
-  Schema.Union([UnicodeString, Schema.Int]).pipe(
-    Schema.decodeTo(UnicodeString, SchemaTransformation.transform({ decode: (id) => `${id}`, encode: (id) => id }))
-  )
-)
+const IDScalar = scalar(scalars.ID)
 
 /** The built-in `Int` type: a whole number of 32 bits, including the sign. */
-const IntScalar = scalar("Int", Schema.Int.check(Schema.isBetween({ minimum: -(2 ** 31), maximum: 2 ** 31 - 1 })))
+const IntScalar = scalar(scalars.Int)
 
 /** The built-in `Float` type. It has no `NaN` and no infinity. An argument may be written as an integer. */
-const FloatScalar = scalar("Float", Schema.Finite)
+const FloatScalar = scalar(scalars.Float)
 
 /** The built-in `Boolean` type. */
-const BooleanScalar = scalar("Boolean", Schema.Boolean)
+const BooleanScalar = scalar(scalars.Boolean)
 
 export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScalar as Int, StringScalar as String }
 

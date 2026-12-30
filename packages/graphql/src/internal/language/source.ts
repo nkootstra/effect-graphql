@@ -7,7 +7,7 @@ export interface DocumentLimits {
   readonly tokens: number
   /** How deep selection sets, lists and input objects may contain each other, up to `maximumDepth`. */
   readonly depth: number
-  /** How many errors a response reports before validation stops. */
+  /** How many errors a response reports. One more entry then says that there are more. */
   readonly errors: number
 }
 

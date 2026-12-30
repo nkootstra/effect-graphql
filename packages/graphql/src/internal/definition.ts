@@ -1,4 +1,5 @@
 import type { Effect } from "effect"
+import type { ValueNode } from "./language/ast.ts"
 
 /**
  * The key under which a public value holds its definition. Consumers cannot
@@ -22,7 +23,10 @@ export interface ScalarDefinition {
   readonly kind: "Scalar"
   readonly name: string
   readonly encode: (value: unknown) => Effect.Effect<string | number | boolean, unknown>
+  /** Reads a value that arrived as data, such as a variable. */
   readonly decode: (input: unknown) => Effect.Effect<unknown, unknown>
+  /** Reads a value that is written in a document. The result is undefined when it does not fit. */
+  readonly decodeLiteral: (literal: ValueNode) => unknown
 }
 
 export interface ObjectDefinition<out R> {
