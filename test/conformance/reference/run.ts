@@ -49,6 +49,27 @@ const positions = (errors: ReadonlyArray<GraphQL.GraphQLError>): ReadonlyArray<E
     ...(locations === undefined ? {} : { locations: locations.map(({ line, column }) => ({ line, column })) })
   }))
 
+/**
+ * Reads a literal as JSON, or gives undefined when there is no JSON for it.
+ * How a custom scalar reads an enum value or a number that JavaScript cannot
+ * represent is its own choice, so both engines get the same choice here.
+ */
+const readLiteral = (literal: GraphQL.ConstValueNode): unknown => {
+  let hasJson = true
+  graphql.visit(literal, {
+    EnumValue: () => {
+      hasJson = false
+    },
+    IntValue: ({ value }) => {
+      hasJson &&= Number.isSafeInteger(Number(value))
+    },
+    FloatValue: ({ value }) => {
+      hasJson &&= Number.isFinite(Number(value))
+    }
+  })
+  return hasJson ? graphql.valueFromASTUntyped(literal) : undefined
+}
+
 /** Returns the reason, as text, for an invalid schema. GraphQL.js reports some rules by throwing, and others in a list. */
 const buildSchema = (text: string): GraphQL.GraphQLSchema | string => {
   // A syntax error is a mistake in the case, so it is not caught.
@@ -60,6 +81,9 @@ const buildSchema = (text: string): GraphQL.GraphQLSchema | string => {
     return error instanceof Error ? error.message : String(error)
   }
   const problems = graphql.validateSchema(schema)
+  for (const type of Object.values(schema.getTypeMap())) {
+    if (graphql.isScalarType(type) && !graphql.isSpecifiedScalarType(type)) type.coerceInputLiteral = readLiteral
+  }
   return problems.length > 0 ? problems.map(({ message }) => message).join("\n") : schema
 }
 

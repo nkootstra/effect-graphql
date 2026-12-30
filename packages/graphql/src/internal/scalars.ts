@@ -1,4 +1,4 @@
-import { Cause, Effect, Schema, SchemaTransformation, String as Text } from "effect"
+import { Array as Arr, Cause, Effect, Schema, SchemaTransformation, String as Text } from "effect"
 import type { decodesTo, Literal, ScalarDefinition } from "./definition.ts"
 import type { ValueNode } from "./language/ast.ts"
 
@@ -69,7 +69,12 @@ export const builtInScalars: ReadonlyMap<string, ScalarDefinition> = new Map(
 export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScalar as Int, StringScalar as String }
 
 /** A copy, so that a change to one of the two does not reach the other. */
-export const copyJson = (json: unknown): unknown => typeof json === "object" ? structuredClone(json) : json
+export const copyJson = (json: unknown): unknown => {
+  if (Arr.isArray(json)) return json.map(copyJson)
+  return typeof json === "object" && json !== null
+    ? Object.fromEntries(Object.entries(json).map(([key, value]) => [key, copyJson(value)]))
+    : json
+}
 
 /** The JSON that a literal looks like. An enum value looks like none, and neither does an integer that a JavaScript number would round. */
 const jsonOf = (literal: Literal): unknown => {

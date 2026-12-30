@@ -76,8 +76,6 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
     Role: () => chance(0.05) ? pick([["OWNER", "OWNER"], [`"ADMIN"`, 1]]) : pick([["ADMIN", "ADMIN"], ["GUEST", "GUEST"]]),
     Any: () => {
       const [literal, value] = makeValue(pick(["Int", "[String]", "[[Float]]", "Any"]), () => undefined)
-      // How a custom scalar reads a number that is too large is its own choice.
-      if (literal.includes("1e999")) return ["{}", {}]
       return chance(0.5) ? [literal, value] : [`{a: ${literal}, b: {}}`, { a: value, b: {} }]
     }
   }
