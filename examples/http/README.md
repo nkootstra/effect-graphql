@@ -129,12 +129,12 @@ npm install
 | Request | Status |
 |---|---|
 | Every field succeeded | 200 |
-| A field failed, also when that leaves no data | 294 |
+| A field failed, also when that leaves no data, or the operation was stopped because it needs too much work | 294 |
 | The body is not JSON in UTF-8, or the document has a syntax error or exceeds the size, token or depth limit of the library | 400 |
 | Another method than `POST` | 405 |
 | The body is too large | 413 |
 | Another `Content-Type` than `application/json`, with or without `charset=utf-8` | 415 |
-| The body has the wrong shape, or the document, the operation name or the variables are not valid | 422 |
+| The body has the wrong shape, the document, the operation name or the variables are not valid, or the operation can need too much work | 422 |
 
 Every response in this table has the type `application/graphql-response+json`. Only the first two kinds of request run resolvers.
 
@@ -144,5 +144,5 @@ Every response in this table has the type `application/graphql-response+json`. O
 - **Content negotiation.** The route ignores `Accept`, also for a client that only knows `application/json`.
 - **GET requests.**
 - **CORS, and protection against cross-site requests** beyond the `Content-Type` it requires.
-- **Limits** on what a valid query may cost, on the time a request may take, and on the number of requests.
+- **Limits** on the time a request may take, and on the number of requests.
 - **Metrics and traces** of GraphQL operations.

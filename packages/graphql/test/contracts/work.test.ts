@@ -100,6 +100,7 @@ describe("the work that a request really needs", () => {
     ["lists below a list", "{ items { tags } }", 5, 21],
     ["a list of lists", "{ grid }", 0, 7],
     ["fields that merge once, and each of them where the document is read", "{ items { id } items { id } }", 30, 62],
+    ["what the document has for a type once, also for a list whose objects wait for a turn", `{ items { ${"id ".repeat(2000)} } }`, 100, 2200],
     ["a text of 199 characters", "{ text(length: 199) }", 0, 2],
     ["a text of 200 characters", "{ text(length: 200) }", 0, 3],
     ["a key of 100 characters for each object", `{ items { ${key(100)}: id } }`, 20, 61],

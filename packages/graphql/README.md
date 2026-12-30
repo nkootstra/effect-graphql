@@ -120,7 +120,7 @@ A small query can ask for very much, because lists inside lists multiply. `work`
 
 A mutation that is stopped has done the writes that ended before that, and nothing undoes them. Its error says that too. The write that runs is interrupted, unless it uses `Effect.uninterruptible`.
 
-Set `listSize` to what your lists usually have at most, and `work` to what your largest real query needs. The query that tools such as GraphiQL send to read the schema has an estimate of about 56,000, and really needs 100 to 300 for a type with 10 fields, the most when these have arguments and lists. Raise `work` for a schema with more than 300 types. To turn the limit off for clients that you trust, use `Number.MAX_SAFE_INTEGER`.
+Set `listSize` to what your lists usually have at most, and `work` to what your largest real query needs. The query that tools such as GraphiQL send to read the schema has an estimate of about 56,000, and really needs about 12 for each field of your schema and 10 more for each argument. Raise `work` for a schema with more than a few thousand fields. To turn the limit off for clients that you trust, use `Number.MAX_SAFE_INTEGER`.
 
 The limits do not cover what your resolvers do, or the size of the variables before `execute` gets them. Limit the size of a request before you read it. Resolvers that use the same variable can get the same object, so do not change it.
 

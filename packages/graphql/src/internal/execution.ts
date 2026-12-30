@@ -138,14 +138,15 @@ const withFreshStack = <A, E, R>(path: Position["path"], completion: Effect.Effe
   )
 
 /**
- * Runs an operation. The result has every field error that occurred; the
- * Effect itself never fails.
+ * Runs an operation. The result has every field error that occurred, up to
+ * the one that says that the operation was stopped. The Effect itself never fails.
  *
  * Siblings run concurrently, except the root fields of a mutation. Each of
  * these ends, with everything below it, before the next one starts. A failure
  * ends the siblings that it makes useless, because they are below the value
- * that becomes null, and no others. That is the fail-fast behavior of
- * `Effect.forEach`, which also awaits the finalizers of what it interrupts.
+ * that becomes null, and no others. More work than the limit ends all of them.
+ * That is the fail-fast behavior of `Effect.forEach`, which also awaits the
+ * finalizers of what it interrupts.
  *
  * An operation that does not fit the schema is a mistake of its author, not of
  * the client, and therefore a defect.
