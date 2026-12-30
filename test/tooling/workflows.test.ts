@@ -23,7 +23,7 @@ const workflow = parse(text) as Workflow
 const final = workflow.jobs["graphql-conformance"]
 /** Written out, so that removing a job from the workflow is noticed here. */
 const others = [
-  "quality", "native-effect", "package", "effect-contracts",
+  "quality", "native-effect", "package", "effect-contracts", "lowest-effect",
   "spec-coverage", "core-conformance", "reference-parity", "http-conformance"
 ]
 
@@ -81,6 +81,17 @@ describe("the conformance workflow", () => {
       "fail-fast": false,
       matrix: { node: ["22.19.0", "22.24.0", "24.11.0", "24.24.0", "26.0.0", "26.15.1"] }
     })
+  })
+
+  it("runs the suites of the library and the example with the lowest Effect version too", () => {
+    expect(workflow.jobs["lowest-effect"]?.strategy).toEqual({ "fail-fast": false, matrix: { node: ["22.19.0", "26.15.1"] } })
+    // Every run after this script uses the version that it installed.
+    expect(commands("lowest-effect")).toEqual([
+      "pnpm install --frozen-lockfile",
+      "node scripts/ci/use-lowest-effect.ts",
+      ...["typecheck", "test:contracts", "test:core-conformance", "test:reference-parity", "test:http-conformance", "test:example"]
+        .map((name) => `pnpm run ${name}`)
+    ])
   })
 
   it("runs every job with a matrix on the Node version of that matrix", () => {

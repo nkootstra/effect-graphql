@@ -4,3 +4,7 @@ packages:
   - test/conformance/reference
 minimumReleaseAgeExclude:
   - graphql@17.2.0
+  - '@effect/platform-node-shared@4.2.3'
+  - '@effect/platform-node@4.2.3'
+  - '@effect/vitest@4.2.3'
+  - effect@4.2.3
