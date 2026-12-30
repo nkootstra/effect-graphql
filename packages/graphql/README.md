@@ -71,8 +71,8 @@ The library has no HTTP support yet. The repository has [an example](https://git
 |---|---|
 | Queries with names, more than one operation in a document, aliases | Mutations and subscriptions |
 | Arguments with literals, lists, input objects and variables, and defaults of all of these | Interfaces and unions |
-| Objects, lists, enums, the five built-in scalars and your own | Fragments and directives |
-| Merging of fields with the same response key | Introspection, such as `__typename` |
+| Objects, lists, enums, the five built-in scalars and your own | Directives |
+| Merging of fields with the same response key, and fragments | Introspection, such as `__typename` |
 
 The whole document is checked before anything runs. When a feature that is not supported yet is the reason for a refusal, the error says so.
 
@@ -93,7 +93,8 @@ Gql.compile(api, {
   limits: {
     bytes: 131_072, // of the document, in UTF-8
     tokens: 10_000,
-    depth: 64, // of selection sets, lists and input objects inside each other, and inside each variable without what your own scalars contain; at most 256
+    depth: 64, // of selection sets, lists and input objects inside each other with fragments in place, and inside each variable without what your own scalars contain; at most 256
+    selections: 10_000, // of all operations, and of the fragments and variables that these use, counting those of a fragment again for each object that it is used on
     inputs: 1_000_000, // values in the arguments of a request, counted again for each object that a field is read from, and for each copy of a default
     errors: 100 // that a response reports about the document or its variables, before it says that there are more
   }

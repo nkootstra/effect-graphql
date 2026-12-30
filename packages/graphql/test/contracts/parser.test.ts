@@ -5,7 +5,7 @@ import { parseDocument } from "../../src/internal/language/parser.ts"
 import { type DocumentLimits, makeLocator, maximumDepth } from "../../src/internal/language/source.ts"
 import { damage, generateDocument, seededRandom } from "../fixtures/documents.ts"
 
-const limits: DocumentLimits = { bytes: 100_000, tokens: 10_000, depth: 50, errors: 10 }
+const limits: DocumentLimits = { bytes: 100_000, tokens: 10_000, depth: 50, selections: 10_000, errors: 10 }
 
 const read = (text: string, change: Partial<DocumentLimits> = {}): DocumentNode => {
   const result = parseDocument(text, { ...limits, ...change })

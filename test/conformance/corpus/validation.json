@@ -708,5 +708,472 @@
       ],
       "calls": []
     }
+  },
+  {
+    "id": "validation.fragment.duplicateName",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F } fragment F on Query { a } fragment F on Query { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.unknownType",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F } fragment F on Missing { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 24
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.inlineUnknownType",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ... on Missing { a } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 10
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.onScalar",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F } fragment F on Int { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 24
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.onInputObject",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ... on In { a } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 10
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.unused",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ a } fragment F on Query { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 7
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.undefined",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.indirectCycle",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ user { ...F } } fragment F on User { friend { ...G } } fragment G on User { friend { ...F } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.impossible",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ user { ...F } } fragment F on Query { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 10
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.inlineImpossible",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ user { ... on Query { a } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 10
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.unknownField",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F } fragment F on Query { missing }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 32
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.variable.undefinedInFragment",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query A($id: ID) { ...F } query B { ...F } fragment F on Query { user(id: $id) { id } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.variable.wrongTypeInFragment",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query ($id: Int) { ...F } fragment F on Query { user(id: $id) { id } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            },
+            {
+              "line": 1,
+              "column": 58
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.merge.fragmentConflict",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ x: a ...F } fragment F on Query { ... { x: b } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            },
+            {
+              "line": 1,
+              "column": 43
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.undefinedInFragment",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ ...F } fragment F on Query { a ...G }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
   }
 ]

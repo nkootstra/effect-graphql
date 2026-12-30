@@ -109,6 +109,17 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
     return [`[${items.map(([literal]) => literal).join(pick([" ", ", "]))}]`, items.map(([, value]) => value)]
   }
 
+  /** The named fragments of one document, with the type that each is on. */
+  let fragments: Array<{ readonly name: string; readonly type: string; readonly text: string }> = []
+  /** Moves selections to a fragment, which is sometimes on another type or in a cycle. */
+  const fragment = (right: string, parts: ReadonlyArray<string>): string => {
+    const type = chance(0.03) ? pick(["Query", "User", "Role", "Missing"]) : right
+    if (chance(0.4)) return `... ${chance(0.4) ? "" : `on ${type} `}{ ${parts.join(" ")} }`
+    const name = `F${fragments.length}`
+    const cycle = chance(0.02) ? ` ...${name}` : ""
+    fragments.push({ name, type, text: `fragment ${name} on ${type} { ${parts.join(" ")}${cycle} }` })
+    return `...${name}`
+  }
   const makeOperation = (name: string) => {
     const declared: Array<string> = []
     const variables: Record<string, Json> = {}
@@ -134,6 +145,10 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
         return field.children === undefined ? text : `${text} ${select(user, depth - 1)}`
       })
       if (parts.length > 0 && chance(0.15)) parts.push(change(pick(parts as [string, ...Array<string>])))
+      const type = fields === query ? "Query" : "User"
+      if (parts.length > 0 && chance(0.2)) parts.push(fragment(type, parts.splice(Math.floor(random() * parts.length))))
+      const known = fragments.filter((other) => other.type === type)
+      if (known.length > 0 && chance(0.3)) parts.push(`...${pick(known as [typeof known[number], ...typeof known]).name}`)
       return parts.length === 0 && chance(0.7) ? `{ ${pick(fields as readonly [Field, ...ReadonlyArray<Field>]).name} }` : `{ ${parts.join(pick([" ", "\n", ", ", " # comment\r\n"]))} }`
     }
     const body = select(query, 3)
@@ -153,8 +168,9 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
   }
 
   return Array.from({ length: count }, (_, index) => {
+    fragments = []
     const operations = chance(0.1) ? [makeOperation("A"), makeOperation(pick(["B", "B", "A", ""]))] : [makeOperation(pick(["", "A"]))]
-    const text = operations.map((operation) => operation.text).join("\n")
+    const text = [...operations, ...fragments].map((definition) => definition.text).join("\n")
     const operationName = operations.length > 1 && chance(0.9) || chance(0.1) ? pick(["A", "A", "B", "B", ""]) : undefined
     return {
       id: `generated.${seed}.${index}`,

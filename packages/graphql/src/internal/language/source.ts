@@ -7,6 +7,8 @@ export interface DocumentLimits {
   readonly tokens: number
   /** How deep selection sets, lists and input objects may contain each other, up to `maximumDepth`. */
   readonly depth: number
+  /** How many selections the operations have, when each use of a fragment counts. */
+  readonly selections: number
   /** How many errors a response reports. One more entry then says that there are more. */
   readonly errors: number
 }

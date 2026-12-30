@@ -1,14 +1,15 @@
 import { Effect } from "effect"
 import { Bound, decodeArgument, decodeVariable, type InputBudget, describeProblem, type InputContext, trusted, Written } from "./coercion.ts"
 import type { InputDefinition } from "./definition.ts"
-import type { FieldNode, OperationNode, ValueNode } from "./language/ast.ts"
+import { fieldsOf, type Fragments, selectionSetsOf } from "./fragments.ts"
+import type { FieldNode, OperationNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
 import type { Problem } from "./language/source.ts"
 import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
 import type { ArgumentProblem, Location, Selection } from "./operation.ts"
 import { recordOf } from "./record.ts"
-import { namedType, type ObjectPlan, type Registry } from "./registry.ts"
+import { type FieldPlan, namedType, type ObjectPlan, type Registry } from "./registry.ts"
 import { sizeOf, sizeOfName, sizeOfText } from "./scalars.ts"
-import { fieldsOf, groupBy, responseKeyOf, variableType } from "./validation.ts"
+import { groupBy, responseKeyOf, variableType } from "./validation.ts"
 
 interface VariablePlan {
   readonly name: string
@@ -29,6 +30,7 @@ export interface OperationPlan {
 /** Expects an operation without violations. */
 export const planOperation = <R>(
   operation: OperationNode,
+  fragments: Fragments,
   types: Registry<R>,
   locate: (offset: number) => Location
 ): OperationPlan => {
@@ -37,52 +39,88 @@ export const planOperation = <R>(
     return type === undefined ? [] : [{ name, type, offset, ...(defaultValue === undefined ? {} : { defaultValue }) }]
   })
   const query = types.get("Query")
-  const bind = query?.kind === "Object" ? planSelections(fieldsOf(operation.selectionSet), query, types, locate) : () => []
+  const bind = query?.kind === "Object" ? planSelections([operation.selectionSet], fragments, query, types, locate, makeArguments(types, locate)) : () => []
   return { types, variables, locate, bind }
 }
 
 /** Merges fields with the same response key. Validation has checked that they ask for the same field. */
 const planSelections = <R>(
-  fields: ReadonlyArray<FieldNode>,
+  selectionSets: ReadonlyArray<SelectionSetNode>,
+  fragments: Fragments,
   parent: ObjectPlan<R>,
   types: Registry<R>,
-  locate: (offset: number) => Location
+  locate: (offset: number) => Location,
+  planArguments: PlanArguments
 ): OperationPlan["bind"] => {
-  const plans = [...groupBy(fields, responseKeyOf)].map(([responseKey, group]) => {
-    const [{ arguments: written, name: field }] = group
+  const plans = [...groupBy(fieldsOf(selectionSets, fragments), responseKeyOf)].map(([responseKey, group]) => {
+    const [{ name: field }] = group
     const declaration = parent.fields.get(field)
-    const args = written.map(({ name, value }) => ({ name, value, size: sizeIn(value, declaration?.args.get(name)?.type, types) }))
+    const bindArguments = declaration && planArguments(group[0], declaration)
     const locations = group.map(({ offset }) => locate(offset))
 
     const named = namedType(declaration?.output)
     const type = named && types.get(named.name)
     const bindChildren = type?.kind === "Object"
-      ? planSelections(group.flatMap(({ selectionSet }) => selectionSet === undefined ? [] : fieldsOf(selectionSet)), type, types, locate)
+      ? planSelections(selectionSetsOf(group), fragments, type, types, locate, planArguments)
       : undefined
 
     return (values: VariableValues, budget: InputBudget): Selection => {
-      const given = new Map<string, Effect.Effect<unknown, ArgumentProblem>>()
-      for (const { name, size, value } of args) {
-        const argument = declaration?.args.get(name)
-        // An argument with a variable that has no value counts as left out.
-        if (argument === undefined || (value.kind === "Variable" && !values.has(value.name))) continue
-        // Reads the literal for each use, so that a resolver that changes its arguments changes no other use. Only the value of a variable is shared.
-        given.set(name, decodeArgument(trusted(types, budget), argument.type, size(values), () => inputOf(value, argument.type, types, values)).pipe(
-          Effect.mapError(({ offset, ...problem }) => offset === undefined ? problem : { ...problem, location: locate(offset) })
-        ))
-      }
-      return { responseKey, field, args: given, locations, ...(bindChildren === undefined ? {} : { selections: bindChildren(values, budget) }) }
+      return { responseKey, field, locations, ...(bindArguments === undefined ? {} : { args: bindArguments(values, budget) }), ...(bindChildren === undefined ? {} : { selections: bindChildren(values, budget) }) }
     }
   })
   return (values, budget) => plans.map((plan) => plan(values, budget))
 }
 
+type BindArguments = (values: VariableValues, budget: InputBudget) => NonNullable<Selection["args"]>
+type PlanArguments = (field: FieldNode, declaration: Pick<FieldPlan<never>, "args">) => BindArguments
+
+/**
+ * Plans the arguments of each field of a document once, and prepares them once
+ * for each request. A fragment brings the same field to many places, and a
+ * short document could have many arguments in each of these.
+ */
+const makeArguments = (types: InputContext["types"], locate: (offset: number) => Location): PlanArguments => {
+  const known = new WeakMap<Pick<FieldPlan<never>, "args">, WeakMap<FieldNode, BindArguments>>()
+  return (field, declaration) => {
+    const fields = known.get(declaration) ?? new WeakMap<FieldNode, BindArguments>()
+    known.set(declaration, fields)
+    const planned = fields.get(field) ?? planArguments(field, declaration, types, locate)
+    fields.set(field, planned)
+    return planned
+  }
+}
+
+const planArguments = ({ arguments: written }: FieldNode, { args: declared }: Pick<FieldPlan<never>, "args">, types: InputContext["types"], locate: (offset: number) => Location): BindArguments => {
+  const args = written.flatMap(({ name, value }) => {
+    const type = declared.get(name)?.type
+    return type === undefined ? [] : [{ name, type, value, size: readSize(value, type, types) }]
+  })
+  const requests = new WeakMap<InputBudget, NonNullable<Selection["args"]>>()
+  return (values, budget) => {
+    const known = requests.get(budget)
+    if (known !== undefined) return known
+    const given = new Map<string, Effect.Effect<unknown, ArgumentProblem>>()
+    for (const { name, size, type, value } of args) {
+      // An argument with a variable that has no value counts as left out.
+      if (value.kind === "Variable" && !values.has(value.name)) continue
+      // Reads the literal for each use, so that a resolver that changes its arguments changes no other use. Only the value of a variable is shared.
+      given.set(name, decodeArgument(trusted(types, budget), type, size(values), () => inputOf(value, type, types, values)).pipe(
+        Effect.mapError(({ offset, ...problem }) => offset === undefined ? problem : { ...problem, location: locate(offset) })
+      ))
+    }
+    requests.set(budget, given)
+    return given
+  }
+}
+
+type InputSize = (values: VariableValues) => number
+
 /**
  * How many values an input has, counted once for all requests. A variable is
  * one, because it is decoded already. The codec of a custom scalar reads all of
- * it again, and then its own values count too.
+ * it again, and then its own values count too, once for each request.
  */
-const sizeIn = (literal: ValueNode, type: InputDefinition | undefined, types: InputContext["types"]): (values: VariableValues) => number => {
+const readSize = (literal: ValueNode, type: InputDefinition | undefined, types: InputContext["types"]): InputSize => {
   const inScalars: Array<string> = []
   const count = (node: ValueNode, expected: InputDefinition | undefined): number => {
     const nullable = expected?.kind === "NonNull" ? expected.inner : expected
@@ -149,9 +187,9 @@ export const decodeVariables = Effect.fnUntraced(function*(
     const isDefault = input === undefined && defaultValue !== undefined
     if (isDefault || input !== undefined || type.kind === "NonNull") {
       // The value can be an object of the application, so this reads all of it only once.
-      const size = isDefault ? sizeIn(defaultValue, undefined, types)(noVariables) : sizeOf(input)
+      const size = isDefault ? readSize(defaultValue, undefined, types)(noVariables) : sizeOf(input)
       const decode = isDefault
-        ? decodeArgument(trusted(types, budget), type, sizeIn(defaultValue, type, types)(noVariables), () => inputOf(defaultValue, type, types, noVariables))
+        ? decodeArgument(trusted(types, budget), type, readSize(defaultValue, type, types)(noVariables), () => inputOf(defaultValue, type, types, noVariables))
         : decodeVariable({ types, depth, budget }, type, input, size)
       yield* Effect.match(decode, {
         onFailure: (problem) => {

@@ -19,6 +19,12 @@ export interface CompileOptions {
      * A text or a number counts once more for each 1,000 characters.
      */
     readonly inputs?: number | undefined
+    /**
+     * How many fields and fragments the operations of a document select. Those of a fragment count again
+     * for each object that it is used on, but only once when an object uses it twice. The fragments and variables
+     * that the operations use through fragments have the same limit of their own. The default is 10,000.
+     */
+    readonly selections?: number | undefined
     /** How many errors a response reports about its document or variables: 100 by default. One more entry then says that there are more. */
     readonly errors?: number | undefined
   } | undefined
@@ -32,7 +38,7 @@ export interface Settings {
   }
 }
 
-const defaults: Settings = { concurrency: 16, limits: { bytes: 131_072, tokens: 10_000, depth: 64, inputs: 1_000_000, errors: 100 } }
+const defaults: Settings = { concurrency: 16, limits: { bytes: 131_072, tokens: 10_000, depth: 64, inputs: 1_000_000, selections: 10_000, errors: 100 } }
 
 export const checkOptions = (
   { concurrency = defaults.concurrency, limits = {} }: CompileOptions
@@ -42,6 +48,7 @@ export const checkOptions = (
     depth = defaults.limits.depth,
     errors = defaults.limits.errors,
     inputs = defaults.limits.inputs,
+    selections = defaults.limits.selections,
     tokens = defaults.limits.tokens
   } = limits
   const checks: ReadonlyArray<readonly [name: string, value: number, maximum?: number]> = [
@@ -50,10 +57,11 @@ export const checkOptions = (
     ["limits.tokens", tokens],
     ["limits.depth", depth, maximumDepth],
     ["limits.inputs", inputs],
+    ["limits.selections", selections],
     ["limits.errors", errors]
   ]
   return {
-    settings: { concurrency, limits: { bytes, tokens, depth, inputs, errors } },
+    settings: { concurrency, limits: { bytes, tokens, depth, inputs, selections, errors } },
     diagnostics: checks.flatMap(([name, value, maximum = Number.MAX_SAFE_INTEGER]) =>
       Number.isSafeInteger(value) && value >= 1 && value <= maximum ? [] : [{
         path: `options.${name}`,

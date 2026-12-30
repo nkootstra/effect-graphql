@@ -1,6 +1,7 @@
 import { Effect, Result, Schema } from "effect"
 import { definition, settings } from "./internal/definition.ts"
 import { execute as run, type ExecutionResult } from "./internal/execution.ts"
+import { quote } from "./internal/fragments.ts"
 import type { DocumentNode, OperationNode } from "./internal/language/ast.ts"
 import { parseDocument } from "./internal/language/parser.ts"
 import { makeLocator } from "./internal/language/source.ts"
@@ -43,7 +44,8 @@ export type Request =
 export class InvalidRequestError extends Schema.TaggedError<InvalidRequestError>()("InvalidRequestError", {
   /**
    * `parse` when the text is not a GraphQL document or exceeds a limit,
-   * `validate` when the document does not fit the schema, and `select` when
+   * `validate` when the document does not fit the schema or exceeds a limit
+   * with its fragments in place, and `select` when
    * it does not have the operation that was asked for.
    */
   phase: Schema.Literals(["parse", "validate", "select"]),
@@ -84,13 +86,13 @@ export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
     const { message, offset } = parsed.failure
     return yield* refuse("parse", [{ message, offsets: offset === undefined ? [] : [offset] }])
   }
-  const found = validate(parsed.success, schema[definition], limits.errors)
+  const found = validate(parsed.success, schema[definition], limits)
   const violations = yield* validateLiterals(found, limits.errors)
   if (violations.length > 0) return yield* refuse("validate", violations, found.unsupported)
 
   const operation = selectOperation(parsed.success, operationName ?? undefined)
   if (Result.isFailure(operation)) return yield* refuse("select", [{ message: operation.failure, offsets: [] }])
-  return { [definition]: { ...planOperation(operation.success, schema[definition], locate), schema } }
+  return { [definition]: { ...planOperation(operation.success, found.fragments, schema[definition], locate), schema } }
 })
 
 const selectOperation = ({ operations }: DocumentNode, name: string | undefined): Result.Result<OperationNode, string> => {
@@ -100,7 +102,7 @@ const selectOperation = ({ operations }: DocumentNode, name: string | undefined)
     return second === undefined ? Result.succeed(first) : Result.fail("The document has more than one operation, so the request has to name one")
   }
   const named = operations.find((operation) => operation.name?.text === name)
-  return named === undefined ? Result.fail(`The document has no operation with the name ${JSON.stringify(name)}`) : Result.succeed(named)
+  return named === undefined ? Result.fail(`The document has no operation with the name ${quote(name)}`) : Result.succeed(named)
 }
 
 /**
