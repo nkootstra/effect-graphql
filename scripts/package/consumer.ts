@@ -10,7 +10,7 @@ export interface ConsumerVersions {
 
 /** The public surface a release must have. Change it in the pull request that changes the surface. */
 const names = [
-  "Boolean", "Float", "ID", "Int", "InvalidRequestError", "InvalidSchemaError", "String", "compile", "enum", "execute", "field", "input", "list", "mask", "nonNull", "object", "oneOf", "prepare", "property", "scalar", "schema", "withDefault"
+  "Boolean", "Float", "ID", "Int", "InvalidRequestError", "InvalidSchemaError", "String", "as", "compile", "enum", "execute", "field", "input", "interface", "list", "mask", "nonNull", "object", "oneOf", "prepare", "property", "scalar", "schema", "signature", "union", "withDefault"
 ]
 
 const program = `import * as Gql from "@nkootstra/effect-graphql"

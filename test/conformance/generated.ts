@@ -5,21 +5,29 @@ enum Role { ADMIN GUEST }
 input Filter { role: Role n: Int = 5 text: String! = "t" id: ID! and: [Filter!] pick: Pick }
 input Pick @oneOf { id: ID ns: [Int!] filter: Filter }
 scalar Any
-type Query { user(id: ID, first: Int! = 2): User! users(first: Int, tags: [String!]): [User!] team: [User]! grid: [[Int!]]
+interface Node { id: ID! name: String friends(first: Int = 1): [User!] owner: Node }
+union Subject = User | Team
+type Query { node: Node nodes: [Node!] subject: Subject subjects: [Subject]! user(id: ID, first: Int! = 2): User! users(first: Int, tags: [String!]): [User!] team: [User]! grid: [[Int!]]
   echo(n: Int, x: Float, on: Boolean, text: String = "none", id: ID, ns: [Int], rows: [[Int!]],
   role: Role, roles: [Role!], any: Any, by: Filter, picks: [Pick!]): String any: Any role: Role count: Int! broken: String }
-type User { id: ID! name: String score: Float! active: Boolean tags: [String!]! roles: [Role] friends(first: Int = 1): [User!] best: User lead: User! }
+type Team implements Node { id: ID! name: String friends(first: Int = 1): [User!] owner: User tags: [String] score: Int lead: User active: Boolean }
+type User implements Node { owner: Node id: ID! name: String score: Float! active: Boolean tags: [String!]! roles: [Role] friends(first: Int = 1): [User!] best: User lead: User! }
 `
 interface Field {
   readonly name: string
   readonly args?: Readonly<Record<string, string>>
-  readonly children?: true
+  /** The type of its value, when that has fields. */
+  readonly children?: string
 }
 const echoArgs = { n: "Int", x: "Float", on: "Boolean", text: "String", id: "ID", ns: "[Int]", rows: "[[Int!]]", role: "Role", roles: "[Role!]", any: "Any", by: "Filter", picks: "[Pick!]" }
 const query: ReadonlyArray<Field> = [
-  { name: "user", args: { id: "ID", first: "Int!" }, children: true },
-  { name: "users", args: { first: "Int", tags: "[String!]" }, children: true },
-  { name: "team", children: true },
+  { name: "node", children: "Node" },
+  { name: "nodes", children: "Node" },
+  { name: "subject", children: "Subject" },
+  { name: "subjects", children: "Subject" },
+  { name: "user", args: { id: "ID", first: "Int!" }, children: "User" },
+  { name: "users", args: { first: "Int", tags: "[String!]" }, children: "User" },
+  { name: "team", children: "User" },
   { name: "grid" },
   { name: "echo", args: echoArgs },
   { name: "echo", args: echoArgs },
@@ -28,10 +36,18 @@ const query: ReadonlyArray<Field> = [
   { name: "count" },
   { name: "broken" }
 ]
+const friends: Field = { name: "friends", args: { first: "Int" }, children: "User" }
+const node: ReadonlyArray<Field> = [{ name: "id" }, { name: "name" }, { name: "__typename" }, friends, { name: "owner", children: "Node" }]
 const user: ReadonlyArray<Field> = [
+  { name: "__typename" }, { name: "owner", children: "Node" },
   { name: "id" }, { name: "name" }, { name: "score" }, { name: "active" }, { name: "tags" }, { name: "roles" },
-  { name: "friends", args: { first: "Int" }, children: true }, { name: "best", children: true }, { name: "lead", children: true }
+  friends, { name: "best", children: "User" }, { name: "lead", children: "User" }
 ]
+const team: ReadonlyArray<Field> = [
+  { name: "__typename" }, { name: "id" }, { name: "name" }, friends, { name: "owner", children: "User" }, { name: "tags" }, { name: "score" }, { name: "active" }, { name: "lead", children: "User" }
+]
+const fieldsOf: Readonly<Record<string, ReadonlyArray<Field>>> = { Query: query, User: user, Node: node, Team: team, Subject: [{ name: "__typename" }] }
+const isAbstract = (type: string) => type === "Node" || type === "Subject"
 
 /** Declares a variable for a place of this type, and gives its name. */
 type Use = (type: string, isOneOf?: boolean) => string | undefined
@@ -60,6 +76,8 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
     if (depth === 0 || chance(0.05)) return null
     const value = (right: Json): Json => chance(0.05) ? pick<Json>([null, failure, { not: "a leaf" }]) : right
     return {
+      __typename: "User",
+      owner: value(makeNode(depth - 1)),
       id: value(pick(["1", "a b"])),
       name: value(pick(["Ada", "", "\u{1F600}\n"])),
       score: value(pick([0, 1.5, -2e10])),
@@ -70,6 +88,14 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
       best: value(makeUser(depth - 1)),
       lead: value(makeUser(depth - 1))
     }
+  }
+
+  /** An object for an interface or a union. A small part has a type that does not fit, or none. */
+  const makeNode = (depth: number): Json => {
+    if (depth === 0) return null
+    const other = chance(0.05) ? { __typename: pick(["Node", "Query", "Missing"]) } : chance(0.02) ? { __typename: null } : {}
+    if (chance(0.5)) return Object.assign({}, makeUser(depth), other)
+    return { __typename: "Team", id: "t", name: "Team", friends: times(2, () => makeUser(depth - 1)), owner: makeUser(depth - 1), tags: ["a", null], score: chance(0.1) ? 1.5 : 7, lead: makeUser(depth - 1), active: true, ...other }
   }
 
   /** An input object whose fields have values of these types. */
@@ -112,8 +138,8 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
   /** The named fragments of one document, with the type that each is on. */
   let fragments: Array<{ readonly name: string; readonly type: string; readonly text: string }> = []
   /** Moves selections to a fragment, which is sometimes on another type or in a cycle. */
-  const fragment = (right: string, parts: ReadonlyArray<string>): string => {
-    const type = chance(0.03) ? pick(["Query", "User", "Role", "Missing"]) : right
+  const fragment = (narrowed: string, parts: ReadonlyArray<string>): string => {
+    const type = chance(0.03) ? pick(["Query", "User", "Role", "Missing"]) : narrowed
     if (chance(0.4)) return `... ${chance(0.4) ? "" : `on ${type} `}{ ${parts.join(" ")} }`
     const name = `F${fragments.length}`
     const cycle = chance(0.02) ? ` ...${name}` : ""
@@ -134,24 +160,29 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
       if (chance(0.85)) variables[variable] = makeValue(required, () => undefined)[1]
       return `$${variable}`
     }
-    const select = (fields: ReadonlyArray<Field>, depth: number): string => {
+    const select = (type: string, depth: number): string => {
+      const fields = fieldsOf[type] ?? []
       const chosen = times(4, () => pick(fields as readonly [Field, ...ReadonlyArray<Field>])).filter(({ children }) => depth > 0 || children === undefined)
       const parts = chosen.map((field) => {
-        const args = Object.entries(field.args ?? {}).filter(() => chance(0.3)).map(([arg, type]) =>
-          `${arg}: ${chance(0.35) ? use(type) : makeValue(type, use)[0]}`
+        const args = Object.entries(field.args ?? {}).filter(() => chance(0.3)).map(([arg, input]) =>
+          `${arg}: ${chance(0.35) ? use(input) : makeValue(input, use)[0]}`
         )
         const alias = args.length > 0 ? chance(0.9) : chance(0.2)
         const text = `${alias ? `${pick(["a", "b", "c", "d", "e", "f", "g", "h"])}: ` : ""}${field.name}${args.length > 0 ? `(${args.join(", ")})` : ""}`
-        return field.children === undefined ? text : `${text} ${select(user, depth - 1)}`
+        return field.children === undefined ? text : `${text} ${select(field.children, depth - 1)}`
       })
       if (parts.length > 0 && chance(0.15)) parts.push(change(pick(parts as [string, ...Array<string>])))
-      const type = fields === query ? "Query" : "User"
+      if (chance(isAbstract(type) ? 0.8 : 0.1)) {
+        // On an interface, a union or a member, and rarely on a type that cannot be there.
+        const narrowed = pick(["User", "Team", "Node", "Subject"])
+        if (type !== "Query") for (const on of chance(0.5) ? [narrowed, narrowed === "User" ? "Team" : "User"] : [narrowed]) parts.push(`... on ${on} ${select(on, depth - 1)}`)
+      }
       if (parts.length > 0 && chance(0.2)) parts.push(fragment(type, parts.splice(Math.floor(random() * parts.length))))
       const known = fragments.filter((other) => other.type === type)
       if (known.length > 0 && chance(0.3)) parts.push(`...${pick(known as [typeof known[number], ...typeof known]).name}`)
       return parts.length === 0 && chance(0.7) ? `{ ${pick(fields as readonly [Field, ...ReadonlyArray<Field>]).name} }` : `{ ${parts.join(pick([" ", "\n", ", ", " # comment\r\n"]))} }`
     }
-    const body = select(query, 3)
+    const body = select("Query", 3)
     const head = declared.length > 0 ? `query ${name}(${declared.join(", ")}) ` : name === "" ? "" : `query ${name} `
     return { text: `${head}${body}`, variables }
   }
@@ -176,6 +207,10 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
       id: `generated.${seed}.${index}`,
       schema,
       root: {
+        node: makeNode(3),
+        nodes: times(3, () => makeNode(2)),
+        subject: makeNode(3),
+        subjects: times(3, () => makeNode(2)),
         user: makeUser(3),
         users: times(3, () => makeUser(2)),
         team: times(3, () => makeUser(2)),

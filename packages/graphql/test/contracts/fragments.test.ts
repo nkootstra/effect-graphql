@@ -69,8 +69,8 @@ describe("fragments", () => {
     ["{ a } fragment F on Query { a }", `1:7 No operation uses the fragment "F"`],
     ["{ ...F } fragment F on Query { a } fragment F on Query { b }", `1:10 1:36 There is more than one fragment with the name "F"`],
     ["{ ...F } fragment F on Other { x }", `1:24 The schema has no type "Other"`],
-    ["{ ...F } fragment F on Int { x }", `1:24 A fragment cannot be on "Int", because that is not an object type`],
-    ["{ ... on Boolean { x } }", `1:10 A fragment cannot be on "Boolean", because that is not an object type`],
+    ["{ ...F } fragment F on Int { x }", `1:24 A fragment cannot be on "Int", because that is not an object type, an interface or a union`],
+    ["{ ... on Boolean { x } }", `1:10 A fragment cannot be on "Boolean", because that is not an object type, an interface or a union`],
     ["{ ... on User { id nope } }", `1:3 A fragment on "User" never applies to "Query"`, `1:20 The type "User" has no field "nope"`],
     ["{ user { ...F } } fragment F on Query { a nope }", `1:43 The type "Query" has no field "nope"`, `1:10 A fragment on "Query" never applies to "User"`],
     // A fragment is checked once, however many operations use it.
@@ -144,11 +144,11 @@ const readsOf = (document: string) =>
     return reads
   })
 
-/** Operations that each declare a variable and use the fragment `F`. */
 /** Operations that use a fragment with fields in conflict, of which one has many fragments. */
 const conflicting = (count: number) => `${range(count).map((index) => `query A${index} { ...F }`).join(" ")} fragment F on Query { x: a x: b { ${"...H ".repeat(count)} } } fragment H on Query { a }`
+/** Operations that each declare a variable and use the fragment `F`. */
 const operations = (count: number) => range(count).map((index) => `query A${index}($n: Int) { ...F }`).join(" ")
-// Each operation declares every variable, and uses each of them in each of the fragments.
+/** Each operation declares every variable, and uses each of them in each of the fragments. */
 const sharingVariables = (count: number, field = "many(all: $all)") => {
   const names = range(count).map((index) => `$v${index}`)
   return [
@@ -257,7 +257,7 @@ describe("limits on fragments", () => {
       const bound = bind(new Map([["v", variable]]), { left: 0 })
       expect(bound).toHaveLength(100)
       // Every place has the same arguments, and not a copy of them.
-      expect(new Set(bound.map(({ selections = [] }) => selections[0]?.args)).size).toBe(1)
+      expect(new Set(bound.map(({ selections }) => selections?.("Node")[0]?.args)).size).toBe(1)
       expect(reads).toEqual({ arguments: 1, items: 1, sizes: 2 })
     }))
 

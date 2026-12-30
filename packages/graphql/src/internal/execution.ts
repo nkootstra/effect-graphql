@@ -1,8 +1,9 @@
-import { Array as Arr, Cause, Effect, Exit, Fiber, Semaphore } from "effect"
+import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, type Scope, Semaphore } from "effect"
 import type { CompiledSchema } from "../Schema.ts"
 import { decodeDefault, type InputBudget, describeProblem } from "./coercion.ts"
 import {
   definition,
+  type InstanceDefinition,
   type NullableDefinition,
   type OutputDefinition,
   type PublicError
@@ -50,6 +51,8 @@ type Propagated = typeof propagated
 interface Position {
   readonly path: ReadonlyArray<string | number>
   readonly selection: Selection
+  /** The work of this value that its list has counted already. */
+  readonly counted?: number
 }
 
 /** Effect turns a failure into a defect when a sibling that it cancelled adds one, by a finalizer that dies. */
@@ -74,6 +77,50 @@ const catchAtNullable = <R>(
   type: OutputDefinition<R>,
   completion: Effect.Effect<ResponseValue, Propagated, R>
 ): Effect.Effect<ResponseValue, Propagated, R> => type.kind === "NonNull" ? completion : propagatedToNull(completion)
+
+/** After how much work of one request other requests, deadlines and interruptions get a turn, counted in selections, objects and items of lists. */
+const workPerTurn = 1_000
+/** Items of a list start in groups of this size. Less work than this waits only when the turn is full, because waiting costs more. */
+const workTogether = 50
+
+/** Something that goes on in a later turn. */
+interface Waiting {
+  readonly work: number
+  readonly resume: () => void
+}
+
+/**
+ * What waits for a turn, the deepest first and then in the order of arrival. So
+ * the objects of a list are finished before more of them start, and a large
+ * response does not have all its objects unfinished in memory at once.
+ */
+const makeWaiting = () => {
+  const levels: Array<{ readonly items: Array<Waiting>; taken: number }> = []
+  const take = (): Waiting | undefined => {
+    for (let level = levels.at(-1); level !== undefined; level = levels.at(-1)) {
+      const item = level.items[level.taken++]
+      if (item !== undefined) return item
+      levels.pop()
+    }
+    return undefined
+  }
+  const add = (depth: number, item: Waiting) => {
+    while (levels.length <= depth) levels.push({ items: [], taken: 0 })
+    levels[depth]?.items.push(item)
+  }
+  return { add, take }
+}
+
+interface Group {
+  readonly start: number
+  readonly length: number
+}
+
+const groupsOf = (length: number): ReadonlyArray<Group> =>
+  Array.from({ length: Math.ceil(length / workTogether) }, (_, index) => {
+    const start = index * workTogether
+    return { start, length: Math.min(workTogether, length - start) }
+  })
 
 /** Interrupting a fiber drops the defects of its finalizers. This raises them in the fiber that interrupted it. */
 const onlyDefects = <A, E>(exit: Exit.Exit<A, E>): Effect.Effect<void> => {
@@ -108,17 +155,23 @@ const withFreshStack = <A, E, R>(path: Position["path"], completion: Effect.Effe
  * An operation that does not fit the schema is a mistake of its author, not of
  * the client, and therefore a defect.
  */
-export const execute = Effect.fnUntraced(function*<R>(
+export const execute = <R>(schema: CompiledSchema<R>, operation: Operation, options: ExecutionOptions): Effect.Effect<ExecutionResult, never, R> =>
+  Effect.scopedWith((scope) => run(schema, operation, options, scope))
+
+const run = Effect.fnUntraced(function*<R>(
   schema: CompiledSchema<R>,
   operation: Operation,
-  options: ExecutionOptions
+  options: ExecutionOptions,
+  /** Ends with the request. */
+  scope: Scope.Scope
 ): Effect.fn.Return<ExecutionResult, never, R> {
   const types = schema[definition]
   // One request cannot use the permits of another.
   const permits = yield* Semaphore.make(options.concurrency)
   const errors: Array<ResponseError> = []
 
-  const record = ({ path, selection }: Position, locations = selection.locations) => ({ message }: PublicError) => {
+  const record = ({ path, selection }: Position, places?: ReadonlyArray<Location>) => ({ message }: PublicError) => {
+    const locations = places ?? selection.locations
     errors.push({ message, path, ...(locations === undefined ? {} : { locations }) })
   }
 
@@ -136,20 +189,20 @@ export const execute = Effect.fnUntraced(function*<R>(
   const decodeArguments = (field: FieldPlan<R>, position: Position) =>
     Effect.gen(function*() {
       const decoded: Array<readonly [string, unknown]> = []
-      const { args = new Map<string, never>(), locations } = position.selection
+      const { args = new Map<string, never>() } = position.selection
       // A query can select a field in very many places, and each of these has the same arguments. All of them for each object would multiply the response.
-      const first = locations?.slice(0, 1)
+      const first = () => position.selection.locations?.slice(0, 1)
       for (const [name, given] of args) {
         const value = yield* Effect.catch(given, (problem) =>
-          fail(position, `Argument ${describeProblem(name, problem)}`, problem.location === undefined ? first : [problem.location]))
+          fail(position, `Argument ${describeProblem(name, problem)}`, problem.location === undefined ? first() : [problem.location]))
         decoded.push([name, value])
       }
       const { defaulted, required } = absentIn(field.args)
-      for (const [name] of required) if (!args.has(name)) return yield* fail(position, `Argument "${name}" is required`, first)
+      for (const [name] of required) if (!args.has(name)) return yield* fail(position, `Argument "${name}" is required`, first())
       for (const [name, { defaultInput, type }] of defaulted) {
         if (args.has(name)) continue
         // Compilation decoded it once, but a codec of the application may change its mind.
-        decoded.push([name, yield* Effect.catch(decodeDefault(types, type, defaultInput, options.inputs), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`, first))])
+        decoded.push([name, yield* Effect.catch(decodeDefault(types, type, defaultInput, options.inputs), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`, first()))])
       }
       return argumentsOf(field.args, decoded)
     })
@@ -176,20 +229,43 @@ export const execute = Effect.fnUntraced(function*<R>(
       case "List":
         return Effect.flatMap(
           // Counts to the length, because a value may have its own `keys` or iterator.
-          read(() => Arr.isArray(value) ? { list: value, indexes: Array.from({ length: value.length }, (_, index) => index) } : undefined, position),
-          (found) =>
-            found === undefined
-              ? fail(position, "The value of this field is not a list")
-              : Effect.forEach(found.indexes, (index) => {
-                const itemPosition = { ...position, path: [...position.path, index] }
+          read(() => Arr.isArray(value) ? { list: value, groups: groupsOf(value.length) } : undefined, position),
+          (found) => {
+            if (found === undefined) return fail(position, "The value of this field is not a list")
+            // An object that selects more than this waits for a turn of its own.
+            const counted = Math.min(1 + (position.selection.most?.() ?? 0), workTogether)
+            const completeItems = ({ length, start }: Group) =>
+              Effect.flatMap(takeTurn(position.path.length, length * counted), () => Effect.forEach(Array.from({ length }, (_, offset) => start + offset), (index) => {
+                const itemPosition = { ...position, path: [...position.path, index], counted }
                 return read((): unknown => found.list[index], itemPosition).pipe(
                   Effect.flatMap((item) => completeUncaught(type.item, item, itemPosition)),
                   (completion) => catchAtNullable(type.item, completion)
                 )
-              }, { concurrency: "unbounded" })
+              }, { concurrency: "unbounded" }))
+            const [only, ...others] = found.groups
+            return only !== undefined && others.length === 0 ? completeItems(only)
+              : Effect.map(Effect.forEach(found.groups, completeItems, { concurrency: "unbounded" }), Arr.flatten)
+          }
         )
       case "Object":
-        return executeSelections(type.name, value, position.selection.selections ?? [], position.path)
+        return executeSelections(type.name, value, position)
+      case "Interface":
+      case "Union":
+        return Effect.flatMap(
+          read(() => {
+            const { type: object, value: inner } = (value as { readonly [definition]?: InstanceDefinition })[definition] ?? {}
+            return { object, name: object?.name, inner }
+          }, position),
+          (instance) => {
+            const [abstract, object] = [types.get(type.name), types.get(instance.name ?? "")]
+            const isMember = object?.kind === "Object" && object.definition === instance.object
+              && (abstract?.kind === "Interface" || abstract?.kind === "Union") && abstract.possible.has(object.name)
+            if (isMember) return executeSelections(object.name, instance.inner, position)
+            return Effect.logError(`A resolver returned a value that is not a valid ${type.name}`, instance.name ?? "It was not made with `as`").pipe(
+              Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
+            )
+          }
+        )
     }
   }
 
@@ -211,27 +287,76 @@ export const execute = Effect.fnUntraced(function*<R>(
       (completion) => catchAtNullable(field.output, completion)
     )
 
+  // The fibers of nested values start inside each other, so none of them runs long enough for Effect to let others go first.
+  // The work of a request is therefore counted, and what comes when a turn is full waits for a later one.
+  let inTurn = 0
+  const waiting = makeWaiting()
+  let isReleasing = false
+  const release = Effect.gen(function*() {
+    for (;;) {
+      inTurn = 0
+      // Each of them can start more work before the next one gets here.
+      while (inTurn < workPerTurn) {
+        const next = waiting.take()
+        if (next === undefined) {
+          isReleasing = false
+          return
+        }
+        inTurn += next.work
+        next.resume()
+      }
+      yield* Effect.yieldNow
+    }
+  })
+  // What waits can be interrupted while the rest of the request goes on, so `release` is a child of the request,
+  // and an interruption cannot come between the flag and the start.
+  const startRelease = Effect.uninterruptible(Effect.suspend(() => {
+    if (isReleasing) return Effect.void
+    isReleasing = true
+    return Effect.asVoid(Effect.forkIn(release, scope))
+  }))
+  const takeTurn = (depth: number, work: number) =>
+    Effect.suspend(() => {
+      if (inTurn < workPerTurn) {
+        inTurn += work
+        return Effect.void
+      }
+      // It waits before anything else can run, so that `release` cannot end without it.
+      // One that is interrupted stays, and continues nothing when its turn comes.
+      const turn = Deferred.makeUnsafe<void>()
+      waiting.add(depth, { work, resume: () => Deferred.doneUnsafe(turn, Effect.void) })
+      return isReleasing ? Deferred.await(turn) : Effect.andThen(startRelease, Deferred.await(turn))
+    })
+  const select = (typeName: string, { counted = 0, path, selection: { selections = () => [], unread = () => 0 } }: Position) =>
+    Effect.suspend(() => {
+      const work = 1 + (unread(typeName) || selections(typeName).length) - counted
+      if (work > workTogether || (work > 0 && inTurn >= workPerTurn)) return Effect.map(takeTurn(path.length, work), () => selections(typeName))
+      inTurn += Math.max(work, 0)
+      return Effect.succeed(selections(typeName))
+    })
+
   const executeSelections = (
     typeName: string,
     parent: unknown,
-    selections: ReadonlyArray<Selection>,
-    path: Position["path"]
+    position: Position
   ): Effect.Effect<ResponseMap, Propagated, R> => {
     const type = types.get(typeName)
-    return Effect.forEach(
-      selections,
-      (selection) => {
+    const work = Effect.flatMap(select(typeName, position), (selected) => Effect.forEach(
+      selected,
+      (selection): Effect.Effect<readonly [string, ResponseValue], Propagated, R> => {
+        if (selection.field === "__typename") return Effect.succeed([selection.responseKey, typeName])
         const field = type?.kind === "Object" ? type.fields.get(selection.field) : undefined
         if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
         return Effect.map(
-          executeField(field, parent, { path: [...path, selection.responseKey], selection }),
+          executeField(field, parent, { path: [...position.path, selection.responseKey], selection }),
           (value) => [selection.responseKey, value] as const
         )
       },
       { concurrency: "unbounded" }
-    ).pipe(Effect.map(recordOf))
+    )).pipe(Effect.map(recordOf))
+    return position.selection.using?.(typeName, work) ?? work
   }
 
-  const data = yield* propagatedToNull(executeSelections("Query", undefined, operation.selections, []))
+  const data = yield* propagatedToNull(executeSelections("Query", undefined, { path: [], selection: { responseKey: "", field: "", selections: () => operation.selections } }))
   return errors.length === 0 ? { data } : { errors, data }
 })

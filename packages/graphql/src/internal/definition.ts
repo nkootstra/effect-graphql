@@ -16,6 +16,14 @@ export declare const accepts: unique symbol
 export declare const needs: unique symbol
 /** Exists only in types: the values that an input type decodes to. */
 export declare const decodesTo: unique symbol
+/** Exists only in types: what an output type is, so that interfaces can be compared with the types that implement them. */
+export declare const shape: unique symbol
+/** Exists only in types: the arguments and the output of a field. */
+export declare const signature: unique symbol
+/** Exists only in types: the fields of an interface. */
+export declare const signatures: unique symbol
+/** Exists only in types: the name of an object or an interface, and those of the interfaces that it implements. */
+export declare const names: unique symbol
 
 /** What a response may say about a failed field. */
 export interface PublicError {
@@ -68,8 +76,33 @@ export type LeafDefinition = ScalarDefinition | EnumDefinition
 export interface ObjectDefinition<out R> {
   readonly kind: "Object"
   readonly name: string
+  readonly interfaces: ReadonlyArray<InterfaceDefinition<R>>
   /** Runs during compilation, so that types can refer to each other. */
   readonly fields: () => FieldDeclarations<R>
+}
+
+export interface InterfaceDefinition<out R> {
+  readonly kind: "Interface"
+  readonly name: string
+  readonly interfaces: ReadonlyArray<InterfaceDefinition<R>>
+  /** Runs during compilation, so that types can refer to each other. */
+  readonly fields: () => SignatureDeclarations<R>
+}
+
+export type SignatureDeclarations<R> = Readonly<Record<string, { readonly [definition]: SignatureDefinition<R> }>>
+
+export interface UnionDefinition<out R> {
+  readonly kind: "Union"
+  readonly name: string
+  /** Runs during compilation, so that types can refer to each other. */
+  readonly members: () => ReadonlyArray<{ readonly [definition]: ObjectDefinition<R> }>
+}
+
+/** What a resolver returns for an interface or a union: a value with its object type. */
+export interface InstanceDefinition {
+  readonly kind: "Instance"
+  readonly type: ObjectDefinition<unknown>
+  readonly value: unknown
 }
 
 export type FieldDeclarations<R> = Readonly<Record<string, { readonly [definition]: FieldDefinition<never, R> }>>
@@ -87,6 +120,8 @@ export interface NonNullDefinition<out Inner> {
 export interface QueryDefinition<out R> {
   readonly kind: "Schema"
   readonly query: ObjectDefinition<R>
+  /** Object types that no field refers to, because only an interface leads to them. */
+  readonly types: ReadonlyArray<ObjectDefinition<R>>
 }
 
 export interface InputObjectDefinition {
@@ -98,8 +133,10 @@ export interface InputObjectDefinition {
   readonly fields: () => Readonly<Record<string, { readonly [definition]: ArgumentDefinition }>>
 }
 
-export type NamedDefinition<R> = LeafDefinition | InputObjectDefinition | ObjectDefinition<R>
-export type NullableDefinition<R> = LeafDefinition | ObjectDefinition<R> | ListDefinition<OutputDefinition<R>>
+/** The types with fields to select, or with members that have them. */
+export type CompositeDefinition<R> = ObjectDefinition<R> | InterfaceDefinition<R> | UnionDefinition<R>
+export type NamedDefinition<R> = LeafDefinition | InputObjectDefinition | CompositeDefinition<R>
+export type NullableDefinition<R> = LeafDefinition | CompositeDefinition<R> | ListDefinition<OutputDefinition<R>>
 export type OutputDefinition<R> = NullableDefinition<R> | NonNullDefinition<NullableDefinition<R>>
 export type NullableInputDefinition = LeafDefinition | InputObjectDefinition | ListDefinition<InputDefinition>
 export type InputDefinition = NullableInputDefinition | NonNullDefinition<NullableInputDefinition>
@@ -117,9 +154,13 @@ export interface DefaultDefinition {
 }
 export type ArgumentDefinition = InputDefinition | DefaultDefinition
 
-export interface FieldDefinition<in Parent, out R> {
+/** What clients see of a field. */
+export interface SignatureDefinition<out R> {
   readonly args: ReadonlyMap<string, ArgumentDefinition>
   readonly output: OutputDefinition<R>
+}
+
+export interface FieldDefinition<in Parent, out R> extends SignatureDefinition<R> {
   /** Every failure has become a public error, and `report` has received it. Interrupting the request has not. */
   readonly resolve: (
     parent: Parent,

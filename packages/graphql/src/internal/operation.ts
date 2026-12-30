@@ -22,8 +22,14 @@ export interface Selection {
   readonly field: string
   /** The decoded values of given arguments only. An argument that the client leaves out has no entry. */
   readonly args?: ReadonlyMap<string, Effect.Effect<unknown, ArgumentProblem>>
-  /** Absent for a leaf. */
-  readonly selections?: ReadonlyArray<Selection>
+  /** What is selected below it when its value has the object type with this name. Absent for a leaf. */
+  readonly selections?: (type: string) => ReadonlyArray<Selection>
+  /** At most how many selections one object can have here. */
+  readonly most?: () => number
+  /** At most how many selections of the document `selections` still has to read for a type, or 0 when it has read them. */
+  readonly unread?: (type: string) => number
+  /** Runs the work for an object of a type. It waits when the unfinished objects at its depth use too many selections. */
+  readonly using?: <A, E, R>(type: string, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly locations?: ReadonlyArray<Location>
 }
 

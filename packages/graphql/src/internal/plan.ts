@@ -1,14 +1,15 @@
 import { Effect } from "effect"
 import { Bound, decodeArgument, decodeVariable, type InputBudget, describeProblem, type InputContext, trusted, Written } from "./coercion.ts"
 import type { InputDefinition } from "./definition.ts"
-import { fieldsOf, type Fragments, selectionSetsOf } from "./fragments.ts"
+import { fieldsOf, type Fragments } from "./fragments.ts"
 import type { FieldNode, OperationNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
 import type { Problem } from "./language/source.ts"
 import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
 import type { ArgumentProblem, Location, Selection } from "./operation.ts"
 import { recordOf } from "./record.ts"
-import { type FieldPlan, namedType, type ObjectPlan, type Registry } from "./registry.ts"
+import { type FieldPlan, isComposite, namedType, type ObjectPlan, type Registry } from "./registry.ts"
 import { sizeOf, sizeOfName, sizeOfText } from "./scalars.ts"
+import { makeSharedPlans } from "./shared.ts"
 import { groupBy, responseKeyOf, variableType } from "./validation.ts"
 
 interface VariablePlan {
@@ -39,36 +40,186 @@ export const planOperation = <R>(
     return type === undefined ? [] : [{ name, type, offset, ...(defaultValue === undefined ? {} : { defaultValue }) }]
   })
   const query = types.get("Query")
-  const bind = query?.kind === "Object" ? planSelections([operation.selectionSet], fragments, query, types, locate, makeArguments(types, locate)) : () => []
+  const bind = query?.kind === "Object" ? planSelections([operation.selectionSet], fragments, query, types, locate, makeArguments(types, locate), makeShared(), makeSizes(fragments)) : () => []
   return { types, variables, locate, bind }
 }
 
-/** Merges fields with the same response key. Validation has checked that they ask for the same field. */
+/** Remembers what `make` returns for each name. */
+const memoized = <A>(make: (name: string) => A): (name: string) => A => {
+  const made = new Map<string, readonly [A]>()
+  return (name) => {
+    const [value] = made.get(name) ?? [make(name)]
+    made.set(name, [value])
+    return value
+  }
+}
+
+/** Merges fields with the same response key on one object type. Validation has checked that they ask for the same field. */
 const planSelections = <R>(
   selectionSets: ReadonlyArray<SelectionSetNode>,
   fragments: Fragments,
   parent: ObjectPlan<R>,
   types: Registry<R>,
   locate: (offset: number) => Location,
-  planArguments: PlanArguments
+  planArguments: PlanArguments,
+  share: ShareSelections,
+  sizes: SizeOf,
+  depth = 0,
+  /** Counts what this keeps, when it belongs to a request and not to the operation. */
+  count?: (size: number) => void
 ): OperationPlan["bind"] => {
-  const plans = [...groupBy(fieldsOf(selectionSets, fragments), responseKeyOf)].map(([responseKey, group]) => {
+  const readGroups = () => {
+    const fields = fieldsOf(selectionSets.map((node) => ({ parent, node })), fragments, (_, condition) => {
+      const type = condition === undefined ? parent : types.get(condition.text)
+      return isComposite(type) && type.possible.has(parent.name) ? parent : undefined
+    })
+    return groupBy(fields.map(({ node }) => node), responseKeyOf)
+  }
+  // Only errors need these. A request can have very many plans, and a document can select one field very often,
+  // so a plan keeps no list of its fields and reads them again for its first error.
+  let offsets: ReadonlyMap<string, ReadonlyArray<number>> | undefined
+  const offsetsOf = (key: string) => (offsets ??= new Map([...readGroups()].map(([other, group]) => [other, group.map(({ offset }) => offset)]))).get(key) ?? []
+  const groups = readGroups()
+  count?.([...groups.values()].reduce((sum, group) => sum + 1 + group.filter(({ selectionSet }) => selectionSet !== undefined).length, 0))
+  const plans = [...groups].map(([responseKey, group]) => {
     const [{ name: field }] = group
     const declaration = parent.fields.get(field)
     const bindArguments = declaration && planArguments(group[0], declaration)
-    const locations = group.map(({ offset }) => locate(offset))
+    let located: ReadonlyArray<Location> | undefined
+    const locations = () => located ??= offsetsOf(responseKey).map(locate)
 
     const named = namedType(declaration?.output)
-    const type = named && types.get(named.name)
-    const bindChildren = type?.kind === "Object"
-      ? planSelections(selectionSetsOf(group), fragments, type, types, locate, planArguments)
-      : undefined
-
-    return (values: VariableValues, budget: InputBudget): Selection => {
-      return { responseKey, field, locations, ...(bindArguments === undefined ? {} : { args: bindArguments(values, budget) }), ...(bindChildren === undefined ? {} : { selections: bindChildren(values, budget) }) }
+    const children = group.flatMap(({ selectionSet }) => selectionSet === undefined ? [] : [selectionSet])
+    const planBelow = (name: string, countBelow?: (size: number) => void) => {
+      const type = types.get(name)
+      return type?.kind === "Object" ? planSelections(children, fragments, type, types, locate, planArguments, share, sizes, depth + 1, countBelow) : () => []
     }
+    // Every object of a response asks for this, and a document can select one field very often.
+    let size: number | undefined
+    const most = () => size ??= sizes(children)
+    // Waits for the type of a value. Under interfaces and unions there can be very many combinations of types.
+    // A response has few of them, but all requests together do not, so the operation keeps only what has one type.
+    // Each request plans the others, and values below different types that have the same selections share these.
+    const bindChildren = !isComposite(named) ? undefined
+      : named.kind === "Object" && count === undefined ? bindOnce(memoized((name) => planBelow(name)), most)
+      : share(children, depth, most, planBelow)
+
+    return (values: VariableValues, budget: InputBudget): Selection => ({
+      responseKey,
+      field,
+      get locations() {
+        return locations()
+      },
+      ...(bindArguments === undefined ? {} : { args: bindArguments(values, budget) }),
+      ...(bindChildren === undefined ? {} : { most, ...bindChildren(values, budget) })
+    })
   })
   return (values, budget) => plans.map((plan) => plan(values, budget))
+}
+
+type SizeOf = (selectionSets: ReadonlyArray<SelectionSetNode>) => number
+
+/**
+ * Gives at most how many selections there are to read for the fields of one
+ * object, without those below its fields. Planning reads each fragment once,
+ * however often these selection sets spread it, so this counts it once too.
+ */
+const makeSizes = (fragments: Fragments): SizeOf => {
+  interface Own {
+    readonly size: number
+    readonly spreads: ReadonlySet<string>
+  }
+  const known = new WeakMap<SelectionSetNode, Own>()
+  const ownOf = (selectionSet: SelectionSetNode): Own => {
+    const found = known.get(selectionSet)
+    if (found !== undefined) return found
+    let size = 0
+    const spreads = new Set<string>()
+    for (const selection of selectionSet.selections) {
+      size++
+      if (selection.kind === "FragmentSpread") spreads.add(selection.name)
+      if (selection.kind !== "InlineFragment") continue
+      const inside = ownOf(selection.selectionSet)
+      size += inside.size
+      for (const name of inside.spreads) spreads.add(name)
+    }
+    const own = { size, spreads }
+    known.set(selectionSet, own)
+    return own
+  }
+  return (selectionSets) => {
+    const names = new Set<string>()
+    let size = 0
+    const add = (selectionSet: SelectionSetNode) => {
+      const own = ownOf(selectionSet)
+      size += own.size
+      for (const name of own.spreads) names.add(name)
+    }
+    for (const selectionSet of selectionSets) add(selectionSet)
+    // This also comes to the names that it adds on the way.
+    for (const name of names) {
+      const fragment = fragments.get(name)
+      if (fragment !== undefined) add(fragment.selectionSet)
+    }
+    return size
+  }
+}
+
+type BindBelow = (values: VariableValues, budget: InputBudget) => Required<Pick<Selection, "selections" | "unread">> & Pick<Selection, "using">
+type ShareSelections = (
+  children: ReadonlyArray<SelectionSetNode>,
+  depth: number,
+  most: () => number,
+  plan: (type: string, count: (size: number) => void) => OperationPlan["bind"]
+) => BindBelow
+
+/** For what the operation itself has planned, and never drops. */
+const bindOnce = (plan: (type: string) => OperationPlan["bind"], most: () => number): BindBelow => (values, budget) => {
+  const read = new Set<string>()
+  const selections = memoized((type) => plan(type)(values, budget))
+  return {
+    selections: (type) => {
+      read.add(type)
+      return selections(type)
+    },
+    unread: (type) => read.has(type) ? 0 : most()
+  }
+}
+
+/** Plans selections once in each request for a type, whichever types are around the values, as long as they are kept or in use. */
+const makeShared = (): ShareSelections => {
+  const numbers = new WeakMap<SelectionSetNode, number>()
+  let count = 0
+  const numberOf = (node: SelectionSetNode) => {
+    const number = numbers.get(node) ?? count++
+    numbers.set(node, number)
+    return number
+  }
+  const requests = new WeakMap<InputBudget, ReturnType<typeof makeSharedPlans>>()
+  return (children, depth, most, plan) => {
+    // Fragments bring the same selections to several depths, and these wait for each other.
+    const id = `${depth}: ${children.map(numberOf).join(" ")}`
+    return (values, budget) => {
+      const plans = requests.get(budget) ?? makeSharedPlans()
+      requests.set(budget, plans)
+      const find = (type: string) => plans.find(id, type, depth)
+      return {
+        selections: (type) => {
+          const shared = find(type)
+          if (shared.selections !== undefined) return shared.selections
+          let size = children.length
+          const selections = plan(type, (more) => {
+            size += more
+          })(values, budget)
+          shared.selections = selections
+          plans.keep(shared, size)
+          return selections
+        },
+        unread: (type) => plans.has(id, type) ? 0 : most(),
+        using: (type, work) => plans.using(() => find(type), () => most() + children.length, work)
+      }
+    }
+  }
 }
 
 type BindArguments = (values: VariableValues, budget: InputBudget) => NonNullable<Selection["args"]>

@@ -248,10 +248,9 @@ describe("features outside the supported subset", () => {
     ["{ value @skip(if: true) }", "1:9 Directives are not supported yet"],
     ["query @a { value }", "1:7 Directives are not supported yet"],
     ["query ($a: Int @b) { value(int: $a) }", "1:16 Directives are not supported yet"],
-    ["{ value user(id: 1) { __typename } }", "1:23 Introspection fields are not supported yet"],
     ["mutation { value }", "1:1 Mutations are not supported yet"],
     ["{ value } subscription S { value }", "1:11 Subscriptions are not supported yet"],
-    ["{ kind: __typename }", "1:3 Introspection fields are not supported yet"],
+    ["{ kind: __schema { x } }", "1:3 Introspection fields are not supported yet"],
     ["{ __schema { x } }", "1:3 Introspection fields are not supported yet"],
     ["{ __type(name: \"A\") { x } }", "1:3 Introspection fields are not supported yet"],
     // The other rules do not judge a document that uses such a feature, in any operation.
@@ -284,7 +283,7 @@ describe("limits", () => {
   it.effect.each([0, -1, Number.NaN])("never turn an invalid document into a valid one, also when the maximum is %s", (maximum) =>
     Effect.gen(function*() {
       expect((yield* check("{ missing other }", maximum)).lines).toEqual([`The document has more than ${maximum} errors`])
-      expect(yield* check("{ __typename }", maximum)).toMatchObject({ unsupported: true, lines: [expect.anything()] })
+      expect(yield* check("{ __schema { x } }", maximum)).toMatchObject({ unsupported: true, lines: [expect.anything()] })
     }))
 
   it.effect("hold for a name that is repeated more often than a call can have arguments", () =>

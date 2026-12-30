@@ -70,9 +70,9 @@ The library has no HTTP support yet. The repository has [an example](https://git
 | Supported | Refused with an error for now |
 |---|---|
 | Queries with names, more than one operation in a document, aliases | Mutations and subscriptions |
-| Arguments with literals, lists, input objects and variables, and defaults of all of these | Interfaces and unions |
-| Objects, lists, enums, the five built-in scalars and your own | Directives |
-| Merging of fields with the same response key, and fragments | Introspection, such as `__typename` |
+| Arguments with literals, lists, input objects and variables, and defaults of all of these | Directives |
+| Objects, interfaces, unions, lists, enums, the five built-in scalars and your own | The introspection fields `__schema` and `__type` |
+| Merging of fields with the same response key, fragments, and `__typename` | |
 
 The whole document is checked before anything runs. When a feature that is not supported yet is the reason for a refusal, the error says so.
 
@@ -94,7 +94,7 @@ Gql.compile(api, {
     bytes: 131_072, // of the document, in UTF-8
     tokens: 10_000,
     depth: 64, // of selection sets, lists and input objects inside each other with fragments in place, and inside each variable without what your own scalars contain; at most 256
-    selections: 10_000, // of all operations, and of the fragments and variables that these use, counting those of a fragment again for each object that it is used on
+    selections: 10_000, // of all operations, and of the fragments and variables that these use, counting those of a fragment again for each place in the document that uses it
     inputs: 1_000_000, // values in the arguments of a request, counted again for each object that a field is read from, and for each copy of a default
     errors: 100 // that a response reports about the document or its variables, before it says that there are more
   }
@@ -103,7 +103,11 @@ Gql.compile(api, {
 
 A field reads its arguments again for each object, so that a resolver that changes them changes nothing else. A short query can write a long list for a field of very many objects, and `inputs` limits that. The default of a variable, the defaults inside a variable and the brackets that it leaves out count too. Variables that need more than the limit allows are an error of the request, before any resolver runs. After that, an argument for which the request has too few values left is an error of its field. The values that the query writes are counted before any resolver receives them, and a default is counted before it is copied. Validation reads each value of the document once before that, which does not count. A text, a number or a name counts once more for each 1,000 characters. A variable that is the whole argument is read once and then counts as one for each object, so send a long value as a variable. The message names the limit and not the value. Fields run at the same time, so the order in which resolvers finish can decide which fields fail.
 
+Fields with the same key are compared again for each object type that they can be on. A document may need ten times `selections` of these comparisons. A valid one can go over that when it has fragments on many types, together with very many selections of the interface or with more such fragments inside each other.
+
 The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. Limit the size of a request before you run it. Resolvers that use the same variable can get the same object, so do not change it.
+
+Nothing limits the size of a response yet, so do not let clients that you do not trust send their own queries. Lists inside lists multiply, and a small query can then ask for very much work. Lists of an interface or a union cost the most: selections for one of the types make the library plan again for each combination of types, so the work can grow to the objects in the response times the selections in the document. A document of 41 KB with 11 levels of such lists took over 2 seconds of processor time. A request keeps at most 50,000 selections of these plans, or one that is larger, drops the oldest and plans them again when it needs them. The objects that are not finished use at most as many at each depth. Others wait, so such a query can run fewer resolvers at once than `concurrency` allows. A large request does give other requests a turn while it runs, and stops at an interruption, so a deadline with `Effect.timeout` works. Such a request is therefore not synchronous, also when all its resolvers are: `Effect.runSync` works for small ones only.
 
 ## Declare a schema
 
@@ -113,7 +117,7 @@ The limits do not cover the number of resolvers that a valid query runs, or the 
 - An argument with a default always has a value: `first: Gql.withDefault(Gql.nonNull(Gql.Int), 10)`. A client that sends `null` does not get the default. `compile` refuses a default that is written with more than 100,000 parts or 10,000 levels. Each value, list and input object is one part. What a custom scalar contains, and the defaults of fields that it leaves out, do not count.
 - A resolver that can fail needs `errors`: a function that returns what clients may see, or `Gql.mask` to tell them nothing. Defects are always masked. The cause of a masked error goes to the log.
 - The services that resolvers need stay in the type of the schema, `Users` in this example.
-- For types that refer to each other, pass the fields as a function and annotate the constant: `const Person: Gql.ObjectType<Domain, Services> = Gql.object("Person", Domain, () => ({ ... }))`.
+- For types that refer to each other, pass the fields as a function and annotate the constant: `const Person: Gql.ObjectType<Domain, Services> = Gql.object("Person", Domain, () => ({ ... }))`. When the type belongs to an interface or a union, add its name and those of its interfaces: `Gql.ObjectType<Domain, Services, "Person" | "Node">`.
 - These checks need `strict` in your `tsconfig.json`.
 
 ### Write records in the call
@@ -130,6 +134,10 @@ Clients can use such an entry, and its values are checked like all others. The t
 - A resolver can receive an argument or a field that its type does not have. For a `oneOf`, the fields that its type does have are then all absent. Code that relies on one of them throws, which is a masked error of that field.
 - A resolver can receive the value of an enum name that its type does not have.
 - The services that such a field needs are not in the type of the schema. When they are missing, the field gives a masked error.
+
+The same holds for an object type that you annotate with only the names of its interfaces, such as `ObjectType<User, never, "Node">`. TypeScript then cannot tell it from the other objects with that interface, so a union of it accepts those too. A resolver that returns one of them gives a masked error. Add its own name to the annotation, or leave the annotation out.
+
+The members of a union and the interfaces of an object type have to be a list that is written in the call. A list that `map` or `filter` made can lack any of its types, so TypeScript then accepts no value for them.
 
 Write the record in the call, without a spread of a record whose keys TypeScript does not know, and none of this can happen.
 
@@ -149,6 +157,36 @@ const joined = Gql.field({
 - Clients see the names of an enum, such as `ADMIN`. Resolvers return and receive the values, such as `"admin"`. TypeScript widens a literal inside `Effect.succeed` to `string`, so write `Effect.succeed("admin" as const)` there.
 - The codec of a scalar decodes what a client sends and encodes what a resolver returns. It cannot need services. A value that it refuses is an error of the request when it comes from the client, and a masked error of the field when it comes from a resolver. A literal with a variable inside, such as `{ from: $day }`, is only complete when the operation runs, so refusing that is an error of the field. Without a `literal` function, it is still an error of the request when it has a part that no JSON looks like, such as an enum value.
 - A value that is written in the document reaches the codec as the JSON that it looks like. For another reading, such as an integer that is too large for a JavaScript number, pass `literal`: `Gql.scalar("Big", { codec: Schema.BigIntFromString, literal: (value) => value.kind === "Int" ? value.text : undefined })`.
+
+### Interfaces and unions
+
+```ts
+const Node = Gql.interface("Node", { id: Gql.signature({ output: Gql.nonNull(Gql.ID) }) })
+
+const Book = Gql.object("Book", BookRow, {
+  id: Gql.property("id", Gql.nonNull(Gql.ID)),
+  title: Gql.property("title", Gql.String)
+}, { implements: [Node] })
+
+const Author = Gql.object("Author", AuthorRow, {
+  id: Gql.property("id", Gql.nonNull(Gql.ID)),
+  name: Gql.property("name", Gql.String)
+}, { implements: [Node] })
+
+const SearchResult = Gql.union("SearchResult", [Book, Author])
+
+const search = Gql.field({
+  args: { text: Gql.nonNull(Gql.String) },
+  output: Gql.list(SearchResult),
+  resolve: (_, { text }) => Effect.map(findBooks(text), (books) => books.map((book) => Gql.as(Book, book)))
+})
+```
+
+- A resolver says which object type a value has with `Gql.as(Book, book)`. An object type that is not a member, or that does not implement the interface, does not typecheck. If it still happens, the client gets an error for that field, and the log has the name of the type.
+- TypeScript checks that the fields of an object type fit its interfaces, and names those that do not. It compares scalars by the values that resolvers use, so only `compile` tells `ID` from `String`.
+- A field that you annotate with `Gql.Field<Parent, Services>` does not say what its type is, so only `compile` checks it against the interface.
+- `implements` needs every interface, also those that another interface implements.
+- An object type that no field refers to, because only an interface leads to it, has to be listed: `Gql.schema({ query, types: [Book] })`.
 
 ### Input objects
 

@@ -245,7 +245,7 @@ describe("prepare", () => {
   it.effect.each<readonly [document: string, phase: string, unsupported: boolean, message: string]>([
     ["{ echo", "parse", false, "1:7 Expected a name, found the end of the document"],
     ["{ a\n b }", "validate", false, "1:3 The type \"Query\" has no field \"a\"\n2:2 The type \"Query\" has no field \"b\""],
-    ["{ __typename }", "validate", true, "1:3 Introspection fields are not supported yet"],
+    ["{ __schema { x } }", "validate", true, "1:3 Introspection fields are not supported yet"],
     ["mutation { echo }", "validate", true, "1:1 Mutations are not supported yet"],
     ["query A { echo } query B { echo }", "select", false, "The document has more than one operation, so the request has to name one"]
   ])("fails for %j with a typed error", ([document, phase, unsupported, message]) =>
@@ -284,6 +284,7 @@ describe("options", () => {
     ["tokens NaN", { limits: { tokens: Number.NaN } }, "options.limits.tokens: is not a whole number of at least 1"],
     ["errors 0", { limits: { errors: 0 } }, "options.limits.errors: is not a whole number of at least 1"],
     ["inputs 0", { limits: { inputs: 0 } }, "options.limits.inputs: is not a whole number of at least 1"],
+    ["selections 0", { limits: { selections: 0 } }, "options.limits.selections: is not a whole number of at least 1"],
     ["depth 0", { limits: { depth: 0 } }, "options.limits.depth: is not a whole number from 1 to 256"],
     ["depth 257", { limits: { depth: 257 } }, "options.limits.depth: is not a whole number from 1 to 256"]
   ])("refuse %s", ([, options, message]) =>

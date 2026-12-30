@@ -59,7 +59,7 @@ export const typeName = <R>(type: OutputDefinition<R> | InputDefinition): string
 /** What the conversion of a value needs to know apart from its type. */
 export interface InputContext {
   /** The named types of the schema. */
-  readonly types: ReadonlyMap<string, InputObjectPlan | { readonly kind: "Scalar" | "Enum" | "Object" }>
+  readonly types: ReadonlyMap<string, InputObjectPlan | { readonly kind: "Scalar" | "Enum" | "Object" | "Interface" | "Union" }>
   /** How many lists and input objects may contain each other. A type that contains itself has no limit of its own. */
   readonly depth: number
   readonly budget: InputBudget
