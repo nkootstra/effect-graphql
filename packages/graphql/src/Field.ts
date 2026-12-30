@@ -62,10 +62,10 @@ export type FieldOptions<Parent, Args extends Arguments, A, OutputServices, E, R
  * that starts in the resolver. Interrupting the request itself is not an error
  * of the field.
  */
-export function field<A, OutputServices, E, R, Parent = unknown, Args extends Arguments = {}>(
+export function field<A, OutputServices, E, R = never, Parent = unknown, Args extends Arguments = {}>(
   options: FieldOptions<Parent, Args, A, OutputServices, E, R> & { readonly errors: ErrorPolicy<NoInfer<E>> }
 ): Field<Parent, R | OutputServices>
-export function field<A, OutputServices, R, Parent = unknown, Args extends Arguments = {}>(
+export function field<A, OutputServices, R = never, Parent = unknown, Args extends Arguments = {}>(
   options: FieldOptions<Parent, Args, A, OutputServices, never, R>
 ): Field<Parent, R | OutputServices>
 export function field<A, OutputServices, E, R, Parent, Args extends Arguments = {}>(
@@ -77,8 +77,8 @@ export function field<A, OutputServices, E, R, Parent, Args extends Arguments = 
       args: new Map(Object.entries<InputType<unknown>>(args ?? {}).map(([name, type]) => [name, type?.[definition]] as const)),
       output: output[definition],
       // The executor decodes each argument with the type declared here, which TypeScript cannot follow.
-      resolve: (parent, decoded) =>
-        Effect.suspend(() => resolve(parent, decoded as DecodedArguments<Args>)).pipe(Effect.catchCause(toPublicError(expose)))
+      resolve: (parent, decoded, report) =>
+        Effect.suspend(() => resolve(parent, decoded as DecodedArguments<Args>)).pipe(Effect.catchCause(toPublicError(expose, report)))
     }
   }
 }
@@ -91,6 +91,7 @@ export const property = <const K extends string, A, R>(
   [definition]: {
     args: new Map<string, never>(),
     output: output[definition],
-    resolve: (parent) => Effect.suspend(() => Effect.succeed(parent[key])).pipe(Effect.catchCause(toPublicError(undefined)))
+    resolve: (parent, _, report) =>
+      Effect.sync(() => parent[key]).pipe(Effect.catchCause(toPublicError(undefined, report)))
   }
 })

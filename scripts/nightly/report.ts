@@ -105,7 +105,7 @@ const summary = [
   "",
   `- GraphQL.js upstream ${code(commits.upstream)}, version ${code(upstream?.version ?? "unknown")}`,
   `- GraphQL.js pinned ${code(pinned?.version ?? "unknown")}`,
-  `- This repository ${code(commits.native)}. The native engine did not run, because it does not exist yet.`,
+  `- This repository ${code(commits.native)}. The native engine did not run, because it cannot read a query yet.`,
   `- ${comparison.length} of ${cases.length} cases compared`,
   ...(standards ?? []).map(({ name, newest, adopted, draft }) =>
     `- ${name}: follows ${code(adopted)}, newest is ${code(newest)}, draft at ${code(draft)}`

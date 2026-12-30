@@ -49,6 +49,15 @@ const userField = Gql.field({
 })
 is<Gql.Field<unknown, Users | Audit>>()(userField, true)
 
+// A stub needs no services.
+const stub = Gql.field({
+  output: Gql.String,
+  resolve: () => {
+    throw new Error("Not written yet")
+  }
+})
+is<Gql.Field<unknown>>()(stub, true)
+
 const api = Gql.schema({ query: { user: userField, version: Gql.field({ output: Gql.String, resolve: () => Effect.succeed("1") }) } })
 is<Gql.SchemaDefinition<Users | Audit>>()(api, true)
 is<Effect.Effect<Gql.CompiledSchema<Users | Audit>, Gql.InvalidSchemaError>>()(Gql.compile(api), true)

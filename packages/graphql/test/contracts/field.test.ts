@@ -11,7 +11,16 @@ class Failed extends Schema.TaggedError<Failed>()("Failed", { reason: Schema.Str
 const failed = (reason: string) => Effect.fail(new Failed({ reason }))
 
 /** What the resolver of a field gives to the part of the library that builds the response. */
-const resolve = (field: Gql.Field<unknown>) => field[definition].resolve(undefined, {})
+const resolve = <Parent>(field: Gql.Field<Parent>, parent: Parent) =>
+  Effect.suspend(() => {
+    const reported: Array<Gql.PublicError> = []
+    return field[definition].resolve(parent, {}, (error) => {
+      reported.push(error)
+    }).pipe(
+      // The response takes what is reported, so it has to be the same.
+      Effect.tapError((error) => Effect.sync(() => expect(reported).toStrictEqual([error])))
+    )
+  })
 
 describe("the errors of a field", () => {
   const secret = "password=hunter2"
@@ -44,7 +53,7 @@ describe("the errors of a field", () => {
       const logger = Logger.make<unknown, void>(({ cause }) => {
         logged.push(Cause.pretty(cause))
       })
-      const error = yield* resolve(field).pipe(Effect.flip, Effect.provide(Logger.layer([logger])))
+      const error = yield* resolve(field, undefined).pipe(Effect.flip, Effect.provide(Logger.layer([logger])))
 
       expect(error).toEqual({ message: "Internal error" })
       expect(logged).toEqual([expect.stringContaining(secret)])
@@ -58,20 +67,20 @@ describe("the errors of a field", () => {
       })
       const field = Gql.field({ output: Gql.String, resolve: () => failed("taken"), errors: ({ reason }) => ({ message: `Name ${reason}` }) })
 
-      expect(yield* resolve(field).pipe(Effect.flip, Effect.provide(Logger.layer([logger])))).toEqual({ message: "Name taken" })
+      expect(yield* resolve(field, undefined).pipe(Effect.flip, Effect.provide(Logger.layer([logger])))).toEqual({ message: "Name taken" })
       expect(logged).toEqual([])
     }))
 
   it.effect("show only the message, also when the policy returns the error itself", () =>
     Effect.gen(function*() {
       const field = Gql.field({ output: Gql.String, resolve: () => failed("taken"), errors: (error) => error })
-      expect(yield* Effect.flip(resolve(field))).toStrictEqual({ message: "taken" })
+      expect(yield* Effect.flip(resolve(field, undefined))).toStrictEqual({ message: "taken" })
     }))
 
   it.effect("include a resolver that interrupts itself", () =>
     Effect.gen(function*() {
       const field = Gql.field({ output: Gql.String, resolve: () => Effect.interrupt })
-      expect(yield* Effect.flip(resolve(field))).toEqual({ message: "Internal error" })
+      expect(yield* Effect.flip(resolve(field, undefined))).toEqual({ message: "Internal error" })
     }))
 
   it.effect("include the interruption of a fiber that the resolver waits for", () =>
@@ -85,7 +94,7 @@ describe("the errors of a field", () => {
             return yield* Fiber.join(work)
           })
       })
-      expect(yield* Effect.flip(resolve(field))).toEqual({ message: "Internal error" })
+      expect(yield* Effect.flip(resolve(field, undefined))).toEqual({ message: "Internal error" })
     }))
 
   it.effect("do not include the interruption of the request", () =>
@@ -95,7 +104,7 @@ describe("the errors of a field", () => {
         output: Gql.String,
         resolve: () => Effect.andThen(Deferred.succeed(started, undefined), Effect.never)
       })
-      const request = yield* Effect.forkChild(resolve(field))
+      const request = yield* Effect.forkChild(resolve(field, undefined))
       yield* Deferred.await(started)
       yield* Fiber.interrupt(request)
 
@@ -111,12 +120,12 @@ it.effect("a property that throws is a masked error", () =>
         throw new Error("password=hunter2")
       }
     }
-    expect(yield* Effect.flip(Gql.property("name", Gql.String)[definition].resolve(user, {}))).toEqual({ message: "Internal error" })
+    expect(yield* Effect.flip(resolve(Gql.property("name", Gql.String), user))).toEqual({ message: "Internal error" })
   }))
 
 it.effect("a property field reads its own key of the parent", () =>
   Effect.gen(function*() {
     const user = { name: "Ada", nick: "ace" }
-    expect(yield* Gql.property("name", Gql.String)[definition].resolve(user, {})).toBe("Ada")
-    expect(yield* Gql.property("nick", Gql.String)[definition].resolve(user, {})).toBe("ace")
+    expect(yield* resolve(Gql.property("name", Gql.String), user)).toBe("Ada")
+    expect(yield* resolve(Gql.property("nick", Gql.String), user)).toBe("ace")
   }))

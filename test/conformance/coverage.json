@@ -4,8 +4,8 @@
     "http": "https://http-spec.graphql.org/September2026/"
   },
   "capabilities": [
-    { "id": "execution", "title": "Field execution, lists and null propagation", "milestone": "typed kernel", "status": "unimplemented" },
-    { "id": "response", "title": "Response format and serialization", "milestone": "typed kernel", "status": "unimplemented" },
+    { "id": "execution", "title": "Field execution, lists and null propagation", "milestone": "text queries", "status": "unimplemented" },
+    { "id": "response", "title": "Response format and serialization", "milestone": "text queries", "status": "unimplemented" },
     { "id": "language", "title": "Parsing", "milestone": "text queries", "status": "unimplemented" },
     { "id": "requests", "title": "Operation selection and input coercion", "milestone": "text queries", "status": "unimplemented" },
     { "id": "validation", "title": "Document validation", "milestone": "query coverage", "status": "unimplemented" },
