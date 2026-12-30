@@ -70,6 +70,14 @@ describe("a text query", () => {
       )
     }))
 
+  it.effect("cannot select what the objects of the application have and the schema does not", () =>
+    Effect.gen(function*() {
+      expect(ada).toHaveProperty("internalNote")
+      const schema = yield* Gql.compile(usersSchema(nonNull(list(UserType))))
+      const result = yield* Gql.execute(schema, { document: "{ users { id internalNote } }" }).pipe(Effect.provide(usersLayer([ada])))
+      expect(result).toEqual({ errors: [{ message: `The type "User" has no field "internalNote"`, locations: [{ line: 1, column: 14 }] }] })
+    }))
+
   it.effect("gives an empty object for a selection set without selections", () =>
     Effect.gen(function*() {
       const schema = yield* Gql.compile(usersSchema(nonNull(list(UserType))))
@@ -195,8 +203,8 @@ describe("a request that cannot run", () => {
     ["a syntax error", { document: "{ user(id: 1) { id }" }, "Expected"],
     ["a validation error after a valid field", { document: "{ user(id: 1) { id } missing }" }, "has no field"],
     ["a validation error in another operation", { document: "query A { user(id: 1) { id } } query B { missing }", operationName: "A" }, "has no field"],
-    ["a feature that is not supported", { document: "{ user(id: 1) { id } __schema { types { name } } } mutation M { a }", operationName: "M" }, "not supported yet"],
-    ["a mutation", { document: "mutation { user(id: 1) { id } }" }, "Mutations are not supported yet"],
+    ["an operation that the schema has no type for, after one that is valid", { document: "{ user(id: 1) { id } __schema { types { name } } } mutation M { a }", operationName: "M" }, "The schema has no mutation type"],
+    ["a mutation", { document: "mutation { user(id: 1) { id } }" }, "The schema has no mutation type"],
     ["an unknown operation", { document: "query A { user(id: 1) { id } }", operationName: "B" }, "no operation with the name \"B\""],
     ["a long unknown operation", { document: "query A { user(id: 1) { id } }", operationName: "B".repeat(1_000) }, `no operation with the name "${"B".repeat(100)}…"`],
     ["a name for an operation without one", { document: "{ user(id: 1) { id } }", operationName: "" }, "no operation with the name \"\""],
@@ -242,16 +250,16 @@ describe("a request that cannot run", () => {
 })
 
 describe("prepare", () => {
-  it.effect.each<readonly [document: string, phase: string, unsupported: boolean, message: string]>([
-    ["{ echo", "parse", false, "1:7 Expected a name, found the end of the document"],
-    ["{ a\n b }", "validate", false, "1:3 The type \"Query\" has no field \"a\"\n2:2 The type \"Query\" has no field \"b\""],
-    ["mutation { a }", "validate", true, "1:1 Mutations are not supported yet"],
-    ["mutation { echo }", "validate", true, "1:1 Mutations are not supported yet"],
-    ["query A { echo } query B { echo }", "select", false, "The document has more than one operation, so the request has to name one"]
-  ])("fails for %j with a typed error", ([document, phase, unsupported, message]) =>
+  it.effect.each<readonly [document: string, phase: string, message: string]>([
+    ["{ echo", "parse", "1:7 Expected a name, found the end of the document"],
+    ["{ a\n b }", "validate", "1:3 The type \"Query\" has no field \"a\"\n2:2 The type \"Query\" has no field \"b\""],
+    ["mutation { a }", "validate", "1:1 The schema has no mutation type"],
+    ["mutation { echo }", "validate", "1:1 The schema has no mutation type"],
+    ["query A { echo } query B { echo }", "select", "The document has more than one operation, so the request has to name one"]
+  ])("fails for %j with a typed error", ([document, phase, message]) =>
     Effect.gen(function*() {
       const error = yield* Effect.flip(Gql.prepare(yield* Gql.compile(echoing), document))
-      expect(error).toMatchObject({ _tag: "InvalidRequestError", phase, unsupported, message })
+      expect(error).toMatchObject({ _tag: "InvalidRequestError", phase, message })
     }))
 
   it.effect("returns an operation that runs with other variables each time, and runs nothing itself", () =>

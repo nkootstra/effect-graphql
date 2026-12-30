@@ -162,7 +162,7 @@ describe("a custom scalar", () => {
       const document = `query A { echo(wait: "2d") }
 query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
       const refused = yield* Effect.flip(Gql.prepare(schema, document, "A"))
-      expect(refused).toMatchObject({ phase: "validate", unsupported: false })
+      expect(refused).toMatchObject({ phase: "validate" })
       expect(refused.message).toBe([
         "2:20 This is not a valid value of type \"Days\"",
         "2:54 This is not a valid value of type \"Days\"",

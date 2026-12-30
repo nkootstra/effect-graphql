@@ -603,5 +603,117 @@
         "Query.q"
       ]
     }
+  },
+  {
+    "id": "schema.description.everywhere",
+    "schema": "\"All\" schema { query: Query } \"A root\" scalar Any \"Who\" type User { \"Its ID\" id(\"How\" a: Int): ID } type Query { user: User any: Any }",
+    "root": {},
+    "document": "{ __schema { description } User: __type(name: \"User\") { description fields { description args { description } } } Any: __type(name: \"Any\") { description } Query: __type(name: \"Query\") { description } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__schema": {
+          "description": "All"
+        },
+        "User": {
+          "description": "Who",
+          "fields": [
+            {
+              "description": "Its ID",
+              "args": [
+                {
+                  "description": "How"
+                }
+              ]
+            }
+          ]
+        },
+        "Any": {
+          "description": "A root"
+        },
+        "Query": {
+          "description": null
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.roots.queryOnly",
+    "schema": "type Query { a: Mutation } type Mutation { b: Int } schema { query: Query }",
+    "root": {},
+    "document": "{ __schema { queryType { name } mutationType { name } subscriptionType { name } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "__schema": {
+          "queryType": {
+            "name": "Query"
+          },
+          "mutationType": null,
+          "subscriptionType": null
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.types.reachable",
+    "schema": "interface Node { id: ID } type User implements Node { id: ID role: Role } enum Role { A } input In { b: Boolean } type Query { node(in: In): Node }",
+    "root": {},
+    "document": "{ Node: __type(name: \"Node\") { name } User: __type(name: \"User\") { name } Role: __type(name: \"Role\") { name } In: __type(name: \"In\") { name } Missing: __type(name: \"Missing\") { name } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "Node": {
+          "name": "Node"
+        },
+        "User": {
+          "name": "User"
+        },
+        "Role": {
+          "name": "Role"
+        },
+        "In": {
+          "name": "In"
+        },
+        "Missing": null
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.types.kinds",
+    "schema": "interface Node { id: ID } type User implements Node { id: ID role: Role at: Date } enum Role { A } scalar Date union Any = User input In { b: Boolean } type Query { node(in: In): Node any: Any }",
+    "root": {},
+    "document": "{ Node: __type(name: \"Node\") { kind } User: __type(name: \"User\") { kind } Role: __type(name: \"Role\") { kind } In: __type(name: \"In\") { kind } Date: __type(name: \"Date\") { kind } Any: __type(name: \"Any\") { kind } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "Node": {
+          "kind": "INTERFACE"
+        },
+        "User": {
+          "kind": "OBJECT"
+        },
+        "Role": {
+          "kind": "ENUM"
+        },
+        "In": {
+          "kind": "INPUT_OBJECT"
+        },
+        "Date": {
+          "kind": "SCALAR"
+        },
+        "Any": {
+          "kind": "UNION"
+        }
+      },
+      "errors": [],
+      "calls": []
+    }
   }
 ]

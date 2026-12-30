@@ -36,11 +36,10 @@ const runCase = Effect.fn(function*({ document = "", id, operationName, root = {
   const ran = recorder.take()
   const { calls } = ran
   if (Result.isFailure(prepared)) {
-    const { errors: refused, message, phase, unsupported } = prepared.failure
+    const { errors: refused, message, phase } = prepared.failure
     if (calls.length > 0 || "data" in result || JSON.stringify(refused) !== JSON.stringify(result.errors)) {
       return yield* Effect.die(new Error(`${id} was refused by prepare, but execute returned ${JSON.stringify({ result, calls })}`))
     }
-    if (unsupported) return Result.fail(message)
     return Result.succeed<Outcome>({ phase: phase === "select" ? "request" : phase, reason: message, errors: response.errors, calls })
   }
   // A request that starts with the prepared operation has to do the same.

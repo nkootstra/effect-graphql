@@ -86,7 +86,6 @@ if (!supportPageMatches(page, coverage)) {
 
 const withStatus = (status: Status): string =>
   coverage.capabilities.filter((capability) => capability.status === status).map(({ title }) => title).join("; ") || "none"
-const undeclared = coverage.outside.filter(({ needs }) => needs.startsWith("The schema needs"))
 const covered = coverage.rules.filter(({ cases }) => cases.length > 0)
 const summary = [
   "### Conformance",
@@ -94,8 +93,7 @@ const summary = [
   `Supported: ${withStatus("supported")}. Partly supported: ${withStatus("partial")}.`,
   "",
   `- ${known.corpus.length - coverage.outside.length} core cases passed with the library ("${groups.native}")`,
-  `- ${coverage.outside.length - undeclared.length} core cases have a document that the library refuses, because it uses a feature that is not supported yet`,
-  `- ${undeclared.length} core cases have a schema that its API cannot declare yet, so they did not reach the library`,
+  `- ${coverage.outside.length} core cases have a schema that its API cannot declare yet, so they did not reach the library`,
   `- ${known.corpus.length} core cases ran with the pinned GraphQL.js ("${groups.reference}")`,
   `- ${known.http.length} HTTP cases ran with a fixture server ("${groups.http}")`,
   `- ${known.http.length - coverage.outsideExample.length} HTTP cases passed with the example, which is not part of the library ("${groups.example}")`,

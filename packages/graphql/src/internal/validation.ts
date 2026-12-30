@@ -17,8 +17,6 @@ export interface Violation {
 }
 
 export interface Violations {
-  /** Whether the document uses a part of GraphQL that this library does not have. It may be valid then. */
-  readonly unsupported: boolean
   /** Empty when the document may be executed, if `literals` fit. */
   readonly violations: ReadonlyArray<Violation>
   /** The values that only code of the application can judge. */
@@ -70,8 +68,9 @@ export const variableType = <R>(node: TypeNode, types: Registry<R>): InputDefini
 /**
  * Checks every operation and fragment of a document, also those that will not run.
  *
- * A document that uses a feature that the library does not have is refused for
- * that alone. The other rules could not judge the rest of it.
+ * A document that defines types, or that has an operation of a type that the
+ * schema does not have, is refused for that alone. The other rules could not
+ * judge the rest of it.
  */
 export const validate = <R>(document: DocumentNode, { directives, types }: SchemaPlan<R>, limits: Pick<DocumentLimits, "depth" | "errors" | "selections">): Violations => {
   const violations: Array<Violation> = []
@@ -86,10 +85,10 @@ export const validate = <R>(document: DocumentNode, { directives, types }: Schem
   // Such a document is invalid, whatever else it uses.
   if (document.typeSystemDefinition !== undefined) {
     report("A request cannot define types", [document.typeSystemDefinition.offset])
-    return { unsupported: false, violations, literals, fragments: new Map<string, FragmentNode>() }
+    return { violations, literals, fragments: new Map<string, FragmentNode>() }
   }
-  reportUnsupported(document, report)
-  if (violations.length > 0) return { unsupported: true, violations, literals, fragments: new Map<string, FragmentNode>() }
+  checkOperationTypes(document, report)
+  if (violations.length > 0) return { violations, literals, fragments: new Map<string, FragmentNode>() }
 
   for (const [name, operations] of groupBy(document.operations, (operation) => operation.name?.text ?? "")) {
     if (name === "") {
@@ -120,7 +119,7 @@ export const validate = <R>(document: DocumentNode, { directives, types }: Schem
       report(merging.selections.left >= 0
         ? `The fields with the same key on different types need more than ${limits.selections * comparisonsPerSelection} comparisons`
         : `The document has more than ${limits.selections} selections, with its fragments in place`, [])
-      return { unsupported: false, violations, literals, fragments }
+      return { violations, literals, fragments }
     }
   }
 
@@ -169,7 +168,7 @@ export const validate = <R>(document: DocumentNode, { directives, types }: Schem
     }
   }
   for (const { message, offsets } of conflicts.values()) report(message, offsets)
-  return { unsupported: false, violations, literals, fragments }
+  return { violations, literals, fragments }
 }
 
 const tooMany = (maximum: number): Violation => ({ message: `The document has more than ${maximum} errors`, offsets: [] })
@@ -185,9 +184,10 @@ export const validateLiterals = Effect.fnUntraced(function*({ literals, violatio
   return all
 })
 
-const reportUnsupported = ({ operations }: DocumentNode, report: Report) => {
+/** Nothing else says what the fields of such an operation are, so no other rule can judge the document. */
+const checkOperationTypes = ({ operations }: DocumentNode, report: Report) => {
   for (const { offset, type } of operations) {
-    if (type !== "query") report(`${type === "mutation" ? "Mutations" : "Subscriptions"} are not supported yet`, [offset])
+    if (type !== "query") report(`The schema has no ${type} type`, [offset])
   }
 }
 

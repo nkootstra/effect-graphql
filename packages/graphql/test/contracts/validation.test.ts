@@ -53,22 +53,22 @@ const check = (text: string, maximum = 100, declaration = schema) =>
     const document = parseDocument(text, { bytes: 10_000_000, tokens: 10_000_000, depth: 200, selections: 1, errors: 100 })
     if (Result.isFailure(document)) throw new Error(`${document.failure.message} in ${text}`)
     const locate = makeLocator(text)
-    const { unsupported, violations } = validate(document.success, types, { depth: 200, selections: 1_000_000, errors: maximum })
+    const { violations } = validate(document.success, types, { depth: 200, selections: 1_000_000, errors: maximum })
     const lines = violations.map(({ message, offsets }) =>
       [...offsets.map(locate).map(({ column, line }) => `${line}:${column}`), message].join(" ")
     )
-    return { unsupported, lines }
+    return { lines }
   })
 
 const accepts = (name: string, documents: ReadonlyArray<string>) =>
   it.effect.each(documents)(`${name}: %s`, (text) =>
     Effect.gen(function*() {
-      expect(yield* check(text)).toEqual({ unsupported: false, lines: [] })
+      expect(yield* check(text)).toEqual({ lines: [] })
     }))
 const rejects = (cases: ReadonlyArray<readonly [document: string, ...violations: ReadonlyArray<string>]>) =>
   it.effect.each(cases)("rejects %s", ([text, ...lines]) =>
     Effect.gen(function*() {
-      expect(yield* check(text)).toEqual({ unsupported: false, lines })
+      expect(yield* check(text)).toEqual({ lines })
     }))
 
 describe("operations", () => {
@@ -243,15 +243,15 @@ describe("fields with the same response key", () => {
   ])
 })
 
-describe("features outside the supported subset", () => {
+describe("operations of a type that the schema does not have", () => {
   it.effect.each<readonly [string, ...ReadonlyArray<string>]>([
-    ["mutation { value }", "1:1 Mutations are not supported yet"],
-    ["{ value } subscription S { value }", "1:11 Subscriptions are not supported yet"],
-    // The other rules do not judge a document that uses such a feature, in any operation.
-    ["query A { missing(a: $b) } mutation B { value }", "1:28 Mutations are not supported yet"]
-  ])("are refused as such: %s", ([text, ...lines]) =>
+    ["mutation { value }", "1:1 The schema has no mutation type"],
+    ["{ value } subscription S { value }", "1:11 The schema has no subscription type"],
+    // The other rules do not judge a document that has such an operation.
+    ["query A { missing(a: $b) } mutation B { value }", "1:28 The schema has no mutation type"]
+  ])("are refused: %s", ([text, ...lines]) =>
     Effect.gen(function*() {
-      expect(yield* check(text)).toEqual({ unsupported: true, lines })
+      expect(yield* check(text)).toEqual({ lines })
     }))
 })
 
@@ -277,7 +277,7 @@ describe("limits", () => {
   it.effect.each([0, -1, Number.NaN])("never turn an invalid document into a valid one, also when the maximum is %s", (maximum) =>
     Effect.gen(function*() {
       expect((yield* check("{ missing other }", maximum)).lines).toEqual([`The document has more than ${maximum} errors`])
-      expect(yield* check("mutation { a }", maximum)).toMatchObject({ unsupported: true, lines: [expect.anything()] })
+      expect(yield* check("mutation { a }", maximum)).toMatchObject({ lines: [expect.anything()] })
     }))
 
   it.effect("hold for a name that is repeated more often than a call can have arguments", () =>

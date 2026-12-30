@@ -3332,5 +3332,557 @@
         "__type.enumValues"
       ]
     }
+  },
+  {
+    "id": "execution.query.root",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query Q { c a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "c": 3,
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.c",
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "execution.root.fragmentOnly",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ... on Query { a } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "execution.collected.objectAndLeaf",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ user { __typename id } a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": {
+          "__typename": "User",
+          "id": "1"
+        },
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.user",
+        "Query.a",
+        "User.id"
+      ]
+    }
+  },
+  {
+    "id": "execution.order.nested",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ user { friend { name } name } b }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": {
+          "friend": {
+            "name": "Bob"
+          },
+          "name": "Ada"
+        },
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.user",
+        "Query.b",
+        "User.friend",
+        "User.name",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "response.format.withoutErrors",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "response.executionResult.dataAndErrors",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": {
+        "$error": "b"
+      }
+    },
+    "document": "{ a b }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": null
+      },
+      "errors": [
+        {
+          "path": [
+            "b"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 5
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "response.position.aliasesAndIndexes",
+    "schema": "type Query { rows: [[User]] } type User { name: String friends: [User] }",
+    "root": {
+      "rows": [
+        [
+          null,
+          {
+            "name": "Ada",
+            "friends": [
+              {
+                "name": "Bob"
+              },
+              {
+                "name": {
+                  "$error": "x"
+                }
+              }
+            ]
+          }
+        ]
+      ]
+    },
+    "document": "{ x: rows { y: friends { z: name } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "x": [
+          [
+            null,
+            {
+              "y": [
+                {
+                  "z": "Bob"
+                },
+                {
+                  "z": null
+                }
+              ]
+            }
+          ]
+        ]
+      },
+      "errors": [
+        {
+          "path": [
+            "x",
+            0,
+            1,
+            "y",
+            1,
+            "z"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 26
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.rows",
+        "User.friends",
+        "User.name",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "response.data.null",
+    "schema": "type Query { user: User! } type User { name: String! }",
+    "root": {
+      "user": {
+        "name": null
+      }
+    },
+    "document": "{ user { name } }",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [
+        {
+          "path": [
+            "user",
+            "name"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 10
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.user",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "response.errors.onePerField",
+    "schema": "type Query { users: [User] } type User { name: String! }",
+    "root": {
+      "users": [
+        {
+          "name": null
+        },
+        {
+          "name": {
+            "$error": "x"
+          }
+        },
+        {
+          "name": "Ada"
+        }
+      ]
+    },
+    "document": "{ users { name } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "users": [
+          null,
+          null,
+          {
+            "name": "Ada"
+          }
+        ]
+      },
+      "errors": [
+        {
+          "path": [
+            "users",
+            0,
+            "name"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 11
+            }
+          ]
+        },
+        {
+          "path": [
+            "users",
+            1,
+            "name"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 11
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.users",
+        "User.name",
+        "User.name",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "response.entries.known",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": {
+        "$error": "a"
+      }
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": null
+      },
+      "errors": [
+        {
+          "path": [
+            "a"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "response.serialization.leafValues",
+    "schema": "enum Role { ADMIN } scalar Any type Query { s: String b: Boolean i: Int f: Float e: Role l: [Int] id: ID n: Int any: Any }",
+    "root": {
+      "s": "é \"",
+      "b": true,
+      "i": -1,
+      "f": 1.5,
+      "e": "ADMIN",
+      "l": [
+        1,
+        null
+      ],
+      "id": "7",
+      "n": null,
+      "any": {
+        "a": [
+          {}
+        ]
+      }
+    },
+    "document": "{ s b i f e id }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "s": "é \"",
+        "b": true,
+        "i": -1,
+        "f": 1.5,
+        "e": "ADMIN",
+        "id": "7"
+      },
+      "errors": [],
+      "calls": [
+        "Query.s",
+        "Query.b",
+        "Query.i",
+        "Query.f",
+        "Query.e",
+        "Query.id"
+      ]
+    }
+  },
+  {
+    "id": "response.json.everyKind",
+    "schema": "enum Role { ADMIN } scalar Any type Query { s: String b: Boolean i: Int f: Float e: Role l: [Int] id: ID n: Int any: Any }",
+    "root": {
+      "s": "é \"",
+      "b": true,
+      "i": -1,
+      "f": 1.5,
+      "e": "ADMIN",
+      "l": [
+        1,
+        null
+      ],
+      "id": "7",
+      "n": null,
+      "any": {
+        "a": [
+          {}
+        ]
+      }
+    },
+    "document": "{ s b i l n any }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "s": "é \"",
+        "b": true,
+        "i": -1,
+        "l": [
+          1,
+          null
+        ],
+        "n": null,
+        "any": {
+          "a": [
+            {}
+          ]
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.s",
+        "Query.b",
+        "Query.i",
+        "Query.l",
+        "Query.n",
+        "Query.any"
+      ]
+    }
+  },
+  {
+    "id": "execution.operation.onlyTheSelected",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query A { a } query B { b } query C { c }",
+    "operationName": "B",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "execution.selection.recursive",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ user { id friend { id friend { id } } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": {
+          "id": "1",
+          "friend": {
+            "id": "2",
+            "friend": null
+          }
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.user",
+        "User.id",
+        "User.friend",
+        "User.id",
+        "User.friend"
+      ]
+    }
+  },
+  {
+    "id": "execution.field.argumentsAndAlias",
+    "schema": "type Query { echo(n: Int, m: Int! = 5): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($n: Int = 3) { x: echo(n: $n, m: 1) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "x": "{\"m\":1,\"n\":3}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
   }
 ]

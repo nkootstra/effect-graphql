@@ -131,7 +131,7 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
 
   const types = new Map<string, TypeText>()
   const directives = new Map<string, DirectiveText>()
-  let schema: Annotated = { applied: [] }
+  let schema: Annotated | undefined
   while (position < tokens.length) {
     const description = readDescription()
     if (skip("schema")) {
@@ -177,7 +177,6 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
     const kind = skip("interface") ? "Interface" : "Object"
     if (kind === "Object") take("type")
     const name = take()
-    if (name === "Mutation" || name === "Subscription") throw new OutsideSubset(`${name.toLowerCase()}s`)
     const interfaces = skip("implements") ? readNames("&") : []
     const applied = readApplied()
     // A type can be written without fields, which is a mistake in the schema and not in the case.
@@ -185,7 +184,41 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
     if (hasFields) take("{")
     types.set(name, { ...description, kind, interfaces, applied, fields: hasFields ? parts("}", readField) : new Map() })
   }
-  return { directives, schema, types }
+  // Without a schema definition, a type with one of these names is the root of such operations.
+  for (const name of ["Mutation", "Subscription"]) if (schema === undefined && types.has(name)) throw new OutsideSubset(`${name.toLowerCase()}s`)
+  refuseUnreachable(types, directives)
+  return { directives, schema: schema ?? { applied: [] }, types }
+}
+
+/** The library only has the types that something refers to, and makes the type of a query itself. Another schema would run without this. */
+const refuseUnreachable = (types: ReadonlyMap<string, TypeText>, directives: ReadonlyMap<string, DirectiveText>) => {
+  const query = types.get("Query")
+  if (query !== undefined && (query.description !== undefined || query.applied.length > 0 || (query.kind === "Object" && query.interfaces.length > 0))) {
+    throw new OutsideSubset("a description, directives or interfaces on Query")
+  }
+  const reached = new Set([...types].flatMap(([name, { kind }]) => kind === "Object" ? [name] : []))
+  const reach = (reference: TypeReference) => {
+    let inner = reference
+    while (inner.kind !== "Named") inner = inner.inner
+    reached.add(inner.name)
+  }
+  const reachArguments = (args: ReadonlyMap<string, ArgumentText>) => {
+    for (const { type } of args.values()) reach(type)
+  }
+  for (const { args } of directives.values()) reachArguments(args)
+  // A Set also visits the names that are added during the loop.
+  for (const name of reached) {
+    const type = types.get(name)
+    if (type?.kind === "InputObject") reachArguments(type.fields)
+    if (type?.kind === "Union") for (const member of type.members) reached.add(member)
+    if (type?.kind !== "Object" && type?.kind !== "Interface") continue
+    for (const other of type.interfaces) reached.add(other)
+    for (const field of type.fields.values()) {
+      reach(field.type)
+      reachArguments(field.args)
+    }
+  }
+  for (const name of types.keys()) if (!reached.has(name)) throw new OutsideSubset(`the type ${name}, which nothing refers to`)
 }
 
 export const isRecord = (value: unknown): value is Readonly<Record<string, Json>> =>
