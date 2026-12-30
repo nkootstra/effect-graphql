@@ -10,12 +10,14 @@
  *
  * @packageDocumentation
  */
-import { ByteSize, Effect, Layer, Result } from "effect"
-import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http"
+import { ByteSize, Duration, Effect, identity, Layer, Result } from "effect"
+import { HttpMiddleware, HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { admit, type ExecutionResult, prepare } from "./Execution.ts"
 import { definition } from "./internal/definition.ts"
+import type { OperationType } from "./internal/language/ast.ts"
 import { negotiate, type ResponseType } from "./internal/http/accept.ts"
 import { readBody, readParameters, type Refused, refuse } from "./internal/http/envelope.ts"
+import { isForeign } from "./internal/http/origin.ts"
 import { compile, type CompileOptions, type InvalidSchemaError, type SchemaDefinition } from "./Schema.ts"
 
 /** Where and how a schema is served. */
@@ -30,6 +32,19 @@ export interface RouteOptions<Services = never, E = never, Needs = never> extend
   readonly request?: Layer.Layer<Services, E, Needs>
   /** The largest body that is read. The default is 256 KiB. */
   readonly maxBodySize?: ByteSize.ByteSize | undefined
+  /**
+   * How long a request may take to arrive, and then how long its operation may run: 30 seconds each by default. After
+   * that the operation is interrupted. The response waits for its finalizers, and for what cannot be interrupted.
+   */
+  readonly timeout?: Duration.Input | undefined
+  /**
+   * The other origins, such as `https://app.example.com`, whose pages may send requests and read the responses. By
+   * default there are none, and what a browser sends for such a page is refused before it is read. `"*"` allows every
+   * page, for a service without users.
+   */
+  readonly allowedOrigins?: ReadonlyArray<string> | "*" | undefined
+  /** Whether the pages of `allowedOrigins` may send the cookies of the user. The default is false. Never with `"*"`. */
+  readonly allowCredentials?: boolean | undefined
   /** The status of a response with both data and errors. The default is 294, as the specification recommends. Some clients and proxies only know 200. */
   readonly partialSuccessStatus?: 200 | 294 | undefined
 }
@@ -46,8 +61,13 @@ const respond = (status: number, result: ExecutionResult, type: ResponseType, he
   })
 
 /** `application/json` says nothing about GraphQL, so a failure always has the type that does. */
-const respondRefused = ({ allow, errors, status }: Refused) =>
-  respond(status, { errors }, "application/graphql-response+json", allow === undefined ? {} : { allow })
+const respondRefused = ({ errors, headers, status }: Refused) => respond(status, { errors }, "application/graphql-response+json", headers)
+
+/** A deadline ends an operation in the same way as `limits.work`: some of it has run, so there is `data`. */
+const stopped = (type: OperationType, timeout: Duration.Duration): ExecutionResult => {
+  const undone = type === "mutation" ? ". What it wrote before that is not undone" : ""
+  return { errors: [{ message: `The operation was stopped, because it took longer than ${Duration.format(timeout)}${undone}` }], data: null }
+}
 
 /**
  * Adds an endpoint for a schema to the `HttpRouter` of the application. It
@@ -66,17 +86,27 @@ export const route = <R, Services = never, E = never, Needs = never>(
   | HttpRouter.Request.From<"Error", E>
 > =>
   HttpRouter.use(Effect.fnUntraced(function*(router) {
-    const { maxBodySize = ByteSize.kibibytes(256), partialSuccessStatus = 294, path, request: requestLayer } = options
+    const {
+      allowCredentials = false,
+      allowedOrigins = [],
+      maxBodySize = ByteSize.kibibytes(256),
+      partialSuccessStatus = 294,
+      path,
+      request: requestLayer,
+      timeout: allowedTime = Duration.seconds(30)
+    } = options
+    const timeout = Duration.fromInputUnsafe(allowedTime)
     const compiled = yield* compile(schema, options)
 
     /** Everything before the first resolver or service of the request. */
     const receive = Effect.fnUntraced(function*({ headers, method }: HttpServerRequest.HttpServerRequest) {
+      if (isForeign(headers, allowedOrigins)) return yield* refuse(403, "Pages of this origin may not use this endpoint")
       if (method !== "GET" && method !== "HEAD" && method !== "POST") {
         return yield* refuse(405, "Use GET or POST", { allow: allMethods })
       }
       const type = negotiate(headers["accept"])
       if (type === undefined) return yield* refuse(406, "The response is application/graphql-response+json or application/json")
-      const { operationName, query, variables } = yield* method === "POST" ? readBody(maxBodySize) : readParameters
+      const { operationName, query, variables } = yield* method === "POST" ? readBody(maxBodySize, timeout) : readParameters
       const prepared = yield* prepare(compiled, query, operationName).pipe(
         Effect.mapError(({ errors, phase }): Refused => ({ status: phase === "parse" ? 400 : 422, errors }))
       )
@@ -85,19 +115,28 @@ export const route = <R, Services = never, E = never, Needs = never>(
       }
       const admitted = yield* admit(compiled, prepared, variables)
       if (Result.isFailure(admitted)) return yield* Effect.fail<Refused>({ status: 422, errors: admitted.failure })
-      return { operation: admitted.success, type }
+      return { kind: prepared[definition].type, operation: admitted.success, type }
+    })
+
+    const runInTime = <E2, R2>(kind: OperationType, operation: Effect.Effect<ExecutionResult, E2, R2>) =>
+      Effect.timeoutOrElse(operation, { duration: timeout, orElse: () => Effect.succeed(stopped(kind, timeout)) })
+
+    const share: ReturnType<typeof HttpMiddleware.cors> = allowedOrigins.length === 0 ? identity : HttpMiddleware.cors({
+      ...(allowedOrigins === "*" ? {} : { allowedOrigins: (origin: string) => allowedOrigins.includes(origin), credentials: allowCredentials }),
+      allowedMethods: ["GET", "HEAD", "POST"],
+      maxAge: 600
     })
 
     yield* router.add("*", path, (request) =>
       request.method === "OPTIONS"
-        ? Effect.succeed(HttpServerResponse.empty({ headers: { allow: allMethods } }))
-        : Effect.matchEffect(receive(request), {
+        ? Effect.map(share(Effect.succeed(HttpServerResponse.empty())), HttpServerResponse.setHeader("allow", allMethods))
+        : share(Effect.matchEffect(receive(request), {
           onFailure: (refused) => Effect.succeed(respondRefused(refused)),
-          onSuccess: Effect.fnUntraced(function*({ operation, type }) {
-            const result = yield* requestLayer === undefined ? operation : withServices(operation, requestLayer)
+          onSuccess: Effect.fnUntraced(function*({ kind, operation, type }) {
+            const result = yield* requestLayer === undefined ? runInTime(kind, operation) : runInTime(kind, withServices(operation, requestLayer))
             return respond(result.errors === undefined ? 200 : partialSuccessStatus, result, type)
           })
-        }))
+        })))
   }))
 
 /**

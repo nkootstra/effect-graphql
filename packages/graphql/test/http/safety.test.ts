@@ -1,0 +1,268 @@
+import { describe, expect, it } from "@effect/vitest"
+import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Request, RequestResolver } from "effect"
+import { TestClock } from "effect/testing"
+import * as GqlHttp from "../../src/http.ts"
+import * as Gql from "../../src/index.ts"
+import { json, open, send, withServer, written } from "./server.ts"
+
+const greeted = { data: { greeting: "hello" } }
+
+/** A schema whose fields say that they ran. */
+const counting = () => {
+  const calls: Array<string> = []
+  const field = (name: string, value: string) => Gql.field({
+    output: Gql.String,
+    resolve: () => Effect.sync(() => {
+      calls.push(name)
+      return value
+    })
+  })
+  return { calls, schema: Gql.schema({ query: { greeting: field("greeting", "hello") }, mutation: { touch: field("touch", "touched") } }) }
+}
+const endpoint = (options: Partial<GqlHttp.RouteOptions> = {}) => {
+  const { calls, schema } = counting()
+  return { calls, server: withServer(GqlHttp.route(schema, { path: "/graphql", ...options })) }
+}
+
+describe("a deadline", () => {
+  class GetValue extends Request.TaggedClass("GetValue")<{ readonly id: string }, string> {}
+  class Loader extends Context.Service<Loader, Cache.Cache<GetValue, string>>()("test/Loader") {}
+
+  /** Waits forever in one place, and lists what ended there. */
+  const stuck = Effect.gen(function*() {
+    const started = yield* Deferred.make<void>()
+    const events: Array<string> = []
+    const wait = Deferred.succeed(started, undefined).pipe(
+      Effect.andThen(Effect.never),
+      Effect.onExit((exit) => Effect.andThen(Effect.yieldNow, Effect.sync(() => {
+        events.push(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) ? "interrupted" : "ended")
+      })))
+    )
+    const loader = Gql.loader(RequestResolver.make<GetValue>(() => wait))
+    const note = (event: string) => Effect.sync(() => {
+      events.push(event)
+      return event
+    })
+    const schema = Gql.schema({
+      query: {
+        waits: Gql.field({ output: Gql.String, resolve: () => wait }),
+        batch: Gql.field({ output: Gql.String, resolve: () => Loader.use((cache) => Cache.get(cache, new GetValue({ id: "1" }))) })
+      },
+      mutation: { first: Gql.field({ output: Gql.String, resolve: () => note("first") }), waits: Gql.field({ output: Gql.String, resolve: () => wait }), last: Gql.field({ output: Gql.String, resolve: () => note("last") }) }
+    })
+    const request = Layer.merge(Layer.effect(Loader, loader), Layer.effectDiscard(Effect.acquireRelease(Effect.void, () => note("released"))))
+    return { events, request, schema, started: Deferred.await(started) }
+  })
+  const message = "The operation was stopped, because it took longer than 30s"
+
+  it.effect.each<readonly [string, string, ReadonlyArray<string>]>([
+    ["{ waits }", message, ["interrupted", "released"]],
+    ["{ batch }", message, ["interrupted", "released"]],
+    ["mutation { first waits last }", `${message}. What it wrote before that is not undone`, ["first", "interrupted", "released"]]
+  ])("interrupts %s after 30 seconds, runs its finalizers, and says so", ([query, reason, expected]) =>
+    Effect.gen(function*() {
+      const { events, request, schema, started } = yield* stuck
+      yield* Effect.gen(function*() {
+        const reply = yield* Effect.forkChild(send({ query }))
+        yield* started
+        yield* TestClock.adjust("29999 millis")
+        expect(events).not.toContain("interrupted")
+        yield* TestClock.adjust("1 millis")
+
+        expect(yield* Fiber.join(reply)).toMatchObject({ status: 294, body: { data: null, errors: [{ message: reason }] } })
+        // The server ends a request before it reads the next one of the same connection.
+        yield* send("{")
+        expect(events).toEqual(expected)
+      }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", request })))
+    }))
+
+  it.effect("waits for a write that cannot be interrupted, and starts no other one", () =>
+    Effect.gen(function*() {
+      const [started, latch] = [yield* Deferred.make<void>(), yield* Latch.make()]
+      const writes: Array<string> = []
+      const write = (name: string, before: Effect.Effect<unknown>) => Gql.field({
+        output: Gql.String,
+        resolve: () => Effect.uninterruptible(Effect.andThen(before, Effect.sync(() => {
+          writes.push(name)
+          return name
+        })))
+      })
+      const mutation = { slow: write("slow", Effect.andThen(Deferred.succeed(started, undefined), latch.await)), next: write("next", Effect.void) }
+      const schema = Gql.schema({ query: { ok: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1) }) }, mutation })
+      yield* Effect.gen(function*() {
+        const reply = yield* Effect.forkChild(send({ query: "mutation { slow next }" }))
+        yield* Deferred.await(started)
+        yield* TestClock.adjust("1 second")
+        expect(writes).toEqual([])
+        yield* latch.open
+
+        expect(yield* Fiber.join(reply)).toMatchObject({ status: 294, body: { data: null } })
+        expect(writes).toEqual(["slow"])
+      }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", timeout: "1 second" })))
+    }))
+
+  it.effect("ends a request whose body does not arrive, with status 408, and its connection", () => {
+    const { calls, server } = endpoint({ timeout: "5 seconds" })
+    return Effect.gen(function*() {
+      const text = written({ query: "mutation { touch }" })
+      const { response } = yield* open(text.slice(0, -1))
+      const answer = yield* Effect.forkChild(response)
+      // Nothing tells that the server began to read, so time goes on until it answers.
+      let seconds = 0
+      yield* Effect.andThen(TestClock.adjust("1 second"), Effect.yieldNow).pipe(
+        Effect.repeat({ until: () => answer.pollUnsafe() !== undefined || ++seconds > 1_000 })
+      )
+      expect(seconds).toBeLessThan(1_000)
+
+      const received = yield* Fiber.join(answer)
+      expect(received).toMatch(/^HTTP\/1\.1 408 /)
+      expect(received).toMatch(/^connection: close\r$/im)
+      expect(received).toContain(`{"errors":[{"message":"The body did not arrive within 5s"}]}`)
+      expect(calls).toEqual([])
+    }).pipe(server)
+  })
+})
+
+describe("a request that a browser sends for another page", () => {
+  /** What browsers can send to another origin without asking first, with the cookies of the user. */
+  const simple = [
+    ["a form", { "content-type": "application/x-www-form-urlencoded" }, "query=mutation+%7B+touch+%7D"],
+    ["a form with files", { "content-type": "multipart/form-data; boundary=x" }, "--x\r\nContent-Disposition: form-data; name=\"query\"\r\n\r\nmutation { touch }\r\n--x--"],
+    ["text", { "content-type": "text/plain" }, JSON.stringify({ query: "mutation { touch }" })],
+    ["a body without a type", {}, JSON.stringify({ query: "mutation { touch }" })]
+  ] as const
+
+  it.effect.each(simple)("runs no mutation when it has %s, also when the browser does not say where it comes from", ([, headers, body]) => {
+    const { calls, server } = endpoint()
+    return Effect.gen(function*() {
+      const cookie = { cookie: "session=1" }
+      expect(yield* send(body, { headers: { ...headers, ...cookie } })).toMatchObject({ status: 415 })
+      expect(yield* send(body, { headers: { ...headers, ...cookie, origin: "https://evil.example" } })).toMatchObject({ status: 403 })
+      expect(yield* send(undefined, { method: "GET", headers: cookie, url: "/graphql?query=mutation{touch}" })).toMatchObject({ status: 405 })
+      expect(calls).toEqual([])
+    }).pipe(server)
+  })
+
+  it.effect.each<readonly [string, Readonly<Record<string, string>>, number]>([
+    ["a client that is not a browser", {}, 200],
+    ["a page of the server itself", { "sec-fetch-site": "same-origin", origin: "https://api.example" }, 200],
+    ["the address bar", { "sec-fetch-site": "none" }, 200],
+    ["another site", { "sec-fetch-site": "cross-site", origin: "https://evil.example" }, 403],
+    ["another site, without its name", { "sec-fetch-site": "cross-site" }, 403],
+    ["a subdomain", { "sec-fetch-site": "same-site", origin: "https://blog.api.example" }, 403],
+    ["a sandboxed page", { "sec-fetch-site": "cross-site", origin: "null" }, 403],
+    ["an unknown value", { "sec-fetch-site": "later" }, 403],
+    ["a sandboxed page in an older browser", { origin: "null" }, 403],
+    ["another site in an older browser", { origin: "https://evil.example" }, 403],
+    ["a name that starts with that of the server", { origin: "https://127.0.0.1.evil.example" }, 403]
+  ])("from %s is judged by what the browser says about it", ([, headers, status]) => {
+    const { calls, server } = endpoint()
+    return Effect.gen(function*() {
+      for (const query of ["{ greeting }", "mutation { touch }"]) {
+        expect(yield* send({ query }, { headers: { ...json, ...headers } })).toMatchObject({ status })
+      }
+      expect(yield* send(undefined, { method: "GET", headers, url: "/graphql?query={greeting}" })).toMatchObject({ status })
+      expect(calls).toEqual(status === 200 ? ["greeting", "touch", "greeting"] : [])
+    }).pipe(server)
+  })
+
+  it.effect("runs in an older browser when the page and the server have the same host and port", () => {
+    const { server } = endpoint()
+    return Effect.gen(function*() {
+      const { response } = yield* open(written({ query: "{ greeting }" }, ["Origin: http://x"]))
+      const { response: other } = yield* open(written({ query: "{ greeting }" }, ["Origin: http://x:81"]))
+
+      expect(yield* response).toMatch(/^HTTP\/1\.1 200 /)
+      expect(yield* other).toMatch(/^HTTP\/1\.1 403 /)
+    }).pipe(server)
+  })
+
+  it.effect("is refused before the services of the request are built, without an entry for CORS", () => {
+    let built = 0
+    const request = Layer.effectDiscard(Effect.sync(() => built++))
+    const { server } = endpoint({ request })
+    return Effect.gen(function*() {
+      const { body, headers } = yield* send({ query: "{ greeting }" }, { headers: { ...json, origin: "https://evil.example" } })
+
+      expect(body).toEqual({ errors: [{ message: "Pages of this origin may not use this endpoint" }] })
+      expect(Object.keys(headers).filter((name) => name.startsWith("access-control-"))).toEqual([])
+      expect(built).toBe(0)
+    }).pipe(server)
+  })
+})
+
+const app = "https://app.example"
+const other = "https://admin.example"
+const evil = "https://evil.example"
+const preflight = (origin: string) => send(undefined, {
+  method: "OPTIONS",
+  headers: { origin, "sec-fetch-site": "cross-site", "access-control-request-method": "POST", "access-control-request-headers": "content-type,authorization" }
+})
+const ask = (origin: string) => send({ query: "{ greeting }" }, { headers: { ...json, origin, "sec-fetch-site": "cross-site" } })
+/** What a browser needs to give the page an answer. */
+const sharedWith = ({ headers }: { readonly headers: Readonly<Record<string, string>> }) => [headers["access-control-allow-origin"], headers["access-control-allow-credentials"]]
+
+describe("CORS", () => {
+  it.effect("is off by default, also for a preflight", () => {
+    const { server } = endpoint()
+    return Effect.gen(function*() {
+      const reply = yield* preflight(app)
+
+      expect(reply.headers["allow"]).toBe("GET, HEAD, POST, OPTIONS")
+      expect(Object.keys(reply.headers).filter((name) => name.startsWith("access-control-"))).toEqual([])
+    }).pipe(server)
+  })
+
+  it.effect.each([[[app]], [[app, other]]])("answers only the origins %o, without cookies", ([allowedOrigins]) => {
+    const { calls, server } = endpoint({ allowedOrigins })
+    return Effect.gen(function*() {
+      const allowed = yield* preflight(app)
+      expect([allowed.status, allowed.headers["allow"], ...sharedWith(allowed)]).toEqual([204, "GET, HEAD, POST, OPTIONS", app, undefined])
+      expect(allowed.headers).toMatchObject({ "access-control-allow-methods": "GET, HEAD, POST", "access-control-allow-headers": "content-type,authorization", "access-control-max-age": "600" })
+      const answer = yield* ask(app)
+      expect([answer.status, answer.body, ...sharedWith(answer)]).toEqual([200, greeted, app, undefined])
+      expect(answer.headers["vary"]).toBe("Accept, Origin")
+
+      expect(sharedWith(yield* preflight(evil))).toEqual([undefined, undefined])
+      const refused = yield* ask(evil)
+      expect([refused.status, ...sharedWith(refused)]).toEqual([403, undefined, undefined])
+      // The end of the name of an allowed origin is not enough, and neither is another scheme.
+      for (const origin of [`https://evil-app.example`, `${app}.evil.example`, "http://app.example", "null"]) {
+        const reply = yield* ask(origin)
+        expect([reply.status, ...sharedWith(reply)]).toEqual([403, undefined, undefined])
+      }
+      expect(calls).toEqual(["greeting"])
+    }).pipe(server)
+  })
+
+  it.effect("lets the pages of an allowed origin send cookies when the application says so, and no others", () => {
+    const { server } = endpoint({ allowedOrigins: [app], allowCredentials: true })
+    return Effect.gen(function*() {
+      expect(sharedWith(yield* preflight(app))).toEqual([app, "true"])
+      expect(sharedWith(yield* ask(app))).toEqual([app, "true"])
+      // Without the origin, the browser does not look at the other header.
+      expect(sharedWith(yield* preflight(evil))[0]).toBeUndefined()
+      expect(sharedWith(yield* ask(evil))[0]).toBeUndefined()
+    }).pipe(server)
+  })
+
+  it.effect("can allow every page, and then never with cookies", () => {
+    const { server } = endpoint({ allowedOrigins: "*", allowCredentials: true })
+    return Effect.gen(function*() {
+      expect(sharedWith(yield* preflight(evil))).toEqual(["*", undefined])
+      const reply = yield* ask(evil)
+      expect([reply.status, ...sharedWith(reply)]).toEqual([200, "*", undefined])
+    }).pipe(server)
+  })
+
+  it.effect("lets an allowed page read a refusal and a failure of the application too", () => {
+    const { schema } = counting()
+    const request = Layer.effectDiscard(Effect.die("no database"))
+    return Effect.gen(function*() {
+      const refused = yield* send("{", { headers: { ...json, origin: app } })
+      expect([refused.status, ...sharedWith(refused)]).toEqual([400, app, undefined])
+      const failed = yield* ask(app)
+      expect([failed.status, failed.body, ...sharedWith(failed)]).toEqual([500, "", app, undefined])
+    }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", request, allowedOrigins: [app] })))
+  })
+})
