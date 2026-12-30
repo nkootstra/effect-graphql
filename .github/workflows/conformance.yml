@@ -176,6 +176,8 @@ jobs:
           node-version: "24.24.0"
       - run: pnpm install --frozen-lockfile
       - run: pnpm run test:http-conformance
+      # Real requests to the route in examples/http, which is not part of the library.
+      - run: pnpm run test:example
 
   # The branch ruleset requires this job by name. Every other job must be in
   # `needs` and in the arguments below; test/tooling/workflows.test.ts checks both.

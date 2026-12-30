@@ -47,6 +47,7 @@ describe("the conformance workflow", () => {
     for (const job of ["core-conformance", "reference-parity", "http-conformance"]) {
       expect(commands(job)).toContain(`pnpm run test:${job}`)
     }
+    expect(commands("http-conformance")).toContain("pnpm run test:example")
     expect(commands("native-effect")).toContain("node scripts/check-native-effect.ts")
     expect(commands("package")).toContain('pnpm run check:package pack --out "$RUNNER_TEMP/package"')
     expect(commands("effect-contracts")).toEqual(expect.arrayContaining([
