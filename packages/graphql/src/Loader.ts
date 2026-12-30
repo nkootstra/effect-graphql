@@ -1,7 +1,7 @@
-import { Cache, Context, Effect, Fiber, type Request, RequestResolver } from "effect"
+import { Cache, Context, Effect, Exit, Fiber, type Request, RequestResolver } from "effect"
 
 export interface LoaderOptions {
-  /** How many results it keeps. It drops the oldest first. Without it, it keeps all of them until the operation ends. */
+  /** How many results it keeps. When it is full, it drops the one that nothing has asked for the longest. Without it, it keeps all of them as long as it exists. */
   readonly capacity?: number | undefined
 }
 
@@ -51,8 +51,12 @@ export const loader = <A extends Request.Any>(
         const waiter = Context.get(entry.context, Waiter)
         if (waiter === undefined) continue
         waiter.leave = Effect.suspend(() => {
+          // A resolver that remembers its results sets this when another operation waits for the same entry.
+          if (entry.uninterruptible || !waiting.delete(entry)) return Effect.void
           hasLeft = true
-          return waiting.delete(entry) && waiting.size === 0 ? Fiber.interrupt(batch) : Effect.void
+          // Such a resolver forgets the entry now, so an operation that comes while the batch cleans up starts a new one.
+          complete(Exit.interrupt())
+          return waiting.size === 0 ? Fiber.interrupt(batch) : Effect.void
         })
       }
       return resolver.runAll(entries, key)

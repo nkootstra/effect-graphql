@@ -172,20 +172,21 @@ const result = yield* Gql.execute(compiled, request).pipe(Effect.provideServiceE
 
 Complete each request by its key, as above, and not by its position: a backend can return rows in another order, or leave some out. `Exit.fail` gives one request an error, and the others keep their result. When the whole resolver fails, all requests that have no result yet get that error. Each field has its own error, with its own path.
 
-**Make a loader for each operation.** It answers from memory without asking who wants to know, so one that two users share gives the data of one to the other. `Effect.provideServiceEffect` around `execute` makes a new one each time. `Layer` does not when an outer layer has built the same one before, so do not put a loader in the layer of your application. The `RequestResolver` can be shared, because each loader keeps its own batches.
+**Make a loader for each operation.** It answers from memory without asking who wants to know, so one that two users share gives the data of one to the other. `Effect.provideServiceEffect` around `execute` makes a new one each time. `Layer` does not when an outer layer has built the same one before, so do not put a loader in the layer of your application. The `RequestResolver` can be shared, because each loader keeps its own batches. One that remembers results itself, such as that of `RequestResolver.withCache`, also shares those between all operations.
 
 ### When a batch forms
 
 Fields that run at the same time and ask for a key before the resolver starts are in one batch. That is the next turn of the scheduler, and no timer is involved. The parts of a batch do not have to be in one list, or at one level of the query.
 
-- **`concurrency` limits the size.** A field counts as running while it waits for its batch, so with the default of 16 a list of 50 posts takes four reads, of 16, 16, 16 and 2 keys. With a `concurrency` of 1, each batch has one key. Raise it to get larger batches, but remember that it also limits all other resolvers. There is no value for "no limit"; use a large number.
+- **`concurrency` limits how many fields wait together.** A field counts as running while it waits for its batch, so with the default of 16 a list of 50 posts that each need one key takes four reads, of 16, 16, 16 and 2 keys. With a `concurrency` of 1, each of these reads has one key. Raise it to get larger batches, but remember that it also limits all other resolvers. There is no value for "no limit"; use a large number.
 - **A key is read once.** Fields that ask for a key that the loader has, or is reading, get the same result. That holds for a failure too.
+- **A resolver can ask for more than one key,** for example with `Effect.forEach` and its option `concurrency: "unbounded"`. All of them are in the batch, whatever the `concurrency` of the schema is.
 - **A resolver that does something else first comes later,** and is then in another batch.
 - **Large requests take turns.** After about 1,000 objects and selections a request lets others run, and what comes after that is in another batch. With one field below each item of a list and a very high `concurrency`, a batch has at most 500 keys.
 
-`RequestResolver.batchN` makes batches smaller, for a backend with a maximum. `RequestResolver.makeGrouped` splits them by a key.
+None of these is a maximum that a backend can rely on. `RequestResolver.batchN` sets one. `RequestResolver.makeGrouped` splits them by a key.
 
-When nothing waits for a batch any more, because its operation is interrupted or a failure made its fields useless, the loader interrupts it. That is what it adds to `RequestResolver.asCache`, where the batch goes on.
+When nothing waits for a batch any more, because its operation is interrupted or a failure made its fields useless, the loader interrupts it. That is what it adds to `RequestResolver.asCache`, where the batch goes on. `RequestResolver.withCache` is not a replacement: it remembers for all operations together, and cannot forget one key after a write. The interrupted operation ends after the batch has cleaned up, so a read that is `Effect.uninterruptible` holds it up.
 
 ### After a write
 

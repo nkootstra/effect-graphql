@@ -70,7 +70,7 @@ describe("a batch", () => {
       expect(reads).toEqual([["A", "B"], ["A", "B"]])
     }))
 
-  // A resolver keeps its permit while it waits, so no batch can have more keys than `concurrency`.
+  // A resolver keeps its permit while it waits, so with one key each no batch can have more keys than `concurrency`.
   it.effect.each<readonly [concurrency: number, posts: number, selection: string, expected: ReadonlyArray<number>]>([
     [1, 10, "author { name }", repeat(10, 1)],
     [1, 10, "author { next { name } }", repeat(20, 1)],
@@ -82,7 +82,7 @@ describe("a batch", () => {
     [1_000_000, 50, "author { next { name } }", [50, 50]],
     // A large list starts in more than one turn.
     [1_000_000, 1_200, "author { name }", [500, 500, 200]]
-  ])("has at most as many keys as resolvers may run at the same time: %i for %i posts with %s", ([concurrency, posts, selection, expected]) =>
+  ])("has at most as many keys as resolvers may run at the same time, when each needs one: %i for %i posts with %s", ([concurrency, posts, selection, expected]) =>
     Effect.gen(function*() {
       const { reads, resolver } = makeBackend()
       const compiled = yield* Gql.compile(makeApi(names(posts)), { concurrency })
@@ -106,6 +106,31 @@ describe("a batch", () => {
       const result = yield* run(yield* Gql.compile(makeApi(["A", "B", "A"]), { concurrency: 1 }), resolver, "{ posts { author { name } } }")
       expect(result.data).toEqual({ posts: [{ author: { name: "Author A" } }, { author: { name: "Author B" } }, { author: { name: "Author A" } }] })
       expect(reads).toEqual([["A"], ["B"]])
+    }))
+
+  it.effect("has every key that one resolver asks for at the same time, also with one resolver at a time", () =>
+    Effect.gen(function*() {
+      const { reads, resolver } = makeBackend()
+      const all = Gql.field({
+        output: Gql.list(AuthorType),
+        resolve: () => Effect.forEach(names(20), authorOf, { concurrency: "unbounded" }),
+        errors
+      })
+      yield* run(yield* Gql.compile(Gql.schema({ query: { all } }), { concurrency: 1 }), resolver, "{ all { name } }")
+      expect(sizes(reads)).toEqual([20])
+    }))
+
+  it.effect("fails only the keys without a result when the whole resolver fails", () =>
+    Effect.gen(function*() {
+      const resolver = RequestResolver.make<GetAuthor>(([first]) => {
+        first.completeUnsafe(Exit.succeed(nameOf(first.request.id)))
+        return Effect.fail(new Unavailable({ reason: "The backend is gone" }))
+      })
+      const result = yield* run(yield* Gql.compile(makeApi(["A", "B"])), resolver, "{ posts { author { name } } }")
+      expect(result).toEqual({
+        data: { posts: [{ author: { name: "Author A" } }, { author: null }] },
+        errors: [authorError(1, "The backend is gone")]
+      })
     }))
 
   it.effect("misses a field whose resolver does something else first", () =>
@@ -259,6 +284,50 @@ describe("a batch that nothing waits for", () => {
       expect(two.events).toEqual(["second starts A,B", "second ends"])
     }))
 
+  it.effect("goes on for another operation that waits for the same key, through a resolver that remembers results", () =>
+    Effect.gen(function*() {
+      const { answer, events, resolver, started } = yield* makeBlocked
+      const compiled = yield* Gql.compile(makeApi(["A"]))
+      const shared = yield* RequestResolver.withCache(resolver("batch"), { capacity: 10 })
+      const first = yield* Effect.forkChild(run(compiled, shared, "{ posts { author { name } } }"))
+      yield* Deferred.await(started)
+      const second = yield* Effect.forkChild(run(compiled, shared, "{ posts { author { name } } }"))
+      yield* Effect.repeat(Effect.yieldNow, { times: 10 })
+
+      yield* Fiber.interrupt(first)
+      yield* Deferred.succeed(answer, undefined)
+      expect(yield* Fiber.join(second)).toEqual({ data: { posts: [{ author: { name: "Author A" } }] } })
+      expect(events).toEqual(["batch starts A", "batch ends"])
+    }))
+
+  it.effect("does not fail an operation that asks a resolver that remembers results while the batch cleans up", () =>
+    Effect.gen(function*() {
+      const [started, cleaning, cleaned] = [yield* Deferred.make<void>(), yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+      let reads = 0
+      const shared = yield* RequestResolver.withCache(RequestResolver.make<GetAuthor>((entries) => {
+        reads++
+        if (reads > 1) return Effect.sync(() => {
+          for (const { completeUnsafe, request } of entries) completeUnsafe(Exit.succeed(nameOf(request.id)))
+        })
+        return Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Effect.andThen(Deferred.succeed(cleaning, undefined), Deferred.await(cleaned)))
+        )
+      }), { capacity: 10 })
+      const compiled = yield* Gql.compile(makeApi(["A"]))
+      const first = yield* Effect.forkChild(run(compiled, shared, "{ posts { author { name } } }"))
+      yield* Deferred.await(started)
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(first))
+      yield* Deferred.await(cleaning)
+
+      const second = yield* Effect.forkChild(run(compiled, shared, "{ posts { author { name } } }"))
+      yield* Effect.repeat(Effect.yieldNow, { times: 10 })
+      yield* Deferred.succeed(cleaned, undefined)
+      expect(yield* Fiber.join(second)).toEqual({ data: { posts: [{ author: { name: "Author A" } }] } })
+      expect(reads).toBe(2)
+      yield* Fiber.join(interruption)
+    }))
+
   it.effect("does not start when its operation is interrupted before that", () =>
     Effect.gen(function*() {
       const { events, resolver } = yield* makeBlocked
@@ -348,11 +417,11 @@ describe("a loader", () => {
       expect(reads).toEqual([["1"], ["2"], ["1"]])
     }))
 
-  it.effect("drops the oldest results when it has a capacity", () =>
+  it.effect("drops the result that was asked for the longest ago when it is full", () =>
     Effect.gen(function*() {
       const { reads, resolver } = makeBackend()
       const authors = yield* Gql.loader(resolver, { capacity: 2 })
-      for (const id of ["A", "B", "C", "C", "A"]) yield* Cache.get(authors, new GetAuthor({ id }))
-      expect(reads).toEqual([["A"], ["B"], ["C"], ["A"]])
+      for (const id of ["A", "B", "A", "C", "A", "B"]) yield* Cache.get(authors, new GetAuthor({ id }))
+      expect(reads).toEqual([["A"], ["B"], ["C"], ["B"]])
     }))
 })
