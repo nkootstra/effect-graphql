@@ -39,3 +39,23 @@ SDL import, federation, persisted operations, file uploads and a GraphQL client 
 | TypeScript | 5.9.3, 6.0.3, 7.1.2 |
 
 The package is ESM only. CI installs the packed library in a new project for each of these Node, Effect and TypeScript versions. Effect marks its HTTP modules as unstable, so a minor release of Effect can change what `@nkootstra/effect-graphql/http` builds on. The main import does not use them. The tests over HTTP need Node 22.19 for the server of `@effect/platform-node`, and the import itself does not. The test suites of the library run with 4.2.3. One more job repeats them with 4.2.2, on Node 22.19.0 and 26.15.1.
+
+## Upgrades
+
+Until version 1.0, a new minor version can change the API, and so can each beta of `0.1.0`. The changelog names every such change and what to do. Install a beta with `--save-exact`, so that an upgrade is your own decision.
+
+These are the API: what the two imports export with its types, the default of each option, the statuses and headers of HTTP, the names and labels of the metrics, and the names and attributes of the spans. The text of an error message can change in any version, so do not let a program depend on it.
+
+The lowest supported version of Effect only goes up in a minor version of the library. After a new version of Effect, wait for a version of the library that lists it above, or run your own tests first.
+
+## Known gaps
+
+- Subscriptions, `@defer` and `@stream` do not exist yet.
+- There is no limit on the number of requests of a client. Put one in front of the route.
+- The library has no transactions and no authentication. The README shows where yours belong.
+- The span that Effect makes for each HTTP request has the whole URL, and so the document and the variables of a `GET`, until you [hide these](packages/graphql/README.md#observe-requests).
+- `limits.work` counts an object once that a custom scalar returns in several places of one value, although the response has it in each of them.
+
+## Questions and bugs
+
+[Open an issue](https://github.com/nkootstra/effect-graphql/issues) with the versions of the library, Effect, Node and TypeScript, and the smallest schema and document that show the problem. Report a vulnerability [in private](SECURITY.md).

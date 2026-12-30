@@ -26,7 +26,7 @@ export const readInstructions = (readme: string): { readonly copy: string; reado
   return { copy, install, exchanges }
 }
 
-const runIn = (directory: string) => (command: string, args: ReadonlyArray<string>): string => {
+export const runIn = (directory: string) => (command: string, args: ReadonlyArray<string>): string => {
   const { status, stdout, stderr, error } = spawnSync(command, args, {
     cwd: directory,
     encoding: "utf8",
@@ -134,10 +134,10 @@ Server.prototype.listen = (options) => {
   }
 }
 
-/** Runs `npm start` on a free port, and waits until the server says where it listens. */
-const start = async (directory: string): Promise<{ readonly url: string; readonly stop: () => Promise<void> }> => {
+/** Runs a server on a free port, `npm start` unless the command says otherwise, and waits until the server says where it listens. */
+export const start = async (directory: string, command: string = "npm", args: ReadonlyArray<string> = ["start"]): Promise<{ readonly url: string; readonly stop: () => Promise<void> }> => {
   // A group of its own, because npm starts the server in a shell.
-  const child = spawn("npm", ["start"], { cwd: directory, detached: true, env: { ...env, PORT: "0" }, stdio: ["ignore", "pipe", "pipe"] })
+  const child = spawn(command, args, { cwd: directory, detached: true, env: { ...env, PORT: "0" }, stdio: ["ignore", "pipe", "pipe"] })
   // The pipes close when both npm and the server have ended.
   let running = true
   const closed = new Promise<void>((resolve) => child.once("close", () => {
@@ -171,7 +171,7 @@ const start = async (directory: string): Promise<{ readonly url: string; readonl
       child.stdout.setEncoding("utf8").on("data", read)
       child.stderr.setEncoding("utf8").on("data", read)
       child.once("error", reject)
-      void closed.then(() => reject(new Error(`npm start ended before the server listened\n${output}`)))
+      void closed.then(() => reject(new Error(`${command} ended before the server listened\n${output}`)))
     })
     return { url, stop }
   } finally {

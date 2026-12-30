@@ -4,7 +4,45 @@ A type-safe GraphQL server engine built natively on [Effect](https://effect.webs
 
 **This package is under development and has no npm release.** It runs text queries and mutations over a schema that you declare in code. Follow progress in the [repository](https://github.com/nkootstra/effect-graphql).
 
+## Install
+
+The first release will be a beta, with the npm tag `beta`:
+
+```sh
+npm install @nkootstra/effect-graphql@beta effect@^4.2.2
+```
+
+- **Node** 22.18 or later in the 22 line, 24.11 or later in the 24 line, or 26.
+- **ES modules only.** Set `"type": "module"` in your `package.json`, or use the extension `.mts`. There is no CommonJS build.
+- **TypeScript** 5.9 or later, with `strict` and a `module` such as `NodeNext`.
+- **One copy of `effect`.** It is a peer dependency, so your application and the library share it.
+
+To check types, also install the compiler, and the types of Node for a server:
+
+```sh
+npm install --save-dev typescript @types/node
+```
+
+With this `tsconfig.json`, `npx tsc` checks the examples below, and a file can import another one as `./schema.ts`:
+
+```json
+{
+  "compilerOptions": {
+    "module": "NodeNext",
+    "target": "ES2023",
+    "types": ["node"],
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true
+  }
+}
+```
+
+[SUPPORT.md](https://github.com/nkootstra/effect-graphql/blob/main/SUPPORT.md) has the tested versions, what is missing, and what an upgrade can change.
+
 ## Run a query
+
+Put this in `main.ts`:
 
 ```ts
 import { Context, Effect, Layer, Schema } from "effect"
@@ -60,6 +98,8 @@ This prints:
 ```json
 {"data":{"user":{"name":"Ada"}}}
 ```
+
+Run it with `node main.ts`. Node removes the types itself, and does not check them.
 
 `execute` never fails. A document that is not valid, an operation that does not exist or a variable that does not fit gives a result with `errors` and without `data`, and then no resolver runs. An error in a resolver gives `errors` next to the `data` of the other fields. Interrupting `execute` interrupts its resolvers.
 
@@ -130,7 +170,13 @@ A request gives others a turn while it runs, and stops at an interruption, so a 
 
 `@nkootstra/effect-graphql/http` adds an endpoint to the `HttpRouter` of Effect. It follows the September 2026 edition of [GraphQL over HTTP](https://http-spec.graphql.org/September2026/). You choose the server and the runtime. The main import loads nothing for HTTP.
 
-This is a whole server for Node. It uses the `api` and `users` from [the first example](#run-a-query), and needs `@effect/platform-node`:
+To serve [the first example](#run-a-query), install the server of Effect for Node, in the version of your `effect`. It needs Node 22.19 or later in the 22 line:
+
+```sh
+npm install @effect/platform-node@^4.2.2
+```
+
+Copy `main.ts` to `server.ts`. Remove `program`, `result` and the last line, keep `api` and `users`, and add this, with the imports at the top:
 
 ```ts
 import * as GqlHttp from "@nkootstra/effect-graphql/http"
@@ -147,6 +193,16 @@ const server = GqlHttp.route(api, { path: "/graphql" }).pipe(
 NodeRuntime.runMain(Layer.launch(server))
 ```
 
+In an application, declare the schema in a file of its own that both import. Start the server with `node server.ts`, and send it a query from another terminal:
+
+```sh
+curl http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -d '{"query":"{ user(id: 1) { name } }"}'
+```
+
+```json
+{"data":{"user":{"name":"Ada"}}}
+```
+
 `route` takes the options of `compile`, with the same defaults, and these:
 
 | Option | Default | What it does |
@@ -161,9 +217,11 @@ NodeRuntime.runMain(Layer.launch(server))
 
 ### Services of a request
 
-The `request` layer is built for each operation, after everything that can refuse it and just before the first resolver. It is released when the request ends. It can use the `HttpServerRequest`:
+The `request` layer is built for each operation, after everything that can refuse it and just before the first resolver. It is released when the request ends. It can use the `HttpServerRequest`. Here `authenticate` is a function of your own, and `UserLoader` with `makeUserLoader` comes from [Batching](#batching):
 
 ```ts
+import { HttpServerRequest } from "effect/http"
+
 class Viewer extends Context.Service<Viewer, { readonly id: string }>()("app/Viewer") {}
 
 const viewer = Layer.effect(Viewer, Effect.gen(function*() {
@@ -171,10 +229,10 @@ const viewer = Layer.effect(Viewer, Effect.gen(function*() {
   return yield* authenticate(headers["authorization"])
 }))
 
-const route = GqlHttp.route(api, { path: "/graphql", request: Layer.merge(viewer, UserLoader.layer) })
+const route = GqlHttp.route(api, { path: "/graphql", request: Layer.merge(viewer, Layer.effect(UserLoader, makeUserLoader)) })
 ```
 
-- Each request has services of its own, also when the rest of the application is built from the same layer. So nothing that a loader remembers reaches another user. Services that all requests share, such as a pool of connections, belong in `HttpRouter.provideRequest`.
+- Each request has services of its own, also when the rest of the application is built from the same layer. So nothing that a loader remembers reaches another user. Services that all requests share, such as a pool of connections, belong in `HttpRouter.provideRequest`. That builds them once, when the server starts, although its name says otherwise.
 - An error of the layer becomes the response, as an error of any route of Effect does. Give it a `HttpServerRespondable` to choose the status, such as 401. A request that is refused earlier never gets there, so someone who is not signed in can still learn from the errors which fields the schema has. If that may not happen, authenticate in a middleware around the route. A defect gives an empty response with status 500.
 - When a client disconnects, its resolvers are interrupted, and the finalizers of the resolvers and of this layer run. A write that has started is interrupted too, unless it uses `Effect.uninterruptible`.
 
@@ -277,9 +335,11 @@ This replaces the default list of Effect, which has the signatures of a few clou
 
 ## Mutations
 
+The `Users` of [the first example](#run-a-query) can only find a user. Here it also has a method `rename: (id: string, name: string) => Effect.Effect<typeof User.Type | null, NotAllowed>`:
+
 ```ts
 const api = Gql.schema({
-  query: { user },
+  query: { /* as before */ },
   mutation: {
     renameUser: Gql.field({
       args: { id: Gql.nonNull(Gql.ID), name: Gql.nonNull(Gql.String) },
@@ -303,14 +363,17 @@ A document can have a query and a mutation, and `operationName` picks one. The l
 
 ## Batching
 
-A list of posts that each load their author asks the backend once for each post. With a loader, the fields ask together. It is a `Cache` of Effect in front of a `RequestResolver` of Effect:
+A list of posts that each load their author asks the backend once for each post. With a loader, the fields ask together. It is a `Cache` of Effect in front of a `RequestResolver` of Effect. This adds to [the first example](#run-a-query), whose `Users` here also has `findMany: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<typeof User.Type>, Unavailable>`:
 
 ```ts
 import { Cache, Context, Effect, Exit, Request, RequestResolver } from "effect"
 
-class GetUser extends Request.TaggedClass("GetUser")<{ readonly id: string }, User | null, Unavailable> {}
+class Unavailable extends Schema.TaggedError<Unavailable>()("Unavailable", {}) {}
+const Post = Schema.Struct({ title: Schema.String, authorId: Schema.String })
 
-class UserLoader extends Context.Service<UserLoader, Cache.Cache<GetUser, User | null, Unavailable>>()("app/UserLoader") {}
+class GetUser extends Request.TaggedClass("GetUser")<{ readonly id: string }, typeof User.Type | null, Unavailable> {}
+
+class UserLoader extends Context.Service<UserLoader, Cache.Cache<GetUser, typeof User.Type | null, Unavailable>>()("app/UserLoader") {}
 
 const makeUserLoader = Effect.gen(function*() {
   const users = yield* Users
@@ -325,7 +388,7 @@ const makeUserLoader = Effect.gen(function*() {
 
 const author = Gql.field({
   output: UserType,
-  resolve: (post: Post) => UserLoader.use((loader) => Cache.get(loader, new GetUser({ id: post.authorId }))),
+  resolve: (post: typeof Post.Type) => UserLoader.use((loader) => Cache.get(loader, new GetUser({ id: post.authorId }))),
   errors: () => ({ message: "The author is not available" })
 })
 
@@ -334,7 +397,7 @@ const result = yield* Gql.execute(compiled, request).pipe(Effect.provideServiceE
 
 Complete each request by its key, as above, and not by its position: a backend can return rows in another order, or leave some out. `Exit.fail` gives one request an error, and the others keep their result. When the whole resolver fails, all requests that have no result yet get that error. Each field has its own error, with its own path.
 
-**Make a loader for each operation.** It answers from memory without asking who wants to know, so one that two users share gives the data of one to the other. `Effect.provideServiceEffect` around `execute` makes a new one each time. `Layer` does not when an outer layer has built the same one before, so do not put a loader in the layer of your application. The `RequestResolver` can be shared, because each loader keeps its own batches. One that remembers results itself, such as that of `RequestResolver.withCache`, also shares those between all operations.
+**Make a loader for each operation.** It answers from memory without asking who wants to know, so one that two users share gives the data of one to the other. `Effect.provideServiceEffect` around `execute` makes a new one each time, and so does the [`request` layer](#services-of-a-request) of the HTTP route. `Layer` does not when an outer layer has built the same one before, so do not put a loader in the layer of your application. Neither does `Effect.cached(makeUserLoader)`, which makes one loader and gives it to all operations. The `RequestResolver` can be shared, because each loader keeps its own batches. One that remembers results itself, such as that of `RequestResolver.withCache`, also shares those between all operations.
 
 ### When a batch forms
 
@@ -349,6 +412,8 @@ Fields that run at the same time and ask for a key before the resolver starts ar
 None of these is a maximum that a backend can rely on. `RequestResolver.batchN` sets one. `RequestResolver.makeGrouped` splits them by a key.
 
 When nothing waits for a batch any more, because its operation is interrupted or a failure made its fields useless, the loader interrupts it. That is what it adds to `RequestResolver.asCache`, where the batch goes on. `RequestResolver.withCache` is not a replacement: it remembers for all operations together, and cannot forget one key after a write. The interrupted operation ends after the batch has cleaned up, so a read that is `Effect.uninterruptible` holds it up.
+
+That can also end the work that a resolver does after its answers, such as a write to a cache of its own. When one of the fields has left the batch, the batch is interrupted as soon as it has answered the others, because the library cannot know whether the rest is for the field that left. Do such work before the last `completeUnsafe`, or wrap it with the answers in `Effect.uninterruptible`.
 
 There is one exception. When a second lookup, mostly of another operation, has waited for a read of the first one, through a resolver that both use and that `RequestResolver.withCache` made, Effect lets that read go on until the backend answers, also when nothing waits for it any more. Such an operation does not wait for the read when it is interrupted. Give the backend a deadline of its own there, with `Effect.timeout` inside the resolver, and turn its error into one of the request. `withCache` remembers failures too, so later operations also get that error, until the key is dropped for others.
 
