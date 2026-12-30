@@ -82,5 +82,402 @@
         "Query.a"
       ]
     }
+  },
+  {
+    "id": "language.whiteSpace.tab",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{\ta\t}",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "language.lineTerminator.positions",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{\r\n  a\r  missing\n}",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 3,
+              "column": 3
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "language.comment.ignored",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "# { c }\n{ a # } \n b }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "language.token.unknownCharacter",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ a ? }",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 5
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "language.source.byteOrderMark",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "﻿{ a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "language.punctuator.incomplete",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ a .. }",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "language.name.string",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ \"a\" }",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "language.operation.explicitQuery",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query { a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "language.argument.unordered",
+    "schema": "type Query { echo(a: Int, b: Int): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(b: 2, a: 1) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"a\":1,\"b\":2}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "language.alias.sameFieldTwice",
+    "schema": "type Query { echo(n: Int): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ one: echo(n: 1) two: echo(n: 2) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "one": "{\"n\":1}",
+        "two": "{\"n\":2}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo",
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "language.int.leadingZero",
+    "schema": "type Query { echo(n: Int): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(n: 01) }",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "language.int.followedByName",
+    "schema": "type Query { echo(n: Int): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(n: 1a) }",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "language.float.exponent",
+    "schema": "type Query { echo(x: Float): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(x: -1.5e3) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"x\":-1500}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "language.boolean.literal",
+    "schema": "type Query { echo(on: Boolean, off: Boolean): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(on: true, off: false) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"off\":false,\"on\":true}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "language.string.block",
+    "schema": "type Query { echo(text: String): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(text: \"\"\"\n    a\n\n      b \\\"\"\" c\\n\n  \"\"\") }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"text\":\"a\\n\\n  b \\\"\\\"\\\" c\\\\n\"}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "language.string.unclosed",
+    "schema": "type Query { echo(text: String): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(text: \"a\n\") }",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "language.null.literal",
+    "schema": "type Query { echo(text: String): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(text: null) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"text\":null}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "language.list.nested",
+    "schema": "type Query { echo(rows: [[Int]]): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(rows: [[1, 2], [], null]) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"rows\":[[1,2],[],null]}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "language.typeReference.listAndNonNull",
+    "schema": "type Query { echo(tags: [String!]!): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($tags: [String!]!) { echo(tags: $tags) }",
+    "variables": {
+      "tags": [
+        "a"
+      ]
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"tags\":[\"a\"]}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
   }
 ]

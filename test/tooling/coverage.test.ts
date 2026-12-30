@@ -7,6 +7,7 @@ import {
   capabilityTable,
   groups,
   reconcile,
+  type Status,
   supportPageMatches,
   type TestResult
 } from "../../scripts/conformance/coverage.ts"
@@ -14,22 +15,26 @@ import {
 const coverage: Coverage = {
   editions: adoptedEditions,
   capabilities: [
-    { id: "language", title: "Parsing", milestone: "text queries", status: "unimplemented" },
+    { id: "language", title: "Parsing", milestone: "text queries", status: "partial" },
     { id: "http", title: "HTTP", milestone: "first beta", status: "unimplemented" }
   ],
   rules: [
     { id: "core/Names", section: "2.1.8", capability: "language", applies: true, cases: ["language.names"] },
     { id: "http/POST", section: "4.4", capability: "http", applies: true, cases: ["http.post"] }
   ],
+  outside: [],
   retired: []
 }
 const known = { corpus: ["language.names"], http: ["http.post"] }
 const results: ReadonlyArray<TestResult> = [
   { group: groups.reference, title: "language.names", status: "passed" },
+  { group: groups.native, title: "language.names", status: "passed" },
   { group: groups.http, title: "http.post", status: "passed" },
   ...controls.map((control) => ({ ...control, status: "passed" }))
 ]
-const withStatus = (status: "unimplemented" | "supported"): Coverage => ({
+const refused = [{ case: "language.names", needs: "names" }]
+const withRefusal = results.map((result) => result.group === groups.native ? { ...result, group: groups.outside } : result)
+const withStatus = (status: Status): Coverage => ({
   ...coverage,
   capabilities: coverage.capabilities.map((item) => item.id === "language" ? { ...item, status } : item)
 })
@@ -48,7 +53,14 @@ describe("coverage reconciliation", () => {
     ["a capability without rules", [{ ...coverage, capabilities: [...coverage.capabilities, { id: "federation", title: "Federation", milestone: "none", status: "supported" }] }, known, results], "capability federation has no rules that apply"],
     ["support without a rule that applies", [{ ...withStatus("supported"), rules: coverage.rules.map((rule) => rule.id === "core/Names" ? { ...rule, applies: false, reason: "None.", cases: [] } : rule) }, { ...known, corpus: [] }, results], "capability language has no rules that apply"],
     ["a skipped test", [coverage, known, results.map((result) => ({ ...result, status: "skipped" }))], "is skipped"],
-    ["support without a native run", [withStatus("supported"), known, results], `language.names ran 0 times in "native engine"`],
+    ["a case without a native run", [coverage, known, results.filter(({ group }) => group !== groups.native)], `language.names ran 0 times in "native engine"`],
+    ["support with a case that the library refuses", [{ ...withStatus("supported"), outside: refused }, known, withRefusal], "language is marked as supported, but case language.names did not run with the library"],
+    ["a refused case that was not checked", [{ ...withStatus("unimplemented"), outside: refused }, known, results], `language.names ran 0 times in "${groups.outside}"`],
+    ["a refused case that does not exist", [{ ...coverage, outside: [{ case: "language.other", needs: "x" }] }, known, results], "case language.other is listed as outside but does not exist"],
+    ["a refused case without a reason", [{ ...withStatus("unimplemented"), outside: [{ case: "language.names", needs: " " }] }, known, withRefusal], "case language.names is listed as outside without a reason"],
+    ["a case that is refused twice", [{ ...withStatus("unimplemented"), outside: [...refused, ...refused] }, known, withRefusal], "case language.names is listed as outside twice"],
+    ["partial support without a case that passes", [{ ...coverage, outside: refused }, known, withRefusal], "capability language is marked as partial, but the library passes none of its cases"],
+    ["a passing case of an unimplemented capability", [withStatus("unimplemented"), known, results], "capability language is marked as unimplemented, but the library passes some of its cases"],
     ["results without one negative control", [coverage, known, results.filter(({ title }) => title !== "rejects a dropped alias")], "rejects a dropped alias ran 0 times"],
     ["a rule without a section", [{ ...coverage, rules: coverage.rules.map((rule) => ({ ...rule, section: "" })) }, known, results], "rule core/Names names no section"],
     ["an HTTP case for a rule of the language", [{ ...coverage, rules: coverage.rules.map((rule) => ({ ...rule, cases: rule.id === "core/Names" ? ["language.names", "http.post"] : [] })) }, known, results], "case http.post does not test the specification of core/Names"],
@@ -65,8 +77,11 @@ describe("coverage reconciliation", () => {
   })
 
   it("accepts support once every case of the capability passed natively", () => {
-    const native = { group: groups.native, title: "language.names", status: "passed" }
-    expect(reconcile(withStatus("supported"), known, [...results, native])).toEqual([])
+    expect(reconcile(withStatus("supported"), known, results)).toEqual([])
+  })
+
+  it("accepts a case that the library refuses", () => {
+    expect(reconcile({ ...withStatus("unimplemented"), outside: refused }, known, withRefusal)).toEqual([])
   })
 
   it("rejects support for a rule without a case", () => {
@@ -87,7 +102,7 @@ describe("the support page", () => {
     ["an extra capability", `${table}\n| Federation | Supported | now |\n`],
     ["an extra capability without a leading bar", `${table}\nFederation | Supported | now\n`],
     ["a missing capability", table.split("\n").slice(0, -1).join("\n")],
-    ["another status", table.replace("Not implemented", "Supported")],
+    ["another status", table.replace("Partly supported", "Supported")],
     ["no table", "# Support\n"]
   ])("does not match with %s", (_name, page) => {
     expect(supportPageMatches(page, coverage)).toBe(false)
@@ -139,9 +154,20 @@ describe("coverage compared with the base", () => {
     ])
   })
 
-  it("rejects a capability that loses its support", () => {
-    expect(compareWithBase(withStatus("supported"), coverage)).toEqual([
-      "capability language went from supported to unimplemented"
+  it.each<readonly [Status, Status]>([["supported", "partial"], ["supported", "unimplemented"], ["partial", "unimplemented"]])(
+    "rejects a capability that goes from %s to %s",
+    (before, after) => {
+      expect(compareWithBase(withStatus(before), withStatus(after))).toEqual([`capability language went from ${before} to ${after}`])
+      expect(compareWithBase(withStatus(after), withStatus(before))).toEqual([])
+    }
+  )
+
+  it("rejects a case that the library no longer passes", () => {
+    const base = withStatus("unimplemented")
+    expect(compareWithBase(base, { ...base, outside: refused })).toEqual([
+      "case language.names passed with the library before, and is now listed as outside"
     ])
+    expect(compareWithBase({ ...base, outside: refused }, { ...base, outside: refused })).toEqual([])
+    expect(compareWithBase({ ...base, outside: refused }, base)).toEqual([])
   })
 })

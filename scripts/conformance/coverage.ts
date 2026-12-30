@@ -9,15 +9,26 @@ export interface Coverage {
   readonly editions: Readonly<Record<string, string>>
   readonly capabilities: ReadonlyArray<Capability>
   readonly rules: ReadonlyArray<Rule>
+  /**
+   * The cases that need a feature that the library does not have. `needs` is what the
+   * library says when it refuses the document, or, for a feature of the schema that its
+   * API cannot express, what the test adapter says. Every other case has to pass.
+   */
+  readonly outside: ReadonlyArray<{ readonly case: string; readonly needs: string }>
   /** Rules and cases that a reviewed change removed, so that the removal is not silent. */
   readonly retired: ReadonlyArray<{ readonly id: string; readonly reason: string }>
 }
+
+/** In rising order. */
+const statuses = ["unimplemented", "partial", "supported"] as const
+export type Status = typeof statuses[number]
 
 export interface Capability {
   readonly id: string
   readonly title: string
   readonly milestone: string
-  readonly status: "unimplemented" | "supported"
+  /** `partial` when some cases pass with the library, and `supported` when every rule has a case and all of them pass. */
+  readonly status: Status
 }
 
 export interface Rule {
@@ -41,7 +52,8 @@ export interface TestResult {
 export const groups = {
   reference: "reference only: GraphQL.js agrees with the specification, or differs as recorded",
   http: "harness only: a correct fixture server",
-  native: "native engine"
+  native: "native engine",
+  outside: "native engine: cases that need a feature it does not have"
 } as const
 
 /** Tests that show that a comparison rejects wrong results. Each has to run, so that removing one is not silent. */
@@ -49,6 +61,7 @@ export const controls: ReadonlyArray<{ readonly group: string; readonly title: s
   { group: "harness only: outcome comparison", title: "rejects a dropped alias" },
   { group: "harness only: outcome comparison", title: "tells null data from absent data" },
   { group: "harness only: a wrong fixture server is rejected", title: "mutates-on-get fails http.get.mutation" },
+  { group: "native engine: rejected cases", title: "are not accepted for another reason" },
   { group: "harness only: engine selection", title: "does not fall back to the pinned package" },
   { group: "rejected cases", title: "are not accepted for another reason" },
   { group: "reference exceptions", title: "are rejected when expired" },
@@ -73,6 +86,8 @@ export const reconcile = (
   const capabilities = new Map(coverage.capabilities.map((capability) => [capability.id, capability]))
   const listed = coverage.rules.flatMap(({ cases }) => cases)
   const existing = [...known.corpus, ...known.http]
+  const outside = coverage.outside.map((item) => item.case)
+  const nativeCases = known.corpus.filter((id) => !outside.includes(id))
 
   if (JSON.stringify(coverage.editions) !== JSON.stringify(adoptedEditions)) {
     problems.push(`editions are ${JSON.stringify(coverage.editions)}, expected ${JSON.stringify(adoptedEditions)}`)
@@ -98,19 +113,25 @@ export const reconcile = (
   for (const id of duplicates(coverage.capabilities.map((item) => item.id))) problems.push(`capability ${id} is listed twice`)
   for (const id of duplicates(listed)) problems.push(`case ${id} belongs to more than one rule`)
   for (const id of duplicates(existing)) problems.push(`case ${id} exists twice`)
+  for (const { case: id, needs } of coverage.outside) if (needs.trim() === "") problems.push(`case ${id} is listed as outside without a reason`)
+  for (const id of duplicates(outside)) problems.push(`case ${id} is listed as outside twice`)
+  for (const id of outside) if (!known.corpus.includes(id)) problems.push(`case ${id} is listed as outside but does not exist`)
   for (const id of listed) if (!existing.includes(id)) problems.push(`case ${id} is listed but does not exist`)
   for (const id of existing) if (!listed.includes(id)) problems.push(`case ${id} belongs to no rule`)
   for (const { id, milestone, status } of coverage.capabilities) {
     if (milestone.trim() === "") problems.push(`capability ${id} has no milestone`)
     if (!coverage.rules.some((rule) => rule.capability === id && rule.applies)) problems.push(`capability ${id} has no rules that apply`)
-    if (status !== "unimplemented" && status !== "supported") problems.push(`capability ${id} has status ${String(status)}`)
+    if (!statuses.includes(status)) problems.push(`capability ${id} has status ${String(status)}`)
   }
 
   const requirePass = (group: string, title: string) => {
     const runs = results.filter((result) => result.group === group && result.title === title)
     if (runs.length !== 1) problems.push(`${title} ran ${runs.length} times in "${group}", expected once`)
   }
-  for (const id of known.corpus) requirePass(groups.reference, id)
+  for (const id of known.corpus) {
+    requirePass(groups.reference, id)
+    requirePass(outside.includes(id) ? groups.outside : groups.native, id)
+  }
   for (const id of known.http) requirePass(groups.http, id)
   for (const { group, title } of controls) requirePass(group, title)
   for (const rule of coverage.rules) {
@@ -118,7 +139,14 @@ export const reconcile = (
     if (capability === undefined) problems.push(`rule ${rule.id} names an unknown capability: ${rule.capability}`)
     if (capability?.status !== "supported") continue
     if (rule.applies && rule.cases.length === 0) problems.push(`${capability.id} is marked as supported, but rule ${rule.id} has no case`)
-    for (const id of rule.cases) requirePass(groups.native, id)
+    for (const id of rule.cases) {
+      if (!nativeCases.includes(id)) problems.push(`${capability.id} is marked as supported, but case ${id} did not run with the library`)
+    }
+  }
+  for (const { id, status } of coverage.capabilities) {
+    const passes = coverage.rules.some((rule) => rule.capability === id && rule.cases.some((name) => nativeCases.includes(name)))
+    if (passes && status === "unimplemented") problems.push(`capability ${id} is marked as unimplemented, but the library passes some of its cases`)
+    if (!passes && status === "partial") problems.push(`capability ${id} is marked as partial, but the library passes none of its cases`)
   }
   for (const { group, title, status } of results) {
     if (status !== "passed") problems.push(`"${group} > ${title}" is ${status}; every conformance test has to pass`)
@@ -157,12 +185,18 @@ export const compareWithBase = (base: Coverage, current: Coverage): ReadonlyArra
     }
   }
   for (const { id, status } of base.capabilities) {
-    if (status === "supported" && current.capabilities.find((item) => item.id === id)?.status === "unimplemented") {
-      problems.push(`capability ${id} went from supported to unimplemented`)
-    }
+    const now = current.capabilities.find((item) => item.id === id)?.status
+    if (now !== undefined && statuses.indexOf(now) < statuses.indexOf(status)) problems.push(`capability ${id} went from ${status} to ${now}`)
+  }
+  const refused = base.outside.map((item) => item.case)
+  const passed = base.rules.flatMap(({ cases }) => cases).filter((id) => !refused.includes(id))
+  for (const { case: id } of current.outside) {
+    if (passed.includes(id)) problems.push(`case ${id} passed with the library before, and is now listed as outside`)
   }
   return problems
 }
+
+const labels: Readonly<Record<Status, string>> = { unimplemented: "Not implemented", partial: "Partly supported", supported: "Supported" }
 
 /** The capability table in SUPPORT.md. */
 export const capabilityTable = (coverage: Coverage): string =>
@@ -170,7 +204,7 @@ export const capabilityTable = (coverage: Coverage): string =>
     "| Capability | Status | Planned for |",
     "|---|---|---|",
     ...coverage.capabilities.map(({ title, status, milestone }) =>
-      `| ${title} | ${status === "supported" ? "Supported" : "Not implemented"} | ${milestone} |`
+      `| ${title} | ${labels[status]} | ${milestone} |`
     )
   ].join("\n")
 

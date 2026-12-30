@@ -1,14 +1,15 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it, onTestFinished } from "vitest"
+import type { Coverage } from "../../scripts/conformance/coverage.ts"
 import { loadCorpus } from "./corpus.ts"
-import { differences, type ExpectedOutcome, type Outcome } from "./outcome.ts"
+import { runNative } from "./engines.ts"
+import { hasExpectedReason, isRefusedAs, loadReasons } from "./exceptions.ts"
+import { differences, type ExpectedOutcome, type Outcome, readResponse } from "./outcome.ts"
 
-// There is no engine yet, so these tests only show that the comparison accepts
-// a correct outcome and notices each way in which one can be wrong.
-
-const golden = loadCorpus().find(({ id }) => id === "execution.alias.list.nullableItem")
+const cases = loadCorpus()
+const golden = cases.find(({ id }) => id === "execution.alias.list.nullableItem")
 if (golden === undefined) throw new Error("The golden case is missing from the corpus")
 const correct: Outcome = {
   phase: "execute",
@@ -17,6 +18,47 @@ const correct: Outcome = {
   calls: ["Query.health", "Query.users", "User.name", "User.name"]
 }
 
+const { outside } = JSON.parse(readFileSync(join(import.meta.dirname, "coverage.json"), "utf8")) as Coverage
+const isOutside = new Set(outside.map((item) => item.case))
+const inside = cases.filter(({ id }) => !isOutside.has(id))
+const native = runNative(cases)
+const nativeOutcome = (id: string): Outcome => {
+  const outcome = native.outcomes[id]
+  if (outcome === undefined) throw new Error(`The library refused ${id}: ${native.refused?.[id] ?? "it did not run"}`)
+  return outcome
+}
+
+describe("native engine", () => {
+  it.each(inside.map((input) => [input.id, input] as const))("%s", (id, { expected }) => {
+    expect(differences(expected, nativeOutcome(id))).toEqual([])
+  })
+})
+
+describe("native engine: rejected cases", () => {
+  const reasons = loadReasons("native")
+
+  it("are rejected for the reason that the case is about", () => {
+    const rejected = Object.entries(native.outcomes).filter(([, { phase }]) => phase !== "execute")
+    expect(rejected.map(([id]) => id).toSorted()).toEqual(Object.keys(reasons).toSorted())
+    for (const [id, outcome] of rejected) expect(hasExpectedReason(id, outcome, reasons), `${id}: ${outcome.reason}`).toBe(true)
+  })
+
+  it("are not accepted for another reason", () => {
+    const outcome = { ...nativeOutcome("validation.leaf.selection"), reason: `The type "Query" has no field "aa"` }
+    expect(hasExpectedReason("validation.leaf.selection", outcome, reasons)).toBe(false)
+  })
+})
+
+// The engine stops when a resolver of a refused document ran.
+describe("native engine: cases that need a feature it does not have", () => {
+  it.each(outside.map((item) => [item.case, item.needs] as const))("%s", (id, needs) => {
+    expect(native.outcomes[id]).toBeUndefined()
+    expect(isRefusedAs(needs, native.refused?.[id]), native.refused?.[id] ?? "it was not refused").toBe(true)
+  })
+})
+
+// These tests show that the comparison accepts a correct outcome and notices
+// each way in which one can be wrong.
 describe("harness only: outcome comparison", () => {
   it("accepts a correct outcome", () => {
     expect(differences(golden.expected, correct)).toEqual([])
@@ -101,6 +143,49 @@ describe("harness only: outcome comparison", () => {
     expect(differences(listed, { ...siblings, data: { any: [2, 1], fixed: [1, 2] } })).toEqual([])
     expect(differences(listed, { ...siblings, data: { any: [1, 2], fixed: [2, 1] } }).join()).toContain("data: ")
     expect(differences(listed, { ...siblings, data: { any: [1], fixed: [1, 2] } }).join()).toContain("data: ")
+  })
+})
+
+describe("harness only: refusals", () => {
+  it("have to be the whole message of one error", () => {
+    const refusal = "1:3 Fragments are not supported yet\n2:1 Directives are not supported yet"
+    expect(isRefusedAs("Directives are not supported yet", refusal)).toBe(true)
+    expect(isRefusedAs("The schema needs enums", "The schema needs enums")).toBe(true)
+    expect(isRefusedAs("Fragments are not supported", refusal)).toBe(false)
+    expect(isRefusedAs("Fragments are not supported yet")).toBe(false)
+  })
+})
+
+describe("harness only: responses", () => {
+  it("reads what the comparison needs", () => {
+    const error = { message: "no", path: ["a"], locations: [{ line: 1, column: 3 }], extensions: {} }
+    expect(readResponse("one", { errors: [error, { message: "no" }], data: null, extensions: {} })).toEqual({
+      data: null,
+      errors: [{ path: ["a"], locations: [{ line: 1, column: 3 }] }, {}]
+    })
+    expect(readResponse("one", { data: {} })).toEqual({ data: {}, errors: [] })
+  })
+
+  it.each<readonly [string, object]>([
+    ["an empty list of errors", { data: {}, errors: [] }],
+    ["neither data nor errors", {}],
+    ["an unknown entry", { data: {}, extra: true }],
+    ["an error without a message", { data: null, errors: [{ path: ["a"] }] }],
+    ["an unknown entry in an error", { data: null, errors: [{ message: "no", code: 1 }] }],
+    ["errors that are not a list", { data: null, errors: {} }],
+    ["locations that are not a list", { data: null, errors: [{ message: "no", locations: "oops" }] }],
+    ["an empty list of locations", { data: null, errors: [{ message: "no", locations: [] }] }],
+    ["a location without a column", { data: null, errors: [{ message: "no", locations: [{ line: 1 }] }] }],
+    ["a location before the first line", { data: null, errors: [{ message: "no", locations: [{ line: 0, column: 1 }] }] }],
+    ["a location that is null", { data: null, errors: [{ message: "no", locations: [null] }] }],
+    ["a path that is not a list", { data: null, errors: [{ message: "no", path: "a" }] }],
+    ["a path with a negative index", { data: null, errors: [{ message: "no", path: ["a", -1] }] }],
+    ["extensions that are a number", { data: {}, extensions: 1 }],
+    ["extensions that are null", { data: {}, extensions: null }],
+    ["extensions that are a list", { data: {}, extensions: [] }],
+    ["extensions of an error that are null", { data: null, errors: [{ message: "no", extensions: null }] }]
+  ])("rejects a response with %s", (_name, response) => {
+    expect(() => readResponse("one", response)).toThrow("one returned a malformed response")
   })
 })
 

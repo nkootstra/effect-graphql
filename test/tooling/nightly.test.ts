@@ -55,7 +55,7 @@ const report = (files: Readonly<Record<string, unknown>> = {}, env: Readonly<Rec
 }
 
 describe("nightly report", () => {
-  it("passes when every case agrees, and says that the native engine did not run", () => {
+  it("passes when every case agrees, and says that the native engine takes no part", () => {
     const { status, stdout, written } = report()
 
     expect(status).toBe(0)
@@ -67,7 +67,7 @@ describe("nightly report", () => {
       differing: [],
       replay: `git checkout ${nativeSha} && pnpm install --frozen-lockfile && UPSTREAM_SHA=${upstreamSha} pnpm run nightly`
     })
-    expect(stdout).toContain("The native engine did not run")
+    expect(stdout).toContain("The native engine does not take part")
   })
 
   it("fails on a difference and names the case, its input and both sides", () => {
@@ -133,7 +133,7 @@ describe("nightly report", () => {
     expect(written.differing).toMatchObject([{ id: "schema.directive.selfReference", upstream: [], pinned: [] }])
     // The exception does not apply to a newer version, and the change still has to be visible.
     expect(report({ "upstream.json": { ...corrected, version: "17.3.0" } }).written.differing.map(({ id }) => id))
-      .toEqual(["schema.directive.selfReference", "schema.directive.closedCycle"])
+      .toEqual(["coercion.float.underflow", "schema.directive.selfReference", "schema.directive.closedCycle"])
   })
 
   it("notices a rejection without a reason", () => {
@@ -171,7 +171,7 @@ describe("nightly report", () => {
 
   it("does not apply an exception to another version of GraphQL.js", () => {
     const { written } = report({ "upstream.json": { ...pinned, version: "17.3.0" } })
-    expect(written.differing.map(({ id }) => id)).toEqual(["schema.directive.selfReference", "schema.directive.closedCycle"])
+    expect(written.differing.map(({ id }) => id)).toEqual(["coercion.float.underflow", "schema.directive.selfReference", "schema.directive.closedCycle"])
   })
 
   it("accepts results that differ only where the specification leaves room", () => {

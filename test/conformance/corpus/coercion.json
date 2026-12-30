@@ -185,5 +185,359 @@
       ],
       "calls": []
     }
+  },
+  {
+    "id": "coercion.int.outOfRange",
+    "schema": "type Query { echo(n: Int): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(n: 2147483648) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 11
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.int.variable.fraction",
+    "schema": "type Query { echo(n: Int): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($n: Int) { echo(n: $n) }",
+    "variables": {
+      "n": 1.5
+    },
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.float.fromInt",
+    "schema": "type Query { echo(x: Float): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(x: 4) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"x\":4}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.float.underflow",
+    "schema": "type Query { echo(x: Float): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(x: 1e-999) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 11
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.string.fromInt",
+    "schema": "type Query { echo(text: String): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(text: 4) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 14
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.boolean.variable.fromInt",
+    "schema": "type Query { echo(on: Boolean): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($on: Boolean) { echo(on: $on) }",
+    "variables": {
+      "on": 1
+    },
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.id.fromInt",
+    "schema": "type Query { echo(id: ID): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(id: 4) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"id\":\"4\"}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.id.fromFloat",
+    "schema": "type Query { echo(id: ID): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(id: 4.0) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 12
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.list.fromOneItem",
+    "schema": "type Query { echo(tags: [[String]]): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(tags: \"a\") }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"tags\":[[\"a\"]]}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.list.variable.fromOneItem",
+    "schema": "type Query { echo(tags: [String]): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($tags: [String]) { echo(tags: $tags) }",
+    "variables": {
+      "tags": "a"
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"tags\":[\"a\"]}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.list.variable.wrongItem",
+    "schema": "type Query { echo(ns: [Int]): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($ns: [Int]) { echo(ns: $ns) }",
+    "variables": {
+      "ns": [
+        1,
+        "2"
+      ]
+    },
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.variable.defaultValue",
+    "schema": "type Query { echo(n: Int): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($n: Int = 5) { echo(n: $n) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"n\":5}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.variable.insideList",
+    "schema": "type Query { echo(ns: [Int]): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($n: Int) { echo(ns: [1, $n]) }",
+    "variables": {
+      "n": 2
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"ns\":[1,2]}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.argument.nullForNonNull",
+    "schema": "type Query { echo(n: Int! = 3): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($n: Int) { echo(n: $n) }",
+    "variables": {
+      "n": null
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": null
+      },
+      "errors": [
+        {
+          "path": [
+            "echo"
+          ],
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.argument.absentForNonNull",
+    "schema": "type Query { echo(n: Int! = 3): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($n: Int) { echo(n: $n) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"n\":3}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
   }
 ]

@@ -624,5 +624,184 @@
       "errors": [],
       "calls": []
     }
+  },
+  {
+    "id": "execution.merge.subselections",
+    "schema": "type Query { user: User } type User { id: ID name: String }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada"
+      }
+    },
+    "document": "{ user { id } user { name id } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": {
+          "id": "1",
+          "name": "Ada"
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.user",
+        "User.id",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "execution.scalar.wrongValue",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": "x",
+      "b": 2147483648,
+      "c": 3
+    },
+    "document": "{ a b c }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": null,
+        "b": null,
+        "c": 3
+      },
+      "errors": [
+        {
+          "path": [
+            "a"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 5
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.a",
+        "Query.b",
+        "Query.c"
+      ]
+    }
+  },
+  {
+    "id": "execution.list.wrongValue",
+    "schema": "type Query { ns: [Int] }",
+    "root": {
+      "ns": 1
+    },
+    "document": "{ ns }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "ns": null
+      },
+      "errors": [
+        {
+          "path": [
+            "ns"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.ns"
+      ]
+    }
+  },
+  {
+    "id": "execution.list.nullForNonNullItem",
+    "schema": "type Query { ns: [Int!] }",
+    "root": {
+      "ns": [
+        1,
+        null
+      ]
+    },
+    "document": "{ ns }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "ns": null
+      },
+      "errors": [
+        {
+          "path": [
+            "ns",
+            1
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.ns"
+      ]
+    }
+  },
+  {
+    "id": "execution.object.null",
+    "schema": "type Query { user: User } type User { id: ID name: String }",
+    "root": {
+      "user": null
+    },
+    "document": "{ user { id } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": null
+      },
+      "errors": [],
+      "calls": [
+        "Query.user"
+      ]
+    }
+  },
+  {
+    "id": "execution.order.fields",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ c a b }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "c": 3,
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.c",
+        "Query.a",
+        "Query.b"
+      ]
+    }
   }
 ]

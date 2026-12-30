@@ -74,11 +74,15 @@ export const exceptionProblems = (
 }
 
 /**
- * What GraphQL.js says when it rejects a case, as a pattern for each case.
+ * What an engine says when it rejects a case, as a pattern for each case.
  * Without this, any mistake in a case would look like the rejection it expects.
  */
-export const loadReasons = (): Readonly<Record<string, string>> =>
-  JSON.parse(readFileSync(join(import.meta.dirname, "reference/reasons.json"), "utf8")) as Readonly<Record<string, string>>
+export const loadReasons = (engine: "native" | "reference" = "reference"): Readonly<Record<string, string>> =>
+  JSON.parse(readFileSync(join(import.meta.dirname, engine, "reasons.json"), "utf8")) as Readonly<Record<string, string>>
+
+/** Whether one of the errors of a refusal is exactly this one, apart from its location. */
+export const isRefusedAs = (needs: string, refusal = ""): boolean =>
+  refusal.split("\n").some((line) => line.replace(/^\d+:\d+ /, "") === needs)
 
 /** Whether an outcome got as far as execution, or was rejected for the reason that the case is about. */
 export const hasExpectedReason = (id: string, { phase, reason = "" }: Outcome, reasons: Readonly<Record<string, string>>): boolean => {
