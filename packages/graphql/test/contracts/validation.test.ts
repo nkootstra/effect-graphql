@@ -331,7 +331,7 @@ describe("limits", () => {
       const plan = types.get("Wide")
       if (plan?.kind !== "InputObject") throw new Error("There is no Wide")
       let reads = 0
-      types.set("Wide", { ...plan, fields: new Map([...plan.fields].map(([name, { defaultInput = { value: 1 }, type }]) => [name, { type, get defaultInput() {
+      types.set("Wide", { ...plan, fields: new Map([...plan.fields].map(([name, { defaultInput = { value: 1, size: 1 }, type }]) => [name, { type, get defaultInput() {
         reads++
         return defaultInput
       } }])) })

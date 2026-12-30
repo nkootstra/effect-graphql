@@ -14,7 +14,7 @@ import {
   type OutputDefinition
 } from "./definition.ts"
 import { declaredIn } from "./record.ts"
-import { builtInScalars } from "./scalars.ts"
+import { builtInScalars, sizeOf } from "./scalars.ts"
 
 export interface Diagnostic {
   /** The declaration that is wrong, such as `User.name` or `User.name(first:)`. */
@@ -30,7 +30,13 @@ export interface ArgumentPlan {
    * that leaves it out, so that a resolver that changes its arguments changes no
    * other value. Only equal parts inside one default are the same object.
    */
-  readonly defaultInput?: { readonly value: unknown }
+  readonly defaultInput?: DefaultInput
+}
+
+export interface DefaultInput {
+  readonly value: unknown
+  /** How many values a copy of it has. */
+  readonly size: number
 }
 
 export interface FieldPlan<out R> extends Omit<FieldDefinition<never, R>, "args"> {
@@ -77,7 +83,7 @@ export const namedType = <R>(type: OutputDefinition<R> | InputDefinition | undef
  * problems instead of only the first. A type gets its name before its fields are
  * read, so types can refer to each other and to themselves.
  */
-export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefinition<R>) {
+export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefinition<R>, largestDefault: number) {
   const diagnostics: Array<Diagnostic> = []
   const report = (path: string, message: string) => {
     diagnostics.push({ path, message })
@@ -199,14 +205,16 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
   for (const name of findUnbuildable(inputs)) report(name, "has no finite value, because the fields that it needs contain each other without end")
   // Encodes each default, so that later changes to it have no effect.
   // A default can be an object that leaves out a field with a default, which may be encoded later than this one.
-  for (const { plan } of defaults) plan.defaultInput = { value: null }
+  for (const { plan } of defaults) plan.defaultInput = { value: null, size: 1 }
   for (const { place, plan, value } of defaults) {
     yield* Effect.suspend(() => encodeInput(types, plan.type, value)).pipe(
       Effect.match({
         onFailure: ({ message }) =>
           report(place, `has a default that ${Object.values(limitProblems).includes(message) ? message : `is not a valid ${typeName(plan.type)}`}`),
         onSuccess: (input) => {
-          plan.defaultInput = { value: input }
+          const size = sizeOf(input)
+          if (size > largestDefault) report(place, `has a default with ${size} values, which is more than limits.inputs allows for a whole request`)
+          plan.defaultInput = { value: input, size }
         }
       }),
       // Reading the default can run code of the application, such as a getter.

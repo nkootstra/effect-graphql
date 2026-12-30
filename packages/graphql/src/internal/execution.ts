@@ -1,6 +1,6 @@
 import { Array as Arr, Cause, Effect, Exit, Fiber, Semaphore } from "effect"
 import type { CompiledSchema } from "../Schema.ts"
-import { decodeDefault, describeProblem } from "./coercion.ts"
+import { decodeDefault, type InputBudget, describeProblem } from "./coercion.ts"
 import {
   definition,
   type NullableDefinition,
@@ -35,6 +35,8 @@ export interface ExecutionResult {
 export interface ExecutionOptions {
   /** How many resolvers of one request may run at the same time, at least 1. */
   readonly concurrency: number
+  /** Shared with the decoding of the variables and arguments of the same request. */
+  readonly inputs: InputBudget
 }
 
 /**
@@ -134,18 +136,20 @@ export const execute = Effect.fnUntraced(function*<R>(
   const decodeArguments = (field: FieldPlan<R>, position: Position) =>
     Effect.gen(function*() {
       const decoded: Array<readonly [string, unknown]> = []
-      const { args = new Map<string, never>() } = position.selection
+      const { args = new Map<string, never>(), locations } = position.selection
+      // A query can select a field in very many places, and each of these has the same arguments. All of them for each object would multiply the response.
+      const first = locations?.slice(0, 1)
       for (const [name, given] of args) {
         const value = yield* Effect.catch(given, (problem) =>
-          fail(position, `Argument ${describeProblem(name, problem)}`, problem.location && [problem.location]))
+          fail(position, `Argument ${describeProblem(name, problem)}`, problem.location === undefined ? first : [problem.location]))
         decoded.push([name, value])
       }
       const { defaulted, required } = absentIn(field.args)
-      for (const [name] of required) if (!args.has(name)) return yield* fail(position, `Argument "${name}" is required`)
+      for (const [name] of required) if (!args.has(name)) return yield* fail(position, `Argument "${name}" is required`, first)
       for (const [name, { defaultInput, type }] of defaulted) {
         if (args.has(name)) continue
         // Compilation decoded it once, but a codec of the application may change its mind.
-        decoded.push([name, yield* Effect.catch(decodeDefault(types, type, defaultInput.value), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`))])
+        decoded.push([name, yield* Effect.catch(decodeDefault(types, type, defaultInput, options.inputs), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`, first))])
       }
       return argumentsOf(field.args, decoded)
     })

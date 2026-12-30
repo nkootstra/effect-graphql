@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Ref, Schema, Scheduler } from "effect"
 import * as Gql from "../../src/index.ts"
 import { execute, type ExecutionResult } from "../../src/internal/execution.ts"
-import { decodeInput, trusted } from "../../src/internal/coercion.ts"
+import { decodeArgument, trusted } from "../../src/internal/coercion.ts"
 import { definition } from "../../src/internal/definition.ts"
 import type { Selection } from "../../src/internal/operation.ts"
 import { ada, grace, User, usersLayer, usersSchema, UserType } from "../fixtures/users.ts"
@@ -14,13 +14,13 @@ const aliased = (alias: string, field: string): Selection => ({ responseKey: ali
 
 /** Compiles the schema and runs the selections, with a permit for every resolver unless the test says otherwise. */
 const run = <R>(schema: Gql.SchemaDefinition<R>, selections: ReadonlyArray<Selection>, concurrency = 100) =>
-  Effect.flatMap(Gql.compile(schema), (compiled) => execute(compiled, { selections }, { concurrency }))
+  Effect.flatMap(Gql.compile(schema), (compiled) => execute(compiled, { selections }, { concurrency, inputs: { left: 100 } }))
 
 /** Decodes these inputs with the types that the field declares. */
 const given = (declared: Gql.Arguments, inputs: ReadonlyArray<readonly [name: string, input: unknown]>) =>
   new Map(inputs.flatMap(([name, input]) => {
     const type = declared[name]?.[definition]
-    return type === undefined ? [] : [[name, decodeInput(trusted(new Map()), type.kind === "Default" ? type.type : type, input)] as const]
+    return type === undefined ? [] : [[name, decodeArgument(trusted(new Map(), { left: 100_000 }), type.kind === "Default" ? type.type : type, 1, () => input)] as const]
   }))
 
 /** Objects compare as equal when their keys have another order, and text does not. */
@@ -361,7 +361,7 @@ describe("lists and defaults of arguments", () => {
         }
       })
       const compiled = yield* Gql.compile(Gql.schema({ query: { add } }))
-      const request = execute(compiled, { selections: [select("add")] }, { concurrency: 1 })
+      const request = execute(compiled, { selections: [select("add")] }, { concurrency: 1, inputs: { left: 100 } })
       expect([text(yield* request), text(yield* request)]).toEqual([`{"data":{"add":"[1,2]"}}`, `{"data":{"add":"[1,2]"}}`])
     }))
 
@@ -475,7 +475,7 @@ describe("services", () => {
   it.effect("come from the layer of the application, which can change without the schema", () =>
     Effect.gen(function*() {
       const compiled = yield* Gql.compile(usersSchema(Gql.list(UserType)))
-      const request = Effect.map(execute(compiled, { selections }, { concurrency: 2 }), text)
+      const request = Effect.map(execute(compiled, { selections }, { concurrency: 2, inputs: { left: 100 } }), text)
 
       expect(yield* Effect.provide(request, usersLayer([ada]))).toBe(`{"data":{"users":[{"id":"1","name":"Ada"}]}}`)
       expect(yield* Effect.provide(request, usersLayer([grace]))).toBe(`{"data":{"users":[{"id":"2","name":"Grace"}]}}`)
@@ -503,7 +503,7 @@ describe("services", () => {
       }))
       // Each request has one permit, so a shared limit would keep them from overlapping.
       const request = (viewer: Viewer["Service"]) =>
-        execute(compiled, { selections: [select("viewer")] }, { concurrency: 1 }).pipe(
+        execute(compiled, { selections: [select("viewer")] }, { concurrency: 1, inputs: { left: 100 } }).pipe(
           Effect.map(text),
           Effect.provide(Layer.succeed(Viewer, viewer))
         )

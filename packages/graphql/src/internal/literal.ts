@@ -5,6 +5,8 @@ export interface VariableValue {
   readonly decoded: unknown
   /** What the client sent, or the default. A custom scalar decodes it when the variable is inside one of its values. */
   readonly source: Literal
+  /** How many values the source has. */
+  readonly size: number
 }
 
 /** The values of the variables of one request. A variable without a value has no entry. */

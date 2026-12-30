@@ -99,18 +99,27 @@ export const copyJson = <A>(json: A): A => {
   return root.json
 }
 
+/** How many values a text counts for. Reading a long one takes time too, and a query can write one text for very many objects. */
+export const sizeOfText = (text: string): number => 1 + Math.floor(text.length / 1_000)
+
+/** How much the name of a field adds to its value. */
+export const sizeOfName = (name: string): number => sizeOfText(name) - 1
+
 /** How many values JSON has, counting a part once that is in more than one place. */
 export const sizeOf = (json: unknown): number => {
-  let size = 1
+  let size = 0
   const parts = new Set<object>()
   const visit = (value: unknown) => {
+    size += typeof value === "string" ? sizeOfText(value) : 1
     if (Predicate.isObjectOrArray(value) && (Arr.isArray(value) || isPlain(value))) parts.add(value)
   }
   visit(json)
   // A Set also visits the parts that are added during the loop.
   for (const part of parts) {
-    for (const key of Object.keys(part)) {
-      size++
+    // A codec reads each item of a list, also one that listing the keys does not find. A list can be longer than what it has.
+    for (const key of Arr.isArray(part) ? Object.getOwnPropertyNames(part) : Object.keys(part)) {
+      if (key === "length" && Arr.isArray(part)) continue
+      size += sizeOfName(key)
       visit(Reflect.get(part, key) as unknown)
     }
   }

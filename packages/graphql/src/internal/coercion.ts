@@ -1,8 +1,8 @@
 import { Array as Arr, Effect, Predicate } from "effect"
 import type { InputDefinition, InputObjectDefinition, Literal, OutputDefinition } from "./definition.ts"
 import { absentIn, argumentsOf } from "./record.ts"
-import type { ArgumentPlan, InputObjectPlan } from "./registry.ts"
-import { copyJson, isPlain, sizeOf } from "./scalars.ts"
+import type { ArgumentPlan, DefaultInput, InputObjectPlan } from "./registry.ts"
+import { copyJson, isPlain } from "./scalars.ts"
 
 /** Why a value does not fit a type. The path leads to the field or the item that is wrong. */
 export interface InputProblem {
@@ -62,14 +62,20 @@ export interface InputContext {
   readonly types: ReadonlyMap<string, InputObjectPlan | { readonly kind: "Scalar" | "Enum" | "Object" }>
   /** How many lists and input objects may contain each other. A type that contains itself has no limit of its own. */
   readonly depth: number
+  readonly budget: InputBudget
+}
+
+/** How many values the arguments and the defaults of one request may still have. */
+export interface InputBudget {
+  left: number
 }
 
 /**
- * For values that the limit of a request does not cover: defaults, which
- * compilation has checked, and literals, which the parser has limited already.
- * The brackets that a literal leaves out do not count.
+ * For values that need no limit on their depth: defaults, which compilation has
+ * checked, and literals, which the parser has limited already. They do count
+ * for the budget.
  */
-export const trusted = (types: InputContext["types"]): InputContext => ({ types, depth: Number.POSITIVE_INFINITY })
+export const trusted = (types: InputContext["types"], budget: InputBudget): InputContext => ({ types, budget, depth: Number.POSITIVE_INFINITY })
 
 interface Conversion extends InputContext {
   /**
@@ -89,21 +95,31 @@ interface Conversion extends InputContext {
  */
 const [deepestDefault, largestDefault] = [10_000, 100_000]
 
-/** Converts a value that the document has, or the default of an argument, to what a resolver receives. It may have `Written` and `Bound` parts. */
-export const decodeInput = (context: InputContext, type: InputDefinition, input: unknown): Effect.Effect<unknown, InputProblem> =>
-  Effect.mapError(convert(context, type, input, "decode"), problemOf)
+/**
+ * Converts what a document has for an argument or as the default of a variable. A field reads its arguments
+ * again for each object, so that a resolver that changes them changes no other
+ * value. A short document can have a long list for each of very many objects,
+ * so all `size` values count each time, before `read` makes the input.
+ */
+export const decodeArgument = (context: InputContext, type: InputDefinition, size: number, read: () => unknown): Effect.Effect<unknown, InputProblem> =>
+  Effect.mapError(Effect.suspend(() => spend(context.budget, size) ? convert(context, type, read(), "decode") : overBudget), problemOf)
 
 /**
  * Converts the value of a variable to what a resolver receives. JSON has each
  * part in one place, but the application can call this library with an object
  * that is in many places, so what may be read depends on the size of the value.
  */
-export const decodeVariable = (types: InputContext["types"], depth: number, type: InputDefinition, input: unknown): Effect.Effect<unknown, InputProblem> =>
-  Effect.mapError(convert({ types, depth, parts: { left: Math.max(largestDefault, sizeOf(input)) } }, type, input, "decode"), problemOf)
+export const decodeVariable = (context: InputContext, type: InputDefinition, input: unknown, size: number): Effect.Effect<unknown, InputProblem> =>
+  Effect.mapError(convert({ ...context, parts: { left: Math.max(largestDefault, size) } }, type, input, "decode"), problemOf)
 
 /** Converts the default of an argument, which compilation has checked. Equal parts inside it are the same object. */
-export const decodeDefault = (types: InputContext["types"], type: InputDefinition, input: unknown): Effect.Effect<unknown, InputProblem> =>
-  Effect.mapError(convert({ ...trusted(types), defaults: new Map<ArgumentPlan, unknown>() }, type, copyJson(input), "decode"), problemOf)
+export const decodeDefault = (
+  types: InputContext["types"],
+  type: InputDefinition,
+  defaultInput: DefaultInput,
+  budget: InputBudget
+): Effect.Effect<unknown, InputProblem> =>
+  Effect.mapError(convertDefault({ ...trusted(types, budget), defaults: new Map<ArgumentPlan, unknown>() }, type, defaultInput), problemOf)
 
 /**
  * Converts a value of the application, such as a default, to what a client would
@@ -111,7 +127,7 @@ export const decodeDefault = (types: InputContext["types"], type: InputDefinitio
  * each part can be decoded again.
  */
 export const encodeInput = (types: InputContext["types"], type: InputDefinition, value: unknown): Effect.Effect<unknown, InputProblem> =>
-  Effect.mapError(convert({ types, depth: deepestDefault, parts: { left: largestDefault - 1 } }, type, value, "encode"), problemOf)
+  Effect.mapError(convert({ types, budget: { left: 0 }, depth: deepestDefault, parts: { left: largestDefault - 1 } }, type, value, "encode"), problemOf)
 
 /** The problems of a value that is too large, whatever its type is. */
 export const limitProblems = { depth: "is nested too deeply", parts: "has too many parts" }
@@ -153,12 +169,14 @@ const within = <A>(step: string | number, part: Effect.Effect<A, Found>): Effect
 
 /**
  * The fields of an input object that have a value. The object of an application
- * can also have them from its class, such as a getter, where listing the object
- * does not find them.
+ * can also have them from its class, such as a getter, or hide them, where
+ * listing the object does not find them.
  */
 const fieldsOf = (value: { readonly [name: string]: unknown }, type: InputObjectPlan, direction: Direction): ReadonlyMap<string, unknown> => {
-  const given = new Map(Object.entries(value))
-  if (direction === "encode" && !isPlain(value)) {
+  const hasClass = direction === "encode" && !isPlain(value)
+  const names = direction === "encode" && !hasClass ? Object.getOwnPropertyNames(value) : Object.keys(value)
+  const given = new Map(names.map((name) => [name, value[name]]))
+  if (hasClass) {
     for (const name of type.fields.keys()) {
       if (given.has(name)) continue
       const part = value[name]
@@ -197,10 +215,22 @@ const convert = (context: Conversion, type: InputDefinition, value: unknown, dir
     return Effect.forEach(items, (item, index) => within(index, convert(inside, nullable.item, item, direction)))
   }
   // A client may leave out the brackets around one item. An application may not.
-  return direction === "encode"
-    ? problem(`is not a valid ${typeName(nullable)}`)
-    : Effect.map(Effect.suspend(() => convert(context, nullable.item, value, direction)), (item) => [item])
+  if (direction === "encode") return problem(`is not a valid ${typeName(nullable)}`)
+  // A short document can declare a type with many lists for a variable with many items.
+  return !spend(context.budget, 1) ? overBudget : Effect.map(Effect.suspend(() => convert(context, nullable.item, value, direction)), (item) => [item])
 }
+
+/** Takes values from the budget, unless it has fewer left. A smaller argument or default may still fit then. */
+const spend = (budget: InputBudget, count: number): boolean => {
+  if (!(count <= budget.left)) return false
+  budget.left -= count
+  return true
+}
+const overBudget = problem("is over the limit of input values for one request")
+
+/** A copy of a default, for one place that leaves out its value. It counts before the copy is made. */
+const convertDefault = (context: Conversion, type: InputDefinition, { size, value }: DefaultInput): Effect.Effect<unknown, Found> =>
+  Effect.suspend(() => spend(context.budget, size) ? convert(context, type, copyJson(value), "decode") : overBudget)
 
 const convertObject = Effect.fnUntraced(function*(context: Conversion, { name: objectName }: InputObjectDefinition, value: unknown, direction: Direction) {
   const type = context.types.get(objectName)
@@ -231,7 +261,9 @@ const convertObject = Effect.fnUntraced(function*(context: Conversion, { name: o
   for (const [name, field] of defaulted) {
     if (given.has(name)) continue
     const { defaults = new Map<ArgumentPlan, unknown>() } = context
-    if (!defaults.has(field)) defaults.set(field, yield* within(name, convert({ ...trusted(context.types), defaults }, field.type, copyJson(field.defaultInput.value), direction)))
+    if (!defaults.has(field)) defaults.set(field, yield* within(name, convertDefault({ ...trusted(context.types, context.budget), defaults }, field.type, field.defaultInput)))
+    // The value exists already. It counts as one, because a default can have very many places for it.
+    else if (!spend(context.budget, 1)) return yield* within(name, overBudget)
     converted.push([name, defaults.get(field)])
   }
   return argumentsOf(type.fields, converted)
