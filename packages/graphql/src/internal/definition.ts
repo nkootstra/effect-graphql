@@ -98,6 +98,12 @@ interface Leaf extends Annotated {
 
 export interface ScalarDefinition extends Leaf {
   readonly kind: "Scalar"
+  /**
+   * Gives the literal that the scalar reads as the value that it encoded to
+   * `json`, which the GraphQL language writes as `text`. Absent when that is
+   * always `text`.
+   */
+  readonly writeLiteral?: (json: unknown, text: string) => Effect.Effect<string, unknown>
   /** Where to read what its values are. */
   readonly specifiedBy?: string
 }

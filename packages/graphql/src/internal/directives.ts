@@ -24,7 +24,7 @@ export const builtInDirectives: ReadonlyMap<string, DirectivePlan> = new Map([
   builtIn("skip", selections, "Leaves out a field or a fragment when the argument is true.", condition("Whether to leave it out.")),
   builtIn("include", selections, "Reads a field or a fragment only when the argument is true.", condition("Whether to read it.")),
   builtIn("deprecated", ["FIELD_DEFINITION", "ARGUMENT_DEFINITION", "INPUT_FIELD_DEFINITION", "ENUM_VALUE", "DIRECTIVE_DEFINITION"], "Marks a part of the schema that should no longer be used.", [
-    ["reason", { type: required(scalars.String), defaultInput: { value: "No longer supported", size: 1 }, annotations: { description: "Why, and what to use instead, as Markdown.", applied: [] } }]
+    ["reason", { type: required(scalars.String), defaultInput: { value: "No longer supported", size: 1, text: `"No longer supported"` }, annotations: { description: "Why, and what to use instead, as Markdown.", applied: [] } }]
   ]),
   builtIn("specifiedBy", ["SCALAR"], "Says where to read what the values of a scalar are.", [["url", { type: required(scalars.String), annotations: { description: "The URL of that text.", applied: [] } }]]),
   builtIn("oneOf", ["INPUT_OBJECT"], "Marks an input object of which exactly one field is given.")

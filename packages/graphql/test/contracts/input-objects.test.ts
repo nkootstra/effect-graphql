@@ -553,7 +553,7 @@ describe("a schema with input objects", () => {
         return item
       } }
     }
-    const fields = new Map([["x", { type, defaultInput: { value: Array.from({ length: 1_000 }, () => null), size: 1_001 } }]])
+    const fields = new Map([["x", { type, defaultInput: { value: Array.from({ length: 1_000 }, () => null), size: 1_001, text: "" } }]])
     expect(findDefaultCycles([{ kind: "InputObject", name: "In", isOneOf: false, fields, definition: named("In") }])).toEqual([])
     expect(reads).toBe(100)
   })

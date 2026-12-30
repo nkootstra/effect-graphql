@@ -70,10 +70,11 @@ The library has no HTTP support yet. The repository has [an example](https://git
 | Supported | Refused with an error for now |
 |---|---|
 | Queries with names, more than one operation in a document, aliases | Mutations and subscriptions |
-| Arguments with literals, lists, input objects and variables, and defaults of all of these | The introspection fields `__schema` and `__type` |
+| Arguments with literals, lists, input objects and variables, and defaults of all of these | |
 | Objects, interfaces, unions, lists, enums, the five built-in scalars and your own | |
 | Merging of fields with the same response key, fragments, and `__typename` | |
 | `@skip`, `@include`, and directives of your own | |
+| Introspection with `__schema` and `__type` | |
 
 The whole document is checked before anything runs. When a feature that is not supported yet is the reason for a refusal, the error says so.
 
@@ -101,6 +102,8 @@ Gql.compile(api, {
   }
 })
 ```
+
+Inside `__schema` and `__type`, a query can select at most two lists inside each other, such as the arguments of the fields of a type. `types` and `directives` do not count. The usual tools need no more, and the types refer to each other in circles, so each list more could multiply the response.
 
 A field reads its arguments again for each object, so that a resolver that changes them changes nothing else. A short query can write a long list for a field of very many objects, and `inputs` limits that. The default of a variable, the defaults inside a variable and the brackets that it leaves out count too. Variables that need more than the limit allows are an error of the request, before any resolver runs. After that, an argument for which the request has too few values left is an error of its field. The values that the query writes are counted before any resolver receives them, and a default is counted before it is copied. Validation reads each value of the document once before that, which does not count. A text, a number or a name counts once more for each 1,000 characters. A variable that is the whole argument is read once and then counts as one for each object, so send a long value as a variable. The message names the limit and not the value. Fields run at the same time, so the order in which resolvers finish can decide which fields fail.
 
@@ -157,7 +160,7 @@ const joined = Gql.field({
 
 - Clients see the names of an enum, such as `ADMIN`. Resolvers return and receive the values, such as `"admin"`. TypeScript widens a literal inside `Effect.succeed` to `string`, so write `Effect.succeed("admin" as const)` there.
 - The codec of a scalar decodes what a client sends and encodes what a resolver returns. It cannot need services. A value that it refuses is an error of the request when it comes from the client, and a masked error of the field when it comes from a resolver. A literal with a variable inside, such as `{ from: $day }`, is only complete when the operation runs, so refusing that is an error of the field. Without a `literal` function, it is still an error of the request when it has a part that no JSON looks like, such as an enum value.
-- A value that is written in the document reaches the codec as the JSON that it looks like. For another reading, such as an integer that is too large for a JavaScript number, pass `literal`: `Gql.scalar("Big", { codec: Schema.BigIntFromString, literal: (value) => value.kind === "Int" ? value.text : undefined })`.
+- A value that is written in the document reaches the codec as the JSON that it looks like. For another reading, such as an integer that is too large for a JavaScript number, pass `literal`: `Gql.scalar("Big", { codec: Schema.BigIntFromString, literal: (value) => value.kind === "Int" ? value.text : undefined })`. Introspection writes a default as a literal that this function reads as the same value, and `compile` refuses a default for which it finds none.
 
 ### Interfaces and unions
 
@@ -228,8 +231,15 @@ const user = Gql.field({
 })
 ```
 
-- `compile` checks all of these and keeps them. Clients and tools cannot read them yet, because introspection is not supported yet.
 - Every part of a schema that you declare takes `description` and `appliedDirectives`. The type `Query`, which `schema` makes for you, does not. Fields, arguments, fields of input objects, values of enums and directives take `deprecated` too.
 - An argument or a field of an input object is only a type, so `Gql.annotate` adds these to it. Put it around `withDefault`. For the values of an enum, pass `values`: `Gql.enum("Role", { ADMIN: "admin" }, { values: { ADMIN: { deprecated: "Use OWNER" } } })`.
 - A scalar takes `specifiedBy`, the URL of its specification.
 - A client can use a directive of your own at the locations of a query that it is for, such as `FIELD`, when a type uses it or when you list it: `Gql.schema({ query, directives: [Traced] })`. The library checks where you and your clients use it and how it is written, but it does not run it, and it does not check the values that variables have at runtime in its arguments. A variable that is `null` for an argument that cannot be null is therefore no error there. The library also does not check the literal of a scalar of your own that has a variable inside, because nothing reads it.
+
+### Introspection
+
+Every client can read the schema with `__schema` and `__type`, as tools such as GraphiQL do. It has what you declare: names, types, descriptions, defaults and deprecations. It has the names of the values of an enum, but not what your code uses for them. It has no other fields of your domain, and no directives that you apply. It is not a place to hide a field: protect data in the resolver.
+
+A query can nest two lists of the schema, such as the fields of the type of each field. A short query can so ask for as many values as the square of the number of fields, and aliases and fragments multiply that. No limit bounds this yet, as for other responses. Each `includeDeprecated` counts as one value for `inputs`, also when a query leaves it out, so a low limit can make tools fail on a large schema.
+
+A default has to fit in the GraphQL language, in at most 1,000,000 characters. When a scalar of your own has a `literal` function, that has to read the default as the same value. `compile` checks both.

@@ -11,7 +11,7 @@ import {
 import { toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, recordOf } from "./record.ts"
-import type { FieldPlan } from "./registry.ts"
+import { type FieldPlan, resolvedField } from "./registry.ts"
 
 export type ResponseValue = null | string | number | boolean | ReadonlyArray<ResponseValue> | ResponseMap
 export interface ResponseMap {
@@ -345,7 +345,7 @@ const run = Effect.fnUntraced(function*<R>(
       selected,
       (selection): Effect.Effect<readonly [string, ResponseValue], Propagated, R> => {
         if (selection.field === "__typename") return Effect.succeed([selection.responseKey, typeName])
-        const field = type?.kind === "Object" ? type.fields.get(selection.field) : undefined
+        const field = type?.kind === "Object" ? resolvedField(type, selection.field) : undefined
         if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
         return Effect.map(
           executeField(field, parent, { path: [...position.path, selection.responseKey], selection }),

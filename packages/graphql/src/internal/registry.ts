@@ -1,4 +1,4 @@
-import { Effect, Formatter } from "effect"
+import { Effect, Formatter, String as Text } from "effect"
 import { encodeInput, fieldsOf, limitProblems, typeName } from "./coercion.ts"
 import { findDefaultCycles, findUnbuildable } from "./input-cycles.ts"
 import { builtInDirectives, findDirectiveCycles, locations } from "./directives.ts"
@@ -21,6 +21,8 @@ import {
   type SignatureDefinition,
   type UnionDefinition
 } from "./definition.ts"
+import { introspectionFields, introspectionTypes } from "./introspection.ts"
+import { isName, printInput } from "./print.ts"
 import { absentIn, declaredIn } from "./record.ts"
 import { builtInScalars, sizeOf, String as StringScalar } from "./scalars.ts"
 
@@ -33,8 +35,8 @@ export interface Diagnostic {
 /** A use of a directive. */
 export interface AppliedPlan {
   readonly name: string
-  /** The given arguments, as a client would send them. */
-  readonly args: ReadonlyMap<string, unknown>
+  /** The given arguments, written in the GraphQL language. */
+  readonly args: ReadonlyMap<string, string>
 }
 
 /** What the schema says about one of its parts. */
@@ -70,6 +72,8 @@ export interface DefaultInput {
   readonly value: unknown
   /** How many values a copy of it has. */
   readonly size: number
+  /** The same value in the GraphQL language. */
+  readonly text: string
 }
 
 /** What clients see of a field. */
@@ -91,6 +95,8 @@ interface Selectable extends Annotated {
 export interface ObjectPlan<out R> extends Selectable {
   readonly kind: "Object"
   readonly fields: ReadonlyMap<string, FieldPlan<R>>
+  /** The fields that only the type of a query has, and that no client finds among its fields. */
+  readonly metaFields: ReadonlyMap<string, FieldPlan<R>>
   readonly interfaces: ReadonlyArray<string>
   /** What the values refer to that a resolver returns for an interface or a union. */
   readonly definition: ObjectDefinition<R>
@@ -123,7 +129,8 @@ export interface InputObjectPlan extends Annotated {
 const deprecable: ReadonlySet<string> = new Set(builtInDirectives.get("deprecated")?.locations)
 
 /** Every named type that the schema reaches, by name. */
-export type Registry<R> = ReadonlyMap<string, CompositePlan<R> | InputObjectPlan | LeafPlan>
+export type Registry<R> = ReadonlyMap<string, NamedPlan<R>>
+export type NamedPlan<R> = CompositePlan<R> | InputObjectPlan | LeafPlan
 
 export interface ScalarPlan extends Annotated {
   readonly kind: "Scalar"
@@ -152,9 +159,12 @@ export const isComposite = <A extends { readonly kind: string }>(type: A | undef
 
 const typename: SignaturePlan<never> = { args: new Map<string, never>(), output: { kind: "NonNull", inner: StringScalar } }
 
+/** The field with a resolver that a document can select on the type. */
+export const resolvedField = <R>(type: ObjectPlan<R>, name: string): FieldPlan<R> | undefined => type.fields.get(name) ?? type.metaFields.get(name)
+
 /** The field that a document can select on the type, also the one that every such type has. */
 export const fieldOf = <R>(type: CompositePlan<R>, name: string): SignaturePlan<R> | undefined =>
-  type.fields.get(name) ?? (name === "__typename" ? typename : undefined)
+  (type.kind === "Object" ? resolvedField(type, name) : type.fields.get(name)) ?? (name === "__typename" ? typename : undefined)
 
 const namedKinds: ReadonlySet<unknown> = new Set<NamedDefinition<never>["kind"]>(["Scalar", "Enum", "InputObject", "Object", "Interface", "Union"])
 
@@ -186,13 +196,15 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
     diagnostics.push({ path, message })
   }
   const checkName = (path: string, name: string) => {
-    if (!/^[_A-Za-z][_0-9A-Za-z]*$/.test(name)) report(path, `${JSON.stringify(name)} is not a valid name`)
+    if (!isName(name)) report(path, `${JSON.stringify(name)} is not a valid name`)
     else if (name.startsWith("__")) report(path, `${JSON.stringify(name)} is reserved, because it starts with "__"`)
   }
 
-  /** Code without types can give anything. */
+  /** Code without types can give anything, and a response or a document can only have valid Unicode. */
   const checkText = (path: string, what: string, text: unknown) => {
-    if (text !== undefined && typeof text !== "string") report(path, `has ${what} that is not a string`)
+    if (text === undefined) return
+    if (typeof text !== "string") report(path, `has ${what} that is not a string`)
+    else if (!Text.isWellFormed(text)) report(path, `has ${what} that is not valid Unicode`)
   }
 
   const checkEnum = ({ name, values }: EnumDefinition) => {
@@ -220,12 +232,14 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
       named.set(type.name, type)
       // A second type with the same name is not read: a function that creates its type again each time would never end.
       pending.add(type)
-    } else if (known !== type) report(path, `refers to a second type with the name ${JSON.stringify(type.name)}`)
+    } else if (introspectionTypes.has(known)) {
+      if (known !== type && !diagnostics.some((found) => found.path === type.name)) checkName(type.name, type.name)
+    } else if (known !== type && !introspectionTypes.has(type)) report(path, `refers to a second type with the name ${JSON.stringify(type.name)}`)
   }
 
   const directives = new Map<string, DirectiveDefinition>()
   /** The arguments of directives, which may be of types whose fields are not read yet. */
-  const applications: Array<{ readonly directive: DirectiveDefinition; readonly given: Readonly<Record<string, unknown>>; readonly args: Map<string, unknown>; readonly path: string }> = []
+  const applications: Array<{ readonly directive: DirectiveDefinition; readonly given: Readonly<Record<string, unknown>>; readonly args: Map<string, string>; readonly path: string }> = []
   const uses: Array<{ readonly directive: DirectiveDefinition; readonly location: string; readonly path: string; readonly isRepeated: boolean }> = []
   const useDirective = (directive: DirectiveDefinition, path: string) => {
     const known = directives.get(directive.name)
@@ -255,7 +269,7 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
           useDirective(directive, path)
           uses.push({ directive, location, path, isRepeated: seen.has(directive) })
           seen.add(directive)
-          const args = new Map<string, unknown>()
+          const args = new Map<string, string>()
           applications.push({ directive, given, args, path })
           return [{ name: directive.name, args }]
         })
@@ -342,7 +356,7 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
     return found
   })
 
-  const types = new Map<string, CompositePlan<R> | InputObjectPlan | LeafPlan>()
+  const types = new Map<string, NamedPlan<R>>()
   intern(query, query.name)
   for (const [index, type] of others.entries()) {
     if (type?.kind === "Object") intern(type, `types[${index}]`)
@@ -385,7 +399,7 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
     }
     const { name } = type
     const noted = planAnnotations(type.annotations, typeLocations[type.kind], name)
-    if (type !== builtInScalars.get(name)) {
+    if (type !== builtInScalars.get(name) && !introspectionTypes.has(type)) {
       checkName(name, name)
       if (builtInScalars.has(name)) report(name, "has the name of a built-in scalar")
     }
@@ -439,32 +453,46 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
       continue
     }
     const interfaces = readInterfaces(type)
+    const planField = (declaration: FieldDefinition<never, R>, path: string) => ({ ...planSignature(declaration, path), resolve: declaration.resolve })
     const fields = new Map<string, FieldPlan<R>>()
     for (const [field, declaration] of yield* readFields(name, type.fields)) {
       const path = `${name}.${field}`
       checkName(path, field)
       // A record can have more entries than its type says.
       if (declaration?.resolve === undefined) report(path, "is not a field")
-      else fields.set(field, { ...planSignature(declaration, path), resolve: declaration.resolve })
+      else fields.set(field, planField(declaration, path))
     }
-    types.set(name, { kind: "Object", name, fields, interfaces, possible: new Set([name]), definition: type, ...noted })
+    const metaFields = new Map(type === query
+      ? Object.entries(introspectionFields(() => plan)).map(([field, declared]) => [field, planField(declared[definition], `${name}.${field}`)] as const)
+      : [])
+    types.set(name, { kind: "Object", name, fields, metaFields, interfaces, possible: new Set([name]), definition: type, ...noted })
   }
 
   const inputs = [...types.values()].filter((type) => type.kind === "InputObject")
   for (const name of findUnbuildable(inputs)) report(name, "has no finite value, because the fields that it needs contain each other without end")
+  /** Writes a value in the GraphQL language, for clients and tools that read the schema. */
+  const readText = (type: InputDefinition, input: unknown, path: string, what: string): Effect.Effect<string | undefined> =>
+    Effect.match(printInput(types, type, input), {
+      onFailure: (reason) => {
+        report(path, `${what} that the GraphQL language cannot express, because ${reason}`)
+        return undefined
+      },
+      onSuccess: (text) => text
+    })
   // Encodes each default, so that later changes to it have no effect.
   // A default can be an object that leaves out a field with a default, which may be encoded later than this one.
-  for (const { plan } of defaults) plan.defaultInput = { value: null, size: 1 }
+  for (const { plan } of defaults) plan.defaultInput = { value: null, size: 1, text: "null" }
   for (const { place, plan, value } of defaults) {
     yield* Effect.suspend(() => encodeInput(types, plan.type, value)).pipe(
-      Effect.match({
+      Effect.matchEffect({
         onFailure: ({ message }) =>
-          report(place, `has a default that ${Object.values(limitProblems).includes(message) ? message : `is not a valid ${typeName(plan.type)}`}`),
-        onSuccess: (input) => {
+          Effect.sync(() => report(place, `has a default that ${Object.values(limitProblems).includes(message) ? message : `is not a valid ${typeName(plan.type)}`}`)),
+        onSuccess: Effect.fnUntraced(function*(input) {
           const size = sizeOf(input)
-          if (size > largestDefault) report(place, `has a default with ${size} values, which is more than limits.inputs allows for a whole request`)
-          plan.defaultInput = { value: input, size }
-        }
+          if (size > largestDefault) return report(place, `has a default with ${size} values, which is more than limits.inputs allows for a whole request`)
+          const text = yield* readText(plan.type, input, place, "has a default")
+          if (text !== undefined) plan.defaultInput = { value: input, size, text }
+        })
       }),
       // Reading the default can run code of the application, such as a getter.
       Effect.catchDefect(() => Effect.sync(() => report(place, `has a default that is not a valid ${typeName(plan.type)}`)))
@@ -489,9 +517,12 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
       const type = declared.get(arg)?.type
       if (type === undefined) continue
       yield* Effect.suspend(() => encodeInput(types, type, value)).pipe(
-        Effect.matchCause({
-          onFailure: () => report(path, `gives the argument "@${name}(${arg}:)" a value that is not a valid ${typeName(type)}`),
-          onSuccess: (input) => args.set(arg, input)
+        Effect.matchCauseEffect({
+          onFailure: () => Effect.sync(() => report(path, `gives the argument "@${name}(${arg}:)" a value that is not a valid ${typeName(type)}`)),
+          onSuccess: Effect.fnUntraced(function*(input) {
+            const text = yield* readText(type, input, path, `gives the argument "@${name}(${arg}:)" a value`)
+            if (text !== undefined) args.set(arg, text)
+          })
         })
       )
     }

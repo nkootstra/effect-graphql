@@ -342,7 +342,7 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
       // Each level has the one below it twice, so a copy of each place would have 2 ** 60 parts.
       let shared: Schema.Json = [1]
       for (let level = 0; level < 60; level++) shared = [shared, shared]
-      const field = Gql.field({ args: { any: Gql.withDefault(Any, shared) }, output: Any, resolve: (_, { any }) => Effect.succeed(any) })
+      const field = Gql.field({ output: Any, resolve: () => Effect.succeed(shared) })
       const { data } = yield* Gql.execute(yield* Gql.compile(Gql.schema({ query: { field } })), { document: "{ field }" })
       let own = 0
       let original: unknown = shared
@@ -350,6 +350,30 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
         if (part !== original) own++
       }
       expect(own).toBe(61)
+    }))
+
+  it.effect("copies a part of a default once that is in more than one place", () =>
+    Effect.gen(function*() {
+      // A copy of each place would have more than 1,000 lists.
+      let shared: Schema.Json = [1]
+      for (let level = 0; level < 10; level++) shared = [shared, shared]
+      const lists = new Set<unknown>()
+      const field = Gql.field({ args: { any: Gql.withDefault(Any, shared) }, output: Gql.Int, resolve: (_, { any }) => Effect.sync(() => lists.add(any).size) })
+      expect(yield* Gql.execute(yield* Gql.compile(Gql.schema({ query: { field } })), { document: "{ field }" })).toEqual({ data: { field: 1 } })
+      for (const list of lists) if (Array.isArray(list)) for (const part of list) if (Array.isArray(part)) lists.add(part)
+      expect(lists.size).toBe(11)
+      expect(lists.has(shared)).toBe(false)
+    }))
+
+  it.effect.each<readonly [name: string, value: Schema.Json, reason: string]>([
+    ["has a part in too many places", Array.from({ length: 60 }).reduce<Schema.Json>((part) => [part, part], 1), "it would have more than 1000000 characters"],
+    ["has a key that is not a name", { "a-b": 1 }, "it has a key that is not a valid name"],
+    ["has half of a surrogate pair", ["\uD83D"], "it has text that is not valid Unicode"]
+  ])("has no default that the language cannot express: %s", ([, value, reason]) =>
+    Effect.gen(function*() {
+      const field = Gql.field({ args: { any: Gql.withDefault(Any, value) }, output: Any, resolve: () => Effect.succeed(1) })
+      const { message } = yield* Effect.flip(Gql.compile(Gql.schema({ query: { field } })))
+      expect(message).toBe(`Query.field(any:): has a default that the GraphQL language cannot express, because ${reason}`)
     }))
 
   it.effect("reads a long number in a default once, however often it is used", () =>

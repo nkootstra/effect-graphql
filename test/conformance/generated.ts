@@ -3,15 +3,15 @@ import type { EngineInput, Json } from "./outcome.ts"
 const schema = `
 directive @tag(n: Int, by: Filter, role: Role = GUEST) repeatable on QUERY | FIELD | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION
 directive @once(id: ID!) on FIELD | INLINE_FRAGMENT
-enum Role { ADMIN GUEST }
-input Filter { role: Role n: Int = 5 text: String! = "t" id: ID! and: [Filter!] pick: Pick }
+enum Role { ADMIN GUEST @deprecated }
+input Filter { role: Role n: Int = 5 @deprecated(reason: "Old") text: String! = "t" id: ID! and: [Filter!] pick: Pick }
 input Pick @oneOf { id: ID ns: [Int!] filter: Filter }
 scalar Any
 interface Node { id: ID! name: String friends(first: Int = 1): [User!] owner: Node }
 union Subject = User | Team
 type Query { node: Node nodes: [Node!] subject: Subject subjects: [Subject]! user(id: ID, first: Int! = 2): User! users(first: Int, tags: [String!]): [User!] team: [User]! grid: [[Int!]]
   echo(n: Int, x: Float, on: Boolean, text: String = "none", id: ID, ns: [Int], rows: [[Int!]],
-  role: Role, roles: [Role!], any: Any, by: Filter, picks: [Pick!]): String any: Any role: Role count: Int! broken: String }
+  role: Role, roles: [Role!], any: Any, by: Filter = { id: "1", pick: { ns: [1] } }, picks: [Pick!]): String any: Any role: Role count: Int! broken: String @deprecated }
 type Team implements Node { id: ID! name: String friends(first: Int = 1): [User!] owner: User tags: [String] score: Int lead: User active: Boolean }
 type User implements Node { owner: Node id: ID! name: String score: Float! active: Boolean tags: [String!]! roles: [Role] friends(first: Int = 1): [User!] best: User lead: User! }
 `
@@ -49,6 +49,13 @@ const team: ReadonlyArray<Field> = [
   { name: "__typename" }, { name: "id" }, { name: "name" }, friends, { name: "owner", children: "User" }, { name: "tags" }, { name: "score" }, { name: "active" }, { name: "lead", children: "User" }
 ]
 const fieldsOf: Readonly<Record<string, ReadonlyArray<Field>>> = { Query: query, User: user, Node: node, Team: team, Subject: [{ name: "__typename" }] }
+/** The fields of the introspection types, with the type of those that have fields. */
+const introspectionFields: Readonly<Record<string, ReadonlyArray<ReadonlyArray<string>>>> = {
+  __Type: [["kind"], ["name"], ["specifiedByURL"], ["isOneOf"], ["fields", "__Field"], ["interfaces", "__Type"], ["enumValues", "__EnumValue"], ["inputFields", "__InputValue"], ["ofType", "__Type"]],
+  __Field: [["name"], ["isDeprecated"], ["deprecationReason"], ["args", "__InputValue"], ["type", "__Type"]],
+  __InputValue: [["name"], ["defaultValue"], ["isDeprecated"], ["deprecationReason"], ["type", "__Type"]],
+  __EnumValue: [["name"], ["isDeprecated"], ["deprecationReason"]]
+}
 const isAbstract = (type: string) => type === "Node" || type === "Subject"
 
 /** Declares a variable for a place of this type, and gives its name. */
@@ -175,6 +182,16 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
       if (chance(0.85)) variables[variable] = makeValue(required, () => undefined)[1]
       return `$${variable}`
     }
+    /** Selects fields of an introspection type. The order of `possibleTypes` is up to the engine, and the case introspection.type.interface covers it. */
+    const introspect = (type: string, depth: number): string => {
+      const parts = times(4, () => {
+        const [chosen = "", child] = pick(introspectionFields[type] as readonly [ReadonlyArray<string>, ...ReadonlyArray<ReadonlyArray<string>>])
+        if (child !== undefined && depth === 0) return "__typename"
+        const args = ["fields", "args", "enumValues", "inputFields"].includes(chosen) && chance(0.4) ? `(includeDeprecated: ${chance(0.3) ? use("Boolean!") : chance(0.9) ? "true" : "null"})` : ""
+        return `${args === "" ? "" : `${pick(["a", "b", "c", "d"])}: `}${chosen}${args}${makeDirectives(use)}${child === undefined ? "" : ` ${introspect(child, depth - 1)}`}`
+      })
+      return chance(0.1) ? `{ __typename ... on ${type} { ${["__typename", ...parts].join(" ")} } }` : `{ ${["__typename", ...parts].join(" ")} }`
+    }
     const select = (type: string, depth: number): string => {
       const fields = fieldsOf[type] ?? []
       const chosen = times(4, () => pick(fields as readonly [Field, ...ReadonlyArray<Field>])).filter(({ children }) => depth > 0 || children === undefined)
@@ -187,6 +204,8 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
         const annotated = `${text}${makeDirectives(use)}`
         return field.children === undefined ? annotated : `${annotated} ${select(field.children, depth - 1)}`
       })
+      if (chance(type === "Query" ? 0.1 : 0.003)) parts.push(`t: __type(name: ${chance(0.2) ? use("String!") : pick([`"User"`, `"Query"`, `"Filter"`, `"Role"`, `"Node"`, `"Pick"`, `"Any"`, `"__Type"`, `"Missing"`])}) ${introspect("__Type", 4)}`)
+      if (chance(type === "Query" ? 0.05 : 0.003)) parts.push(`__schema { queryType ${introspect("__Type", 4)} mutationType { name } }`)
       if (parts.length > 0 && chance(0.15)) parts.push(change(pick(parts as [string, ...Array<string>])))
       if (chance(isAbstract(type) ? 0.8 : 0.1)) {
         // On an interface, a union or a member, and rarely on a type that cannot be there.
