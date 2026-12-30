@@ -76,10 +76,15 @@ Gql.schema({
     rename: Gql.field({ output: Gql.String, resolve: (parent: User) => Effect.succeed(parent.name) })
   }
 })
-Gql.field({
-  output: Gql.String,
-  // @ts-expect-error A resolver that can fail needs `errors`, also in a mutation.
-  resolve: () => Effect.fail(new NotFound({ id: "1" }))
+Gql.schema({
+  query: { stub },
+  mutation: {
+    rename: Gql.field({
+      output: Gql.String,
+      // @ts-expect-error A resolver that can fail needs `errors`, also in a mutation.
+      resolve: () => Effect.fail(new NotFound({ id: "1" }))
+    })
+  }
 })
 
 Gql.field({
