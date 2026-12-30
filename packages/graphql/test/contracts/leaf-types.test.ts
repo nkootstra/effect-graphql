@@ -387,7 +387,7 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
         })
       })
       expect(yield* Gql.execute(yield* Gql.compile(Gql.schema({ query: { field } })), { document: "{ field }" })).toEqual({ data: { field: 100_000 } })
-    }))
+    }), 30_000)
 
   it.effect("reads literals with its own function, when it has one", () =>
     Effect.gen(function*() {

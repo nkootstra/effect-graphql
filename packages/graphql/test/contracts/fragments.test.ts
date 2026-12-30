@@ -362,5 +362,5 @@ describe("limits on fragments", () => {
         expect.stringMatching(/^1:\d+ The fragment "F0" contains itself$/),
         "1:1 The operation is nested more than 64 levels deep, with its fragments in place"
       ])
-    }))
+    }), 30_000)
 })

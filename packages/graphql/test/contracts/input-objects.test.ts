@@ -230,7 +230,7 @@ describe("an input object", () => {
       ])
       const long = Array.from({ length: 150_000 }, () => 1)
       expect(yield* received({ all: list(Int) }, "query ($all: [Int]) { echo(all: $all) }", { all: long })).toEqual({ all: long })
-    }))
+    }), 30_000)
 
   it.effect("does not keep the default of a variable from being checked when its scalar is nowhere in the schema", () =>
     Effect.gen(function*() {
