@@ -232,7 +232,7 @@ const email = Gql.field({
 const result = yield* Gql.execute(compiled, request).pipe(Effect.provideService(Viewer, viewer))
 ```
 
-A denied field is an ordinary error of that field: it has the message of `errors` and its own path, and the other fields keep their data. `Viewer` is part of the type of the schema, so `execute` does not typecheck without it.
+A denied field is an ordinary error of that field: it has the message of `errors` and its own path, and the other fields keep their data. `Viewer` is part of the type of the schema, so the effect of `execute` needs it, and TypeScript refuses to run that before you provide it.
 
 - **Put the check before the work.** What comes after it in the resolver does not run for a field that is denied. A write that is denied writes nothing.
 - **Make the field nullable.** Without that, one denied field makes the object that it is in null, and also what that is in, up to the first place where null is allowed.

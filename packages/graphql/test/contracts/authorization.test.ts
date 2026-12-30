@@ -171,7 +171,7 @@ describe("a request that has everything its answer depends on", () => {
 
   it.effect.each<readonly [string, (resolver: ReturnType<typeof makeRows>["resolver"]) => Effect.Effect<Effect.Effect<typeof Rows.Service>>]>([
     ["a loader that they share by mistake", (resolver) => Effect.map(Gql.loader(resolver), Effect.succeed)],
-    ["loaders with one resolver that remembers results", (resolver) => Effect.map(RequestResolver.withCache(resolver, { capacity: 10 }), (shared) => Gql.loader(shared))]
+    ["loaders with one resolver that remembers results", (resolver) => Effect.map(RequestResolver.withCache(resolver, { capacity: 10 }), (shared) => Effect.suspend(() => Gql.loader(shared)))]
   ])("keeps viewers and tenants apart also in %s", ([, makeLoader]) =>
     Effect.gen(function*() {
       const { reads, resolver } = makeRows()

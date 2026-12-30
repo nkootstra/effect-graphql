@@ -118,7 +118,7 @@ npm install
 | `src/users.ts` | The application: a `Users` service and its layer. It knows nothing about GraphQL or HTTP |
 | `src/schema.ts` | The GraphQL schema over that service, and two services of a request: `Viewer` says who sent it, and `UserLoader` reads users in batches |
 | `src/route.ts` | The route: it reads a request, runs it with `prepare` and `execute`, and chooses the status |
-| `src/app.ts` | The route with this schema, the layer that reads the viewer from a header, and the loader |
+| `src/app.ts` | The route with this schema, and the layers of a request: the viewer from a header, and the loader |
 | `src/main.ts` | The host: it provides the layers and a Node server, and is the only file that starts a runtime |
 
 - **Services of the application** are built once, when the server starts.

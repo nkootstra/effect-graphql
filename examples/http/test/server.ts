@@ -2,9 +2,9 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import { Context, Deferred, Effect, Layer, Queue, Ref } from "effect"
 import { HttpRouter, HttpServer, type HttpServerRequest } from "effect/http"
 import { connect } from "node:net"
-import { viewerFromHeader } from "../src/app.ts"
+import { requestLayer } from "../src/app.ts"
 import { graphqlRoute, type RouteOptions } from "../src/route.ts"
-import { schema, UserLoader, type Viewer } from "../src/schema.ts"
+import { schema, type UserLoader, type Viewer } from "../src/schema.ts"
 import { type User, Users } from "../src/users.ts"
 
 export const ada: User = { id: "1", name: "Ada", email: "ada@example.com", buddyId: "2" }
@@ -56,9 +56,8 @@ const serve = ({ maxBodySize, onRead = Effect.void }: ServerOptions) => {
       rename: (id: string, name: string) => Ref.update(stored, (all) => all.map((user) => user.id === id ? { ...user, name } : user))
     }
   }))
-  const request: Layer.Layer<Viewer | UserLoader, never, Activity | Users | HttpServerRequest.HttpServerRequest> = Layer.mergeAll(
-    viewerFromHeader,
-    UserLoader.layer,
+  const request: Layer.Layer<Viewer | UserLoader, never, Activity | Users | HttpServerRequest.HttpServerRequest> = Layer.merge(
+    requestLayer,
     Layer.effectDiscard(Effect.gen(function*() {
       const { released, requestLayers } = yield* Activity
       yield* Effect.acquireRelease(Ref.update(requestLayers, (count) => count + 1), () => Queue.offer(released, "released"))
