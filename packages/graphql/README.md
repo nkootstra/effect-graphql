@@ -252,14 +252,14 @@ A field has no span of its own, because a response can have thousands of them. G
 | Metric | Labels | What it says |
 |---|---|---|
 | `graphql_operation_duration` | `type`, `outcome` | How long operations took, in milliseconds, and how many ran |
-| `graphql_requests_refused` | `reason` | Requests of which no resolver ran |
+| `graphql_requests_refused` | `reason` | Documents and variables that the library refused before a resolver ran. `Gql.prepare` counts too, when you call it yourself |
 | `graphql_batch_size` | | How many requests a loader gave to its resolver together |
 
 - `type` is `query` or `mutation`.
 - `outcome` is `success`, `partial` (data with errors), `failed` (no data left), `stopped` (by `limits.work`), `interrupted` (by a client that left, or a deadline) or `defect`.
-- `reason` is `parse`, `validate`, `select`, `variables` or `work`.
+- `reason` is `parse`, `validate`, `select`, `variables` or `work`. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
 
-No label has a text of the client, not even the name of an operation. A metric keeps every combination of its labels, so a client could fill the memory with those.
+No label has a text of the client, not even the name of an operation. A metric keeps every combination of its labels, so a client could fill the memory with those. Spans do have such text: the name of the operation, and in a `GraphQL.prepare` that failed the errors for the client, which name parts of its document.
 
 When a resolver fails with something that the client may not see, the log has its cause and the annotation `graphql.field`, such as `User.name`. A cause can have personal data in it, so protect the log as you protect the data.
 

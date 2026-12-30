@@ -8,7 +8,7 @@ import type { OperationType } from "./language/ast.ts"
 export type Outcome = "success" | "partial" | "failed" | "stopped"
 
 const duration = Metric.timer("graphql_operation_duration", { description: "How long the operations took that ran" })
-const refused = Metric.counter("graphql_requests_refused", { description: "Requests of which no resolver ran", incremental: true })
+const refused = Metric.counter("graphql_requests_refused", { description: "Documents and variables that were refused before a resolver ran", incremental: true })
 const batchSize = Metric.histogram("graphql_batch_size", {
   description: "How many requests a loader gave to its resolver together",
   boundaries: Metric.exponentialBoundaries({ start: 1, factor: 2, count: 12 })

@@ -2,14 +2,18 @@ import { describe, expect, it } from "@effect/vitest"
 import { Cache, Context, Deferred, Effect, Exit, Fiber, Logger, Metric, References, Request, RequestResolver, Schema, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import * as Gql from "../../src/index.ts"
+import { execute as executeOperation } from "../../src/internal/execution.ts"
 
 class GetName extends Request.TaggedClass("GetName")<{ readonly id: string }, string> {}
 class Names extends Context.Service<Names, Cache.Cache<GetName, string>>()("test/Names") {}
 
 const secret = "password=hunter2"
+const Named = Gql.object("Name", Schema.Struct({ name: Schema.String }), { name: Gql.property("name", Gql.String) })
 const User = Gql.object("User", Schema.Struct({}), {
   broken: Gql.field({ output: Gql.String, resolve: () => Effect.die(new Error(secret)) }),
-  wrong: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1.5) })
+  wrong: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1.5) }),
+  // The type of a member is not checked at runtime by the compiler, so this is what untyped code can return.
+  unnamed: Gql.field({ output: Gql.union("Named", () => [Named]), resolve: () => Effect.succeed({} as never) })
 })
 
 const query = {
@@ -95,6 +99,15 @@ describe("the metrics of an operation", () => {
       expect(counted(metrics)).toEqual({ "graphql_operation_duration outcome=interrupted type=query": 1 })
     }))
 
+  it.effect("count one that dies, because its operation does not fit the schema", () =>
+    Effect.gen(function*() {
+      const schema = yield* compiled
+      const { metrics } = yield* observed(Effect.exit(
+        executeOperation(schema, { type: "query", selections: [{ responseKey: "nope", field: "nope" }] }, { concurrency: 1, inputs: { left: 1 }, work: 10 })
+      ))
+      expect(counted(metrics)).toEqual({ "graphql_operation_duration outcome=defect type=query": 1 })
+    }))
+
   it.effect("do not grow with what clients send", () =>
     Effect.gen(function*() {
       const requests = Array.from({ length: 200 }, (_, index): ReadonlyArray<Gql.Request> => [
@@ -147,7 +160,8 @@ describe("the spans of a request", () => {
   it.effect("have no document, variable or cause", () =>
     Effect.gen(function*() {
       const { spans } = yield* observed(run({ document: `query ($text: String!) { echo(text: $text) required }`, variables: { text: "a-variable" } }))
-      expect(spans.map(({ name }) => name)).toContain("GraphQL.operation")
+      const operation = spans.find(({ name }) => name === "GraphQL.operation")
+      expect(Object.fromEntries(operation?.attributes ?? [])).toEqual({ "graphql.operation.type": "query", "graphql.operation.outcome": "failed" })
       const seen = spans.map(({ attributes, events, status }) => JSON.stringify([[...attributes], events, status], (_, value: unknown) => typeof value === "bigint" ? `${value}` : value)).join("\n")
       for (const text of ["echo", "a-variable", secret]) expect(seen).not.toContain(text)
     }))
@@ -156,10 +170,11 @@ describe("the spans of a request", () => {
 describe("the log", () => {
   it.effect.each([
     ["broken", "A GraphQL field failed"],
-    ["wrong", "A resolver returned a value that is not a valid Int"]
+    ["wrong", "A resolver returned a value that is not a valid Int"],
+    ["unnamed", "A resolver returned a value that is not a valid Named"]
   ])("names the field of the schema that failed, and not its alias: %s", ([field, message]) =>
     Effect.gen(function*() {
-      const { logs } = yield* observed(run({ document: `{ user { alias: ${field} } }` }))
+      const { logs } = yield* observed(run({ document: `{ user { alias: ${field}${field === "unnamed" ? " { __typename }" : ""} } }` }))
       expect(logs).toMatchObject([{ message: expect.arrayContaining([message]), annotations: { "graphql.field": `User.${field}` } }])
     }))
 })
