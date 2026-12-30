@@ -210,7 +210,8 @@ describe("a name", () => {
     Effect.gen(function*() {
       const query = "mutation ($name: String!) { renameUser(id: 1, name: $name) { name } }"
       const rename = (name: string) => send({ query, variables: { name } }, { ...json, "x-user-id": "1" })
-      const longest = "n".repeat(100)
+      // Each of these is two code units in JavaScript, and one character for a client.
+      const longest = "😀".repeat(100)
 
       expect(yield* rename(longest)).toMatchObject({ status: 200, body: { data: { renameUser: { name: longest } } } })
       expect(yield* rename(`${longest}n`)).toMatchObject({

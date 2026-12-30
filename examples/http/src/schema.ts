@@ -70,7 +70,7 @@ export const schema = Gql.schema({
       resolve: (_, { id, name }) =>
         Effect.gen(function*() {
           yield* onlyFor(id)
-          if (name.length > longestName) return yield* new NameTooLong()
+          if ([...name].length > longestName) return yield* new NameTooLong()
           yield* Users.use((users) => users.rename(id, name))
           // An earlier field of this request can have read the user already.
           yield* Cache.invalidate(yield* UserLoader, new GetUser({ id }))
