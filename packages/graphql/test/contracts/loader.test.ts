@@ -215,12 +215,19 @@ describe("operations at the same time", () => {
   })
   const document = `{ open: note(id: "open") secret: note(id: "secret") }`
 
-  it.effect("share no batch, no result and no error: two tenants, and two users of one", () =>
+  it.effect.each<readonly [string, (resolver: ReturnType<typeof makeNotes>["resolver"]) => () => ReturnType<typeof Gql.loader<GetNote>>]>([
+    ["an effect of its own", (resolver) => () => Gql.loader(resolver)],
+    ["one effect for all of them", (resolver) => {
+      const shared = Gql.loader(resolver)
+      return () => shared
+    }]
+  ])("share no batch, no result and no error, with loaders from %s: two tenants, and two users of one", ([, prepare]) =>
     Effect.gen(function*() {
       const compiled = yield* Gql.compile(api)
       const { reads, resolver } = makeNotes(3)
+      const makeLoader = prepare(resolver)
       const as = (name: string, user: string) =>
-        Gql.execute(compiled, { document }).pipe(Effect.provideServiceEffect(Notes, Gql.loader(resolver)), Effect.provideService(Tenant, { name, user }))
+        Gql.execute(compiled, { document }).pipe(Effect.provideServiceEffect(Notes, makeLoader()), Effect.provideService(Tenant, { name, user }))
       expect(yield* Effect.all([as("acme", "admin"), as("acme", "guest"), as("zeta", "guest")], { concurrency: "unbounded" })).toEqual([
         { data: { open: "open of acme for admin", secret: "secret of acme for admin" } },
         { errors: denied("guest of acme cannot read this"), data: { open: "open of acme for guest", secret: null } },

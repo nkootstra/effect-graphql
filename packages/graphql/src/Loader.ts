@@ -35,43 +35,45 @@ const Waiter = Context.Reference<Waiter | undefined>("@nkootstra/effect-graphql/
 export const loader = <A extends Request.Any>(
   resolver: RequestResolver.RequestResolver<A>,
   options: LoaderOptions = {}
-): Effect.Effect<Cache.Cache<A, Request.Success<A>, Request.Error<A>, Request.Services<A>>> => {
-  // Requests wait together when they have the same resolver, so each loader needs one of its own.
-  const own = RequestResolver.makeWith<A>({
-    ...resolver,
-    runAll: (entries, key) => Effect.withFiber((batch) => {
-      const waiting = new Set(entries)
-      let hasLeft = false
-      for (const entry of entries) {
-        const complete = entry.completeUnsafe
-        entry.completeUnsafe = (exit) => {
-          complete(exit)
-          waiting.delete(entry)
-          if (hasLeft && waiting.size === 0) batch.interruptUnsafe()
+): Effect.Effect<Cache.Cache<A, Request.Success<A>, Request.Error<A>, Request.Services<A>>> =>
+  Effect.suspend(() => {
+    // Requests wait together when they have the same resolver, so each loader needs one of its own.
+    // One effect can make the loaders of many operations, so this is inside of it.
+    const own = RequestResolver.makeWith<A>({
+      ...resolver,
+      runAll: (entries, key) => Effect.withFiber((batch) => {
+        const waiting = new Set(entries)
+        let hasLeft = false
+        for (const entry of entries) {
+          const complete = entry.completeUnsafe
+          entry.completeUnsafe = (exit) => {
+            complete(exit)
+            waiting.delete(entry)
+            if (hasLeft && waiting.size === 0) batch.interruptUnsafe()
+          }
+          const waiter = Context.get(entry.context, Waiter)
+          if (waiter === undefined) continue
+          waiter.leave = Effect.suspend(() => {
+            // A resolver that remembers its results sets this when another operation waits for the same entry.
+            if (entry.uninterruptible || !waiting.delete(entry)) return Effect.void
+            hasLeft = true
+            // Such a resolver forgets the entry now, so an operation that comes while the batch cleans up starts a new one.
+            complete(Exit.interrupt())
+            return waiting.size === 0 ? Fiber.interrupt(batch) : Effect.void
+          })
         }
-        const waiter = Context.get(entry.context, Waiter)
-        if (waiter === undefined) continue
-        waiter.leave = Effect.suspend(() => {
-          // A resolver that remembers its results sets this when another operation waits for the same entry.
-          if (entry.uninterruptible || !waiting.delete(entry)) return Effect.void
-          hasLeft = true
-          // Such a resolver forgets the entry now, so an operation that comes while the batch cleans up starts a new one.
-          complete(Exit.interrupt())
-          return waiting.size === 0 ? Fiber.interrupt(batch) : Effect.void
+        return resolver.runAll(entries, key)
+      })
+    })
+    return Cache.make({
+      capacity: options.capacity ?? Number.POSITIVE_INFINITY,
+      lookup: (request: A) =>
+        Effect.suspend(() => {
+          const waiter: Waiter = { leave: Effect.void }
+          return Effect.request(request, own).pipe(
+            Effect.provideService(Waiter, waiter),
+            Effect.onInterrupt(() => Effect.suspend(() => waiter.leave))
+          )
         })
-      }
-      return resolver.runAll(entries, key)
     })
   })
-  return Cache.make({
-    capacity: options.capacity ?? Number.POSITIVE_INFINITY,
-    lookup: (request: A) =>
-      Effect.suspend(() => {
-        const waiter: Waiter = { leave: Effect.void }
-        return Effect.request(request, own).pipe(
-          Effect.provideService(Waiter, waiter),
-          Effect.onInterrupt(() => Effect.suspend(() => waiter.leave))
-        )
-      })
-  })
-}
