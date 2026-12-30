@@ -5,6 +5,7 @@
  *   check-package.ts                      pack, inspect and consume
  *   check-package.ts pack --out <dir>     pack and inspect; keeps the archive and its record
  *   check-package.ts consume --from <dir> consume an archive that `pack` kept
+ *   check-package.ts example --from <dir> run examples/http with an archive that `pack` kept
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -12,6 +13,7 @@ import { tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { checkConsumer } from "./package/consumer.ts"
+import { checkExample } from "./package/example.ts"
 import { inspectTarball, integrityOf, type PackRecord, recordName } from "./package/tarball.ts"
 
 const root = process.cwd()
@@ -48,18 +50,29 @@ const pack = (directory: string): void => {
   console.log(`PASS pack ${record.filename} ${record.integrity}`)
 }
 
-const consume = (directory: string): void => {
+/** The path of an archive that `pack` kept, if it is still the one that was packed from this commit. */
+const packedTarball = (directory: string): string => {
   const record = JSON.parse(readFileSync(join(directory, recordName), "utf8")) as PackRecord
   const tarball = join(directory, record.filename)
   if (integrityOf(tarball) !== record.integrity) throw new Error(`${record.filename} is not the archive that was packed`)
   const head = run("git", ["rev-parse", "HEAD"])
   if (record.commit !== head) throw new Error(`${record.filename} was packed from ${record.commit}, not from ${head}`)
+  return tarball
+}
+
+const consume = (directory: string): void => {
+  const tarball = packedTarball(directory)
   for (const effect of effectVersions()) {
     for (const typescript of typescriptVersions) {
       checkConsumer(tarball, { effect, typescript })
       console.log(`PASS consume with Node ${process.version}, Effect ${effect}, TypeScript ${typescript}`)
     }
   }
+}
+
+const runExample = async (directory: string): Promise<void> => {
+  await checkExample(packedTarball(directory), join(root, "examples/http"), root)
+  console.log(`PASS example with Node ${process.version}`)
 }
 
 /** The lowest Effect version the peer range allows, and the one the library is developed with. */
@@ -80,12 +93,14 @@ const { positionals, values } = parseArgs({
 const command = positionals[0] ?? "all"
 if (command === "pack" && values.out !== undefined) pack(resolve(values.out))
 else if (command === "consume" && values.from !== undefined) consume(resolve(values.from))
+else if (command === "example" && values.from !== undefined) await runExample(resolve(values.from))
 else if (command === "all") {
   const directory = mkdtempSync(join(tmpdir(), "effect-graphql-pack-"))
   try {
     pack(directory)
     consume(directory)
+    await runExample(directory)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
-} else throw new Error("Usage: check-package.ts [pack --out <dir> | consume --from <dir>]")
+} else throw new Error("Usage: check-package.ts [pack --out <dir> | consume --from <dir> | example --from <dir>]")

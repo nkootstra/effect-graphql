@@ -23,9 +23,12 @@ It listens on `http://127.0.0.1:4000/graphql`. Set `PORT` to use another port.
 
 ## Query it
 
+This request succeeds, with status 200:
+
 ```sh
 curl http://127.0.0.1:4000/graphql \
   -H 'Content-Type: application/json' \
+  -H 'Accept: application/graphql-response+json' \
   -d '{"query":"query ($id: ID!) { user(id: $id) { name } }","variables":{"id":"1"}}'
 ```
 
@@ -38,6 +41,7 @@ Users can only see their own email address. When Ada asks for that of everyone, 
 ```sh
 curl http://127.0.0.1:4000/graphql \
   -H 'Content-Type: application/json' \
+  -H 'Accept: application/graphql-response+json' \
   -H 'X-User-Id: 1' \
   -d '{"query":"{ users { name email } }"}'
 ```
@@ -51,12 +55,34 @@ A query for a field that does not exist gets status 422, and runs no resolver:
 ```sh
 curl http://127.0.0.1:4000/graphql \
   -H 'Content-Type: application/json' \
+  -H 'Accept: application/graphql-response+json' \
   -d '{"query":"{ users { phone } }"}'
 ```
 
 ```json
 {"errors":[{"message":"The type \"User\" has no field \"phone\"","locations":[{"line":1,"column":11}]}]}
 ```
+
+## Use it outside the repository
+
+The library has no release on npm yet, so take it from an archive. In the root of the checkout, after the build:
+
+```sh
+mkdir ../my-api
+cp -R examples/http/src examples/http/package.json ../my-api
+pnpm --dir packages/graphql pack --out "$(cd ../my-api && pwd)/effect-graphql.tgz"
+cd ../my-api
+```
+
+Then install that archive in place of the package of the workspace:
+
+```sh
+npm pkg delete devDependencies
+npm pkg set 'dependencies.@nkootstra/effect-graphql=file:effect-graphql.tgz'
+npm install
+```
+
+`npm start` and the requests above work there too. CI checks that with the packed library.
 
 ## How it works
 
