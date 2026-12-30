@@ -4,6 +4,7 @@ import { type Annotations, annotationsOf, type DirectiveType } from "./Directive
 import { definition, type QueryDefinition, settings } from "./internal/definition.ts"
 import { checkOptions, type CompileOptions, type Settings } from "./internal/settings.ts"
 import { makeRegistry, type SchemaPlan } from "./internal/registry.ts"
+import { printSchema } from "./internal/sdl.ts"
 import { declareFields, type ObjectType, type ServicesOf } from "./Type.ts"
 
 export type { CompileOptions }
@@ -74,3 +75,10 @@ export const compile = Effect.fn("GraphQL.compile")(function*<R>(
   if (diagnostics.length > 0) return yield* new InvalidSchemaError({ diagnostics })
   return { [definition]: registry.plan, [settings]: checked.settings }
 })
+
+/**
+ * Writes a schema in the GraphQL language, for tools that read a file instead of
+ * a running service. It has what introspection has about your own types and
+ * directives, and also the directives that you apply. The same declaration always gives the same text.
+ */
+export const toSDL = (compiled: CompiledSchema<unknown>): string => printSchema(compiled[definition])

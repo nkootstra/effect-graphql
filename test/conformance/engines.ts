@@ -56,3 +56,7 @@ export interface Rebuilt {
 
 /** Builds each schema with GraphQL.js in its own process, which knows nothing about it but the source. */
 export const rebuildSchemas = (sources: ReadonlyArray<SchemaSource>): Rebuilt => runScript("reference/rebuild.ts", sources) as Rebuilt
+
+/** What the library prints for each schema, from a process of its own. */
+export const printNative = (schemas: ReadonlyArray<string>): ReadonlyArray<string> =>
+  runScript("../../packages/graphql/test/conformance/print.ts", schemas) as ReadonlyArray<string>

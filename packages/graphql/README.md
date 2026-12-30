@@ -243,3 +243,17 @@ Every client can read the schema with `__schema` and `__type`, as tools such as 
 A query can nest two lists of the schema, such as the fields of the type of each field. A short query can so ask for as many values as the square of the number of fields, and aliases and fragments multiply that. No limit bounds this yet, as for other responses. Each `includeDeprecated` counts as one value for `inputs`, also when a query leaves it out, so a low limit can make tools fail on a large schema.
 
 A default has to fit in the GraphQL language, in at most 1,000,000 characters. When a scalar of your own has a `literal` function, that has to read the default as the same value. `compile` checks both.
+
+### Schema text
+
+`toSDL` writes a compiled schema in the GraphQL language, for tools that read a file:
+
+```ts
+const compiled = yield* Gql.compile(api)
+const text = Gql.toSDL(compiled)
+// type Query {
+//   user(id: ID!): User
+// }
+```
+
+The text has what introspection has about your own types and directives, and also the directives that you apply. It leaves out what every service has. The same declaration always gives the same text, so you can commit it and see in a review what a change means for clients.

@@ -34,7 +34,7 @@ export type {
   ResponseValue,
   Variables
 } from "./Execution.ts"
-export { compile, InvalidSchemaError, schema } from "./Schema.ts"
+export { compile, InvalidSchemaError, schema, toSDL } from "./Schema.ts"
 export type { CompiledSchema, CompileOptions, SchemaDefinition } from "./Schema.ts"
 export { annotate, as, Boolean, enum, Float, ID, input, Int, interface, list, nonNull, object, oneOf, scalar, String, union, withDefault } from "./Type.ts"
 export type {
