@@ -281,8 +281,9 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
       // An array can hide an index, and the item is still in the response.
       const items: Array<Schema.Json> = []
       Object.defineProperty(items, "0", { value })
-      for (const list of [[value], items]) {
-        expect(JSON.stringify((yield* returning(Any, list)).response)).toBe(`{"data":{"value":[{"public":1}]}}`)
+      const list = Object.assign([value], { keys: () => [].values() })
+      for (const output of [[value], items, list]) {
+        expect(JSON.stringify((yield* returning(Any, output)).response)).toBe(`{"data":{"value":[{"public":1}]}}`)
       }
     }))
 

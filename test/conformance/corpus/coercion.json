@@ -693,5 +693,29 @@
         "Query.echo"
       ]
     }
+  },
+  {
+    "id": "coercion.scalar.custom.underflow",
+    "schema": "scalar Any type Query { echo(any: Any): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(any: 1e-999) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 13
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
   }
 ]

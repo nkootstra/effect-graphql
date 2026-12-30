@@ -64,7 +64,8 @@ const readLiteral = (literal: GraphQL.ConstValueNode): unknown => {
       hasJson &&= Number.isSafeInteger(Number(value))
     },
     FloatValue: ({ value }) => {
-      hasJson &&= Number.isFinite(Number(value))
+      // Zero is also what a number becomes that is too close to it.
+      hasJson &&= Number.isFinite(Number(value)) && (Number(value) !== 0 || !/^[-0.]*[1-9]/.test(value))
     }
   })
   return hasJson ? graphql.valueFromASTUntyped(literal) : undefined

@@ -9,6 +9,7 @@
   "coercion.list.variable.wrongItem": "\"\\$ns\" has invalid value at \\[1\\]",
   "coercion.oneOf.variable.nullMember": "\"\\$by\" has invalid value at \\.id: .*OneOf Input Object type \"Pick\"",
   "coercion.oneOf.variable.twoMembers": "\"\\$by\" has invalid value: .*OneOf Input Object type \"Pick\", exactly one field",
+  "coercion.scalar.custom.underflow": "\"Any\", found: 1e-999",
   "coercion.string.fromInt": "String cannot represent a non string value",
   "language.int.followedByName": "Invalid number, .*\"a\"",
   "language.int.leadingZero": "unexpected digit after 0",

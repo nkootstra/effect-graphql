@@ -8,6 +8,7 @@
   "coercion.int.outOfRange": "not a valid value of type \"Int\"",
   "coercion.int.variable.fraction": "\"\\$n\" is not a valid Int",
   "coercion.list.variable.wrongItem": "\"\\$ns\\[1\\]\" is not a valid Int",
+  "coercion.scalar.custom.underflow": "not a valid value of type \"Any\"",
   "coercion.string.fromInt": "not a valid value of type \"String\"",
   "language.int.followedByName": "Unexpected \"a\" after a number",
   "language.int.leadingZero": "may not start with 0",

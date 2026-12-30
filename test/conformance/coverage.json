@@ -58,7 +58,7 @@
     { "id": "core/Wrapping-Types", "section": "3.4.1", "capability": "type-system", "applies": true, "cases": [] },
     { "id": "core/Input-and-Output-Types", "section": "3.4.2", "capability": "type-system", "applies": true, "cases": [] },
     { "id": "core/Type-Extensions", "section": "3.4.3", "capability": "type-system", "applies": true, "cases": [] },
-    { "id": "core/Scalars", "section": "3.5", "capability": "type-system", "applies": true, "cases": [ "coercion.scalar.custom.literal", "coercion.scalar.custom.variable", "execution.scalar.custom" ] },
+    { "id": "core/Scalars", "section": "3.5", "capability": "type-system", "applies": true, "cases": [ "coercion.scalar.custom.literal", "coercion.scalar.custom.variable", "execution.scalar.custom", "coercion.scalar.custom.underflow" ] },
     { "id": "core/Int", "section": "3.5.1", "capability": "type-system", "applies": true, "cases": [ "coercion.int.outOfRange", "coercion.int.variable.fraction" ] },
     { "id": "core/Float", "section": "3.5.2", "capability": "type-system", "applies": true, "cases": [ "coercion.float.fromInt", "coercion.float.underflow" ] },
     { "id": "core/String", "section": "3.5.3", "capability": "type-system", "applies": true, "cases": [ "coercion.string.fromInt" ] },

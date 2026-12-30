@@ -99,7 +99,7 @@ Gql.compile(api, {
 })
 ```
 
-The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. A variable inside the literal of a scalar of your own is read by the codec once for each place that uses it. Resolvers that use the same variable can get the same object, so do not change it.
+The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. A variable inside the literal of a scalar of your own is read by the codec once for each place that uses it, so a small document can make a large variable cost much time. Limit the size of a request before you run it. Resolvers that use the same variable can get the same object, so do not change it.
 
 ## Declare a schema
 
