@@ -23,6 +23,10 @@ export class UserLoader extends Context.Service<UserLoader, Cache.Cache<GetUser,
 
 const findUser = (id: string) => UserLoader.use((loader) => Cache.get(loader, new GetUser({ id })))
 
+/** Without a limit, one stored name could make every later response too large. */
+const longestName = 100
+class NameTooLong extends Schema.TaggedError<NameTooLong>()("NameTooLong", {}) {}
+
 class NotTheOwner extends Schema.TaggedError<NotTheOwner>()("NotTheOwner", {}) {}
 
 /** Fails for everyone but the user with this id. */
@@ -66,12 +70,15 @@ export const schema = Gql.schema({
       resolve: (_, { id, name }) =>
         Effect.gen(function*() {
           yield* onlyFor(id)
+          if (name.length > longestName) return yield* new NameTooLong()
           yield* Users.use((users) => users.rename(id, name))
           // An earlier field of this request can have read the user already.
           yield* Cache.invalidate(yield* UserLoader, new GetUser({ id }))
           return yield* findUser(id)
         }),
-      errors: () => ({ message: "Users can only rename themselves" })
+      errors: (error) => ({
+        message: error instanceof NameTooLong ? `A name has at most ${longestName} characters` : "Users can only rename themselves"
+      })
     })
   }
 })

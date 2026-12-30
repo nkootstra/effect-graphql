@@ -235,7 +235,7 @@ const result = yield* Gql.execute(compiled, request).pipe(Effect.provideService(
 A denied field is an ordinary error of that field: it has the message of `errors` and its own path, and the other fields keep their data. `Viewer` is part of the type of the schema, so `execute` does not typecheck without it.
 
 - **Put the check before the work.** What comes after it in the resolver does not run for a field that is denied. A write that is denied writes nothing.
-- **Make the field nullable.** Without that, one denied field removes the object that it is in.
+- **Make the field nullable.** Without that, one denied field makes the object that it is in null, and also what that is in, up to the first place where null is allowed.
 - **Choose what the message gives away.** An error says that there is something to see. Return null, as for something that does not exist, when that is already too much.
 - **Check each field that needs it.** A check on a root field does not hold for another field that returns the same object, and `Gql.property` has no check at all. Introspection shows all fields to everyone.
 

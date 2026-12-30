@@ -205,6 +205,22 @@ describe("the users of a request", () => {
     }).pipe(withServer()))
 })
 
+describe("a name", () => {
+  it.effect("is written with 100 characters, and not with one more", () =>
+    Effect.gen(function*() {
+      const query = "mutation ($name: String!) { renameUser(id: 1, name: $name) { name } }"
+      const rename = (name: string) => send({ query, variables: { name } }, { ...json, "x-user-id": "1" })
+      const longest = "n".repeat(100)
+
+      expect(yield* rename(longest)).toMatchObject({ status: 200, body: { data: { renameUser: { name: longest } } } })
+      expect(yield* rename(`${longest}n`)).toMatchObject({
+        status: 294,
+        body: { data: { renameUser: null }, errors: [{ message: "A name has at most 100 characters", path: ["renameUser"] }] }
+      })
+      expect(yield* send({ query: "{ user(id: 1) { name } }" }, json)).toMatchObject({ body: { data: { user: { name: longest } } } })
+    }).pipe(withServer()))
+})
+
 describe("the services of a request", () => {
   it.effect("are built and released for each request, and those of the application once", () =>
     Effect.gen(function*() {

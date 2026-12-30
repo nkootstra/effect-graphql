@@ -116,7 +116,7 @@ describe("a request that has everything its answer depends on", () => {
   }, string, NotAllowed> {}
   class Rows extends Context.Service<Rows, Cache.Cache<GetRow, string, NotAllowed>>()("test/Rows") {}
 
-  /** One read for each tenant, viewer and set of columns, as a backend with row-level security needs. */
+  /** One read for each tenant, viewer and set of columns. The backend decides what this viewer may read there, as one with row-level security does. */
   const makeRows = () => {
     const reads: Array<string> = []
     const resolver = RequestResolver.makeGrouped<GetRow, Pick<GetRow, "tenant" | "viewer" | "columns">>({
@@ -131,6 +131,7 @@ describe("a request that has everything its answer depends on", () => {
     })
     return { reads, resolver }
   }
+  /** A client can name another tenant only because the backend checks the viewer for each of them. */
   const row = Gql.field({
     args: { id: Gql.nonNull(Gql.ID), columns: Gql.withDefault(Gql.nonNull(Gql.String), "name"), tenant: Gql.String },
     output: Gql.String,
