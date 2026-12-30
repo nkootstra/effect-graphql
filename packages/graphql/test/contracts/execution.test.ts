@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Ref, Schema, Scheduler } from "effect"
 import * as Gql from "../../src/index.ts"
 import { execute, type ExecutionResult } from "../../src/internal/execution.ts"
-import { decodeInput } from "../../src/internal/coercion.ts"
+import { decodeInput, trusted } from "../../src/internal/coercion.ts"
 import { definition } from "../../src/internal/definition.ts"
 import type { Selection } from "../../src/internal/operation.ts"
 import { ada, grace, User, usersLayer, usersSchema, UserType } from "../fixtures/users.ts"
@@ -20,7 +20,7 @@ const run = <R>(schema: Gql.SchemaDefinition<R>, selections: ReadonlyArray<Selec
 const given = (declared: Gql.Arguments, inputs: ReadonlyArray<readonly [name: string, input: unknown]>) =>
   new Map(inputs.flatMap(([name, input]) => {
     const type = declared[name]?.[definition]
-    return type === undefined ? [] : [[name, decodeInput(type.kind === "Default" ? type.type : type, input)] as const]
+    return type === undefined ? [] : [[name, decodeInput(trusted(new Map()), type.kind === "Default" ? type.type : type, input)] as const]
   }))
 
 /** Objects compare as equal when their keys have another order, and text does not. */

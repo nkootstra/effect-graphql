@@ -26,7 +26,9 @@ const runCase = Effect.fn(function*({ document = "", id, operationName, root = {
     }
   }))
   if (Result.isFailure(declared)) return Result.fail(`The schema needs ${declared.failure.message}`)
-  const compiled = yield* Gql.compile(declared.success)
+  const checked = yield* Effect.result(Gql.compile(declared.success))
+  if (Result.isFailure(checked)) return Result.succeed<Outcome>({ phase: "schema", reason: checked.failure.message, errors: [], calls: [] })
+  const compiled = checked.success
   const prepared = yield* Effect.result(Gql.prepare(compiled, document, operationName))
   // Runs every document, also one that `prepare` refuses, to see that no resolver runs.
   const result = yield* Gql.execute(compiled, { document, operationName, variables })

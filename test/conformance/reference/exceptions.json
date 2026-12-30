@@ -55,5 +55,32 @@
         "Query.echo"
       ]
     }
+  },
+  {
+    "case": "validation.oneOf.variableWithDefault",
+    "caseDigest": "4985f593ab067f6b",
+    "version": "17.2.0",
+    "rule": "core/All-Variable-Usages-Are-Allowed",
+    "reason": "GraphQL.js refuses every nullable variable for the field of a OneOf input object. The algorithm in section 5.8.5 allows one with a default that is not null, like at any other place that forbids null.",
+    "owner": "nkootstra",
+    "expires": "2027-06-30",
+    "outcome": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            },
+            {
+              "line": 1,
+              "column": 39
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
   }
 ]

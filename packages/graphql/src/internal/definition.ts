@@ -89,13 +89,26 @@ export interface QueryDefinition<out R> {
   readonly query: ObjectDefinition<R>
 }
 
-export type NamedDefinition<R> = LeafDefinition | ObjectDefinition<R>
-export type NullableDefinition<R> = NamedDefinition<R> | ListDefinition<OutputDefinition<R>>
+export interface InputObjectDefinition {
+  readonly kind: "InputObject"
+  readonly name: string
+  /** Whether a value has exactly one of the fields. */
+  readonly isOneOf: boolean
+  /** Runs during compilation, so that types can refer to each other. */
+  readonly fields: () => Readonly<Record<string, { readonly [definition]: ArgumentDefinition }>>
+}
+
+export type NamedDefinition<R> = LeafDefinition | InputObjectDefinition | ObjectDefinition<R>
+export type NullableDefinition<R> = LeafDefinition | ObjectDefinition<R> | ListDefinition<OutputDefinition<R>>
 export type OutputDefinition<R> = NullableDefinition<R> | NonNullDefinition<NullableDefinition<R>>
-export type NullableInputDefinition = LeafDefinition | ListDefinition<InputDefinition>
+export type NullableInputDefinition = LeafDefinition | InputObjectDefinition | ListDefinition<InputDefinition>
 export type InputDefinition = NullableInputDefinition | NonNullDefinition<NullableInputDefinition>
 
-/** An argument with the value that it has when the client leaves it out. */
+/** What fits both output and input. */
+export type NullableInputOutputDefinition = LeafDefinition | ListDefinition<InputOutputDefinition>
+export type InputOutputDefinition = NullableInputOutputDefinition | NonNullDefinition<NullableInputOutputDefinition>
+
+/** An argument, or a field of an input object, with the value that it has when the client leaves it out. */
 export interface DefaultDefinition {
   readonly kind: "Default"
   readonly type: InputDefinition

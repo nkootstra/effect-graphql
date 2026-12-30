@@ -69,7 +69,7 @@ export const builtInScalars: ReadonlyMap<string, ScalarDefinition> = new Map(
 
 export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScalar as Int, StringScalar as String }
 
-const isPlain = (value: object): boolean => {
+export const isPlain = (value: object): boolean => {
   const prototype = Object.getPrototypeOf(value) as unknown
   // The prototype of a plain object has none itself, also in another realm.
   return prototype === null || (Object.getPrototypeOf(prototype) as unknown) === null
@@ -97,6 +97,24 @@ export const copyJson = <A>(json: A): A => {
     }
   }
   return root.json
+}
+
+/** How many values JSON has, counting a part once that is in more than one place. */
+export const sizeOf = (json: unknown): number => {
+  let size = 1
+  const parts = new Set<object>()
+  const visit = (value: unknown) => {
+    if (Predicate.isObjectOrArray(value) && (Arr.isArray(value) || isPlain(value))) parts.add(value)
+  }
+  visit(json)
+  // A Set also visits the parts that are added during the loop.
+  for (const part of parts) {
+    for (const key of Object.keys(part)) {
+      size++
+      visit(Reflect.get(part, key) as unknown)
+    }
+  }
+  return size
 }
 
 /** The JSON of literals. Every use of a variable with a default has the same literal, which is read once. */

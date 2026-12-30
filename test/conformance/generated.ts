@@ -2,10 +2,12 @@ import type { EngineInput, Json } from "./outcome.ts"
 
 const schema = `
 enum Role { ADMIN GUEST }
+input Filter { role: Role n: Int = 5 text: String! = "t" id: ID! and: [Filter!] pick: Pick }
+input Pick @oneOf { id: ID ns: [Int!] filter: Filter }
 scalar Any
 type Query { user(id: ID, first: Int! = 2): User! users(first: Int, tags: [String!]): [User!] team: [User]! grid: [[Int!]]
   echo(n: Int, x: Float, on: Boolean, text: String = "none", id: ID, ns: [Int], rows: [[Int!]],
-  role: Role, roles: [Role!], any: Any): String any: Any role: Role count: Int! broken: String }
+  role: Role, roles: [Role!], any: Any, by: Filter, picks: [Pick!]): String any: Any role: Role count: Int! broken: String }
 type User { id: ID! name: String score: Float! active: Boolean tags: [String!]! roles: [Role] friends(first: Int = 1): [User!] best: User lead: User! }
 `
 interface Field {
@@ -13,7 +15,7 @@ interface Field {
   readonly args?: Readonly<Record<string, string>>
   readonly children?: true
 }
-const echoArgs = { n: "Int", x: "Float", on: "Boolean", text: "String", id: "ID", ns: "[Int]", rows: "[[Int!]]", role: "Role", roles: "[Role!]", any: "Any" }
+const echoArgs = { n: "Int", x: "Float", on: "Boolean", text: "String", id: "ID", ns: "[Int]", rows: "[[Int!]]", role: "Role", roles: "[Role!]", any: "Any", by: "Filter", picks: "[Pick!]" }
 const query: ReadonlyArray<Field> = [
   { name: "user", args: { id: "ID", first: "Int!" }, children: true },
   { name: "users", args: { first: "Int", tags: "[String!]" }, children: true },
@@ -30,6 +32,9 @@ const user: ReadonlyArray<Field> = [
   { name: "id" }, { name: "name" }, { name: "score" }, { name: "active" }, { name: "tags" }, { name: "roles" },
   { name: "friends", args: { first: "Int" }, children: true }, { name: "best", children: true }, { name: "lead", children: true }
 ]
+
+/** Declares a variable for a place of this type, and gives its name. */
+type Use = (type: string, isOneOf?: boolean) => string | undefined
 
 /** A small generator of numbers from 0 up to 1 (mulberry32). The same seed gives the same cases on every machine. */
 const randomFrom = (seed: number): () => number => {
@@ -67,12 +72,24 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
     }
   }
 
-  const literalOf: Readonly<Record<string, () => readonly [literal: string, value: Json]>> = {
+  /** An input object whose fields have values of these types. */
+  const objectOf = (fields: ReadonlyArray<ReadonlyArray<string>>, use: Use = () => undefined, isOneOf = false): readonly [literal: string, value: Json] => {
+    const entries = fields.map(([name = "", type = ""]) => {
+      const variable = chance(0.15) ? use(type, isOneOf) : undefined
+      return [name, variable === undefined ? makeValue(type, use) : [variable, null] as const] as const
+    })
+    if (chance(0.02)) entries.push(["extra", ["1", 1]])
+    return [`{${entries.map(([name, [literal]]) => `${name}: ${literal}`).join(", ")}}`, Object.fromEntries(entries.map(([name, [, value]]) => [name, value]))]
+  }
+  const literalOf: Readonly<Record<string, (use?: Use) => readonly [literal: string, value: Json]>> = {
     Int: () => pick([["0", 0], ["-7", -7], ["2147483647", 2147483647]]),
     Float: () => pick([["1.5", 1.5], ["2", 2], ["-1.0e2", -100]]),
     Boolean: () => pick([["true", true], ["false", false]]),
     String: () => pick([[`"a"`, "a"], [`"\\u{1F600}\\n"`, "\u{1F600}\n"], [`"""\n  a\n    b\n"""`, "a\n  b"]]),
     ID: () => pick([[`"a"`, "a"], ["12", 12]]),
+    // Not deep, because each value has a part that may be another one.
+    Filter: (use) => objectOf([["role", "Role"], ["n", "Int"], ["text", "String!"], ["and", "[Filter!]"], ["pick", "Pick"]].filter(() => chance(0.2)).concat(chance(0.95) ? [["id", "ID!"]] : []), use),
+    Pick: (use) => chance(0.05) ? objectOf([["id", "ID!"], ["ns", "[Int!]!"]], use, true) : objectOf([pick([["id", "ID!"], ["ns", "[Int!]!"], ["filter", "Filter!"], ["id", "ID"]])], use, true),
     Role: () => chance(0.05) ? pick([["OWNER", "OWNER"], [`"ADMIN"`, 1]]) : pick([["ADMIN", "ADMIN"], ["GUEST", "GUEST"]]),
     Any: () => {
       const [literal, value] = makeValue(pick(["Int", "[String]", "[[Float]]", "Any"]), () => undefined)
@@ -80,11 +97,11 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
     }
   }
   /** A value of the type, sometimes of another one, as a literal and as the JSON of a variable. */
-  const makeValue = (type: string, use: (type: string) => string | undefined): readonly [literal: string, value: Json] => {
+  const makeValue = (type: string, use: Use): readonly [literal: string, value: Json] => {
     if (chance(0.02) && type !== "Any") return pick([["1.5", 1.5], ["1.0", 1], ["1e999", null], [`"x"`, "x"], ["[true]", [true]], ["3000000000", 3000000000], ["null", null]])
     const nullable = type.replace(/!$/, "")
     if (nullable === type && chance(0.1)) return ["null", null]
-    if (!nullable.startsWith("[") || chance(0.15)) return literalOf[nullable.replace(/[[\]!]/g, "")]?.() ?? ["null", null]
+    if (!nullable.startsWith("[") || chance(0.15)) return literalOf[nullable.replace(/[[\]!]/g, "")]?.(use) ?? ["null", null]
     const items = times(3, () => {
       const variable = chance(0.15) ? use(nullable.slice(1, -1)) : undefined
       return variable === undefined ? makeValue(nullable.slice(1, -1), use) : [variable, null] as const
@@ -95,11 +112,12 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
   const makeOperation = (name: string) => {
     const declared: Array<string> = []
     const variables: Record<string, Json> = {}
-    const use = (type: string): string => {
+    const use = (type: string, isOneOf = false): string => {
       const variable = `v${declared.length}`
       const optional = chance(0.15) ? type.replace(pick([/!$/, /!/]), "") : type
       const required = !optional.endsWith("!") && chance(0.2) ? `${optional}!` : optional
-      const defaultValue = chance(0.3) ? ` = ${chance(0.1) ? "null" : makeValue(required, () => undefined)[0]}` : ""
+      // GraphQL.js refuses this default, and the case validation.oneOf.variableWithDefault covers that.
+      const defaultValue = chance(0.3) && (!isOneOf || required.endsWith("!")) ? ` = ${chance(0.1) ? "null" : makeValue(required, () => undefined)[0]}` : ""
       declared.push(`$${variable}: ${required}${defaultValue}`)
       // Without braces around it, a missing value stays absent and does not become null.
       if (chance(0.85)) variables[variable] = makeValue(required, () => undefined)[1]

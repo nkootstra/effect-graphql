@@ -96,5 +96,98 @@
       "errors": [],
       "calls": []
     }
+  },
+  {
+    "id": "schema.input.nullableCycle",
+    "schema": "input A { self: A value: String } type Query { a(x: A): Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "schema.input.listCycle",
+    "schema": "input A { self: [A!]! value: String } type Query { a(x: A): Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "schema.input.requiredCycle",
+    "schema": "input A { b: B! value: String } input B { a: A! value: String } type Query { a(x: A): Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.input.oneOfRequiredCycle",
+    "schema": "input A @oneOf { b: B } input B { a: A! } type Query { a(x: A): Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.input.defaultCycle",
+    "schema": "input A { b: B = {} } input B { a: A = {} } type Query { a(x: A): Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.input.defaultWithoutCycle",
+    "schema": "input A { b: B = {a: null} } input B { a: A = {} } type Query { a(x: A): Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "{ a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
   }
 ]

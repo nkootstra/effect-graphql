@@ -70,11 +70,11 @@ The library has no HTTP support yet. The repository has [an example](https://git
 | Supported | Refused with an error for now |
 |---|---|
 | Queries with names, more than one operation in a document, aliases | Mutations and subscriptions |
-| Arguments with literals, lists and variables, and defaults of both | Input objects |
-| Objects, lists, enums, the five built-in scalars and your own | Interfaces and unions |
-| Merging of fields with the same response key | Fragments, directives, and introspection such as `__typename` |
+| Arguments with literals, lists, input objects and variables, and defaults of all of these | Interfaces and unions |
+| Objects, lists, enums, the five built-in scalars and your own | Fragments and directives |
+| Merging of fields with the same response key | Introspection, such as `__typename` |
 
-The whole document is checked before anything runs. When a feature that is not supported yet is the reason for a refusal, the error says so. An input object for an argument of another type is an ordinary validation error.
+The whole document is checked before anything runs. When a feature that is not supported yet is the reason for a refusal, the error says so.
 
 To check a document early or run it more than once, use `prepare`. It fails with an `InvalidRequestError`, which has the errors for the client, the `phase` that found them, and `unsupported`:
 
@@ -93,24 +93,41 @@ Gql.compile(api, {
   limits: {
     bytes: 131_072, // of the document, in UTF-8
     tokens: 10_000,
-    depth: 64, // of selection sets, lists and input objects inside each other; at most 256
+    depth: 64, // of selection sets, lists and input objects inside each other, and inside each variable without what your own scalars contain; at most 256
     errors: 100 // that a response reports about the document or its variables, before it says that there are more
   }
 })
 ```
 
-The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. A variable inside the literal of a scalar of your own is read by the codec once for each place that uses it, so a small document can make a large variable cost much time. Limit the size of a request before you run it. Resolvers that use the same variable can get the same object, so do not change it.
+The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. A variable inside the literal of a scalar of your own is read by the codec once for each place that uses it, so a small document can make a large variable cost much time. Each input object that leaves out a field with a default gets its own copy of that default, so a small document can also make a large default cost much time. Limit the size of a request before you run it, and keep the defaults of fields small. Resolvers that use the same variable can get the same object, so do not change it.
 
 ## Declare a schema
 
 - Clients see only declared fields. `internalNote` is not one of them.
 - The built-in scalars are `Int`, `Float`, `String`, `Boolean` and `ID`, and `list` makes a list of any type.
 - A type accepts `null` unless you wrap it in `nonNull`. An argument without `nonNull` is optional.
-- An argument with a default always has a value: `first: Gql.withDefault(Gql.nonNull(Gql.Int), 10)`. A client that sends `null` does not get the default.
+- An argument with a default always has a value: `first: Gql.withDefault(Gql.nonNull(Gql.Int), 10)`. A client that sends `null` does not get the default. `compile` refuses a default that is written with more than 100,000 parts or 10,000 levels. Each value, list and input object is one part. What a custom scalar contains, and the defaults of fields that it leaves out, do not count.
 - A resolver that can fail needs `errors`: a function that returns what clients may see, or `Gql.mask` to tell them nothing. Defects are always masked. The cause of a masked error goes to the log.
-- The services that resolvers need stay in the type of the schema, `Users` in this example. They come from the type of the record of fields, so do not give that record a type with fewer fields than it has.
+- The services that resolvers need stay in the type of the schema, `Users` in this example.
 - For types that refer to each other, pass the fields as a function and annotate the constant: `const Person: Gql.ObjectType<Domain, Services> = Gql.object("Person", Domain, () => ({ ... }))`.
 - These checks need `strict` in your `tsconfig.json`.
+
+### Write records in the call
+
+Fields, arguments, enum values and the fields of input objects are declared in a record, and the library takes their types from the type of that record. TypeScript lets a record have more entries than its type says, for example after a spread of a `Record<string, ...>`, or when a constant has a narrower type:
+
+```ts
+const more: Record<string, typeof Gql.ID> = { email: Gql.ID }
+const By = Gql.oneOf("By", { id: Gql.ID, ...more }) // the type only has `id`, and clients can also send `email`
+```
+
+Clients can use such an entry, and its values are checked like all others. The types do not know it, so:
+
+- A resolver can receive an argument or a field that its type does not have. For a `oneOf`, the fields that its type does have are then all absent. Code that relies on one of them throws, which is a masked error of that field.
+- A resolver can receive the value of an enum name that its type does not have.
+- The services that such a field needs are not in the type of the schema. When they are missing, the field gives a masked error.
+
+Write the record in the call, without a spread of a record whose keys TypeScript does not know, and none of this can happen.
 
 ### Enums and your own scalars
 
@@ -128,3 +145,24 @@ const joined = Gql.field({
 - Clients see the names of an enum, such as `ADMIN`. Resolvers return and receive the values, such as `"admin"`. TypeScript widens a literal inside `Effect.succeed` to `string`, so write `Effect.succeed("admin" as const)` there.
 - The codec of a scalar decodes what a client sends and encodes what a resolver returns. It cannot need services. A value that it refuses is an error of the request when it comes from the client, and a masked error of the field when it comes from a resolver. A literal with a variable inside, such as `{ from: $day }`, is only complete when the operation runs, so refusing that is an error of the field. Without a `literal` function, it is still an error of the request when it has a part that no JSON looks like, such as an enum value.
 - A value that is written in the document reaches the codec as the JSON that it looks like. For another reading, such as an integer that is too large for a JavaScript number, pass `literal`: `Gql.scalar("Big", { codec: Schema.BigIntFromString, literal: (value) => value.kind === "Int" ? value.text : undefined })`.
+
+### Input objects
+
+```ts
+const By = Gql.oneOf("UserBy", { id: Gql.ID, email: Gql.String })
+const Page = Gql.input("Page", { size: Gql.withDefault(Gql.nonNull(Gql.Int), 10), after: Gql.ID })
+
+const find = Gql.field({
+  args: { by: Gql.nonNull(By), page: Gql.nonNull(Page) },
+  output: Gql.list(UserType),
+  resolve: (_, { by, page }) =>
+    by.id !== undefined
+      ? findById(by.id, page.size) // the other field, by.email, is not there
+      : findByEmail(by.email, page.size, page.after) // page.after is string | null | undefined
+})
+```
+
+- The fields of an input object work like arguments: optional without `nonNull`, and always present with a default.
+- A client gives exactly one field of a `oneOf`, and it cannot be `null`. Its fields have no `nonNull` and no default.
+- An input object can refer to itself. Pass the fields as a function and annotate the constant with `Gql.InputObjectType<Value>`. `compile` refuses types without a finite value and defaults that contain themselves.
+- A resolver should not change its arguments: equal parts of one default can be the same object.

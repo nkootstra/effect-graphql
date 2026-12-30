@@ -1,6 +1,6 @@
 import { Array as Arr, Cause, Effect, Exit, Fiber, Semaphore } from "effect"
 import type { CompiledSchema } from "../Schema.ts"
-import { decodeInput, describeProblem } from "./coercion.ts"
+import { decodeDefault, describeProblem } from "./coercion.ts"
 import {
   definition,
   type NullableDefinition,
@@ -9,9 +9,8 @@ import {
 } from "./definition.ts"
 import { toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
-import { argumentsOf, recordOf } from "./record.ts"
+import { absentIn, argumentsOf, recordOf } from "./record.ts"
 import type { FieldPlan } from "./registry.ts"
-import { copyJson } from "./scalars.ts"
 
 export type ResponseValue = null | string | number | boolean | ReadonlyArray<ResponseValue> | ResponseMap
 export interface ResponseMap {
@@ -135,18 +134,20 @@ export const execute = Effect.fnUntraced(function*<R>(
   const decodeArguments = (field: FieldPlan<R>, position: Position) =>
     Effect.gen(function*() {
       const decoded: Array<readonly [string, unknown]> = []
-      for (const [name, { defaultInput, type }] of field.args) {
-        const given = position.selection.args?.get(name)
-        if (given !== undefined) {
-          const value = yield* Effect.catch(given, (problem) =>
-            fail(position, `Argument ${describeProblem(name, problem)}`, problem.location && [problem.location]))
-          decoded.push([name, value])
-        } else if (defaultInput !== undefined) {
-          // Compilation decoded it once, but a codec of the application may change its mind.
-          decoded.push([name, yield* Effect.catch(decodeInput(type, copyJson(defaultInput.value)), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`))])
-        } else if (type.kind === "NonNull") return yield* fail(position, `Argument "${name}" is required`)
+      const { args = new Map<string, never>() } = position.selection
+      for (const [name, given] of args) {
+        const value = yield* Effect.catch(given, (problem) =>
+          fail(position, `Argument ${describeProblem(name, problem)}`, problem.location && [problem.location]))
+        decoded.push([name, value])
       }
-      return argumentsOf(field.args.keys(), decoded)
+      const { defaulted, required } = absentIn(field.args)
+      for (const [name] of required) if (!args.has(name)) return yield* fail(position, `Argument "${name}" is required`)
+      for (const [name, { defaultInput, type }] of defaulted) {
+        if (args.has(name)) continue
+        // Compilation decoded it once, but a codec of the application may change its mind.
+        decoded.push([name, yield* Effect.catch(decodeDefault(types, type, defaultInput.value), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`))])
+      }
+      return argumentsOf(field.args, decoded)
     })
 
   /** Reads a part of a value that a resolver returned. That can run code of the application, such as a getter. */

@@ -717,5 +717,198 @@
       ],
       "calls": []
     }
+  },
+  {
+    "id": "coercion.input.literal",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(by: {b: 1, a: null, and: {b: 2, n: null}}) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"by\":{\"a\":null,\"and\":[{\"b\":2,\"n\":null}],\"b\":1,\"n\":3}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.input.variable",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($by: Filter) { echo(by: $by) }",
+    "variables": {
+      "by": {
+        "b": 1,
+        "and": [
+          {
+            "a": "x",
+            "b": 2
+          }
+        ]
+      }
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"by\":{\"and\":[{\"a\":\"x\",\"b\":2,\"n\":3}],\"b\":1,\"n\":3}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.input.variablesInside",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($a: String, $b: Int!, $n: Int) { echo(by: {a: $a, b: $b, n: $n}) }",
+    "variables": {
+      "b": 4
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"by\":{\"b\":4,\"n\":3}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.input.variable.missingField",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "document": "query ($by: Filter) { echo(by: $by) }",
+    "variables": {
+      "by": {
+        "a": "abc"
+      }
+    },
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.input.variable.unknownField",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "document": "query ($by: Filter) { echo(by: $by) }",
+    "variables": {
+      "by": {
+        "b": 1,
+        "c": "xyz"
+      }
+    },
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.input.variable.notAnObject",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "document": "query ($by: Filter) { echo(by: $by) }",
+    "variables": {
+      "by": "abc123"
+    },
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.input.nullVariableForNonNull",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($b: Int = 1) { echo(by: {b: $b}) }",
+    "variables": {
+      "b": null
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": null
+      },
+      "errors": [
+        {
+          "path": [
+            "echo"
+          ],
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.list.defaultFromOneItem",
+    "schema": "input F { oneOf: [[Int]] = 1 } type Query { echo(by: F = {}, all: [F] = {oneOf: [2]}): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"all\":[{\"oneOf\":[[2]]}],\"by\":{\"oneOf\":[[1]]}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
   }
 ]

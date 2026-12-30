@@ -1,17 +1,20 @@
 import { Effect, Formatter } from "effect"
-import { decodeInput, encodeInput, typeName } from "./coercion.ts"
+import { encodeInput, limitProblems, typeName } from "./coercion.ts"
+import { findDefaultCycles, findUnbuildable } from "./input-cycles.ts"
 import {
   type ArgumentDefinition,
   definition,
   type FieldDefinition,
   type EnumDefinition,
   type InputDefinition,
+  type InputObjectDefinition,
   type LeafDefinition,
   type NamedDefinition,
   type ObjectDefinition,
   type OutputDefinition
 } from "./definition.ts"
-import { builtInScalars, copyJson } from "./scalars.ts"
+import { declaredIn } from "./record.ts"
+import { builtInScalars } from "./scalars.ts"
 
 export interface Diagnostic {
   /** The declaration that is wrong, such as `User.name` or `User.name(first:)`. */
@@ -19,11 +22,13 @@ export interface Diagnostic {
   readonly message: string
 }
 
+/** An argument, or a field of an input object. */
 export interface ArgumentPlan {
   readonly type: InputDefinition
   /**
-   * The default as a client would send it. A copy is decoded for each use, so
-   * that a resolver that changes its arguments changes no other request.
+   * The default as a client would send it. A copy is decoded for each value
+   * that leaves it out, so that a resolver that changes its arguments changes no
+   * other value. Only equal parts inside one default are the same object.
    */
   readonly defaultInput?: { readonly value: unknown }
 }
@@ -39,8 +44,20 @@ export interface ObjectPlan<out R> {
   readonly fields: ReadonlyMap<string, FieldPlan<R>>
 }
 
+/** An input object with its fields read once. */
+export interface InputObjectPlan {
+  readonly kind: "InputObject"
+  readonly name: string
+  readonly isOneOf: boolean
+  readonly fields: ReadonlyMap<string, ArgumentPlan>
+  /** What other types refer to. */
+  readonly definition: InputObjectDefinition
+}
+
 /** Every named type that the schema reaches, by name. */
-export type Registry<R> = ReadonlyMap<string, ObjectPlan<R> | LeafDefinition>
+export type Registry<R> = ReadonlyMap<string, ObjectPlan<R> | InputObjectPlan | LeafDefinition>
+
+const namedKinds: ReadonlySet<unknown> = new Set<NamedDefinition<never>["kind"]>(["Scalar", "Enum", "InputObject", "Object"])
 
 /** The type inside the lists and the `nonNull`s, or undefined for what is not a type. Code without types can declare that. */
 export const namedType = <R>(type: OutputDefinition<R> | InputDefinition | undefined): NamedDefinition<R> | undefined => {
@@ -52,7 +69,7 @@ export const namedType = <R>(type: OutputDefinition<R> | InputDefinition | undef
     isNonNull = current.kind === "NonNull"
     current = current.kind === "List" ? current.item : current.inner
   }
-  return current?.kind === "Scalar" || current?.kind === "Enum" || current?.kind === "Object" ? current : undefined
+  return current !== undefined && namedKinds.has(current.kind) ? current as NamedDefinition<R> : undefined
 }
 
 /**
@@ -93,20 +110,35 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
     else if (known !== type) report(path, `refers to a second type with the name ${JSON.stringify(type.name)}`)
   }
 
-  /** Encodes the default, so that later changes to it have no effect. */
-  const planArgument = (declared: ArgumentDefinition, type: InputDefinition, place: string): Effect.Effect<ArgumentPlan> =>
-    declared.kind !== "Default" ? Effect.succeed({ type }) : Effect.suspend(() => encodeInput(type, declared.value)).pipe(
-      // A codec of the application may refuse what it encoded itself.
-      Effect.tap((value) => decodeInput(type, copyJson(value))),
-      Effect.map((value) => ({ type, defaultInput: { value } })),
-      // Reading the default can run code of the application, such as a getter.
-      Effect.catchCause(() => {
-        report(place, `has a default that is not a valid ${typeName(type)}`)
-        return Effect.succeed({ type })
+  const defaults: Array<{ readonly plan: { -readonly [K in keyof ArgumentPlan]: ArgumentPlan[K] }; readonly value: unknown; readonly place: string }> = []
+  /** Reads the declaration of an argument, or of a field of an input object. */
+  const planArgument = (declared: ArgumentDefinition, place: string): ArgumentPlan | undefined => {
+    const type = declared?.kind === "Default" ? declared.type : declared
+    const inner = namedType(type)
+    if (inner === undefined || inner.kind === "Object") {
+      report(place, "is not an input type")
+      return undefined
+    }
+    intern(inner, place)
+    const plan = { type }
+    // A default may be of a type whose fields are not read yet.
+    if (declared.kind === "Default") defaults.push({ plan, value: declared.value, place })
+    return plan
+  }
+  /** Runs a function of the declaration that gives its fields. The result is undefined when that fails. */
+  const readFields = <A>(name: string, fields: () => Readonly<Record<string, { readonly [definition]: A }>>) =>
+    Effect.sync(() => new Map(declaredIn(fields()))).pipe(
+      Effect.catchDefect((defect) => {
+        report(name, `its fields cannot be read: ${Formatter.format(defect)}`)
+        return Effect.succeed(undefined)
+      }),
+      Effect.tap((found) => {
+        if (found?.size === 0) report(name, "has no fields")
+        return Effect.void
       })
     )
 
-  const types = new Map<string, ObjectPlan<R> | LeafDefinition>()
+  const types = new Map<string, ObjectPlan<R> | InputObjectPlan | LeafDefinition>()
   intern(query, query.name)
   // A Map also visits the entries that are added during the loop. A second type
   // with a known name is not visited: a function that creates its type again
@@ -116,21 +148,28 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
       checkName(name, name)
       if (builtInScalars.has(name)) report(name, "has the name of a built-in scalar")
     }
+    if (type.kind === "InputObject") {
+      const fields = new Map<string, ArgumentPlan>()
+      for (const [field, declared] of (yield* readFields(name, type.fields)) ?? []) {
+        const path = `${name}.${field}`
+        checkName(path, field)
+        const plan = planArgument(declared, path)
+        if (plan === undefined) continue
+        fields.set(field, plan)
+        if (!type.isOneOf) continue
+        if (plan.type.kind === "NonNull") report(path, "cannot be nonNull, because only one field of a OneOf input object is given")
+        if (declared.kind === "Default") report(path, "cannot have a default, because only one field of a OneOf input object is given")
+      }
+      types.set(name, { kind: "InputObject", name, isOneOf: type.isOneOf, fields, definition: type })
+      continue
+    }
     if (type.kind !== "Object") {
       if (type.kind === "Enum") checkEnum(type)
       types.set(name, type)
       continue
     }
-    const fields = yield* Effect.sync(() =>
-      new Map(Object.entries(type.fields()).map(([field, value]) => [field, value?.[definition]] as const))
-    ).pipe(
-      Effect.catchDefect((defect) => {
-        report(name, `its fields cannot be read: ${Formatter.format(defect)}`)
-        return Effect.succeed(undefined)
-      })
-    )
+    const fields = yield* readFields(name, type.fields)
     if (fields === undefined) continue
-    if (fields.size === 0) report(name, "has no fields")
     const plans = new Map<string, FieldPlan<R>>()
     for (const [field, declaration] of fields) {
       const path = `${name}.${field}`
@@ -142,24 +181,38 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
       }
       const { args, output, resolve } = declaration
       const outputType = namedType(output)
-      if (outputType === undefined) report(path, "does not have an output type")
+      if (outputType === undefined || outputType.kind === "InputObject") report(path, "does not have an output type")
       else intern(outputType, path)
       const argPlans = new Map<string, ArgumentPlan>()
       for (const [arg, input] of args) {
         const place = `${path}(${arg}:)`
         checkName(place, arg)
-        const inputType = input?.kind === "Default" ? input.type : input
-        const leaf = namedType(inputType)
-        if (leaf === undefined || leaf.kind === "Object") {
-          report(place, "is not an input type")
-          continue
-        }
-        intern(leaf, place)
-        argPlans.set(arg, yield* planArgument(input, inputType, place))
+        const plan = planArgument(input, place)
+        if (plan !== undefined) argPlans.set(arg, plan)
       }
       plans.set(field, { args: argPlans, output, resolve })
     }
     types.set(name, { kind: "Object", name, fields: plans })
   }
+
+  const inputs = [...types.values()].filter((type) => type.kind === "InputObject")
+  for (const name of findUnbuildable(inputs)) report(name, "has no finite value, because the fields that it needs contain each other without end")
+  // Encodes each default, so that later changes to it have no effect.
+  // A default can be an object that leaves out a field with a default, which may be encoded later than this one.
+  for (const { plan } of defaults) plan.defaultInput = { value: null }
+  for (const { place, plan, value } of defaults) {
+    yield* Effect.suspend(() => encodeInput(types, plan.type, value)).pipe(
+      Effect.match({
+        onFailure: ({ message }) =>
+          report(place, `has a default that ${Object.values(limitProblems).includes(message) ? message : `is not a valid ${typeName(plan.type)}`}`),
+        onSuccess: (input) => {
+          plan.defaultInput = { value: input }
+        }
+      }),
+      // Reading the default can run code of the application, such as a getter.
+      Effect.catchDefect(() => Effect.sync(() => report(place, `has a default that is not a valid ${typeName(plan.type)}`)))
+    )
+  }
+  for (const place of findDefaultCycles(inputs)) report(place, "has a default that contains itself, through the defaults of the fields that it leaves out")
   return { diagnostics, types }
 })

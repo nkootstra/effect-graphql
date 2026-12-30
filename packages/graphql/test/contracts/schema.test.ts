@@ -60,6 +60,11 @@ describe("compile", () => {
     ["a reserved type name", { a: returns(Gql.object("__Type", Domain, { id })) }, `__Type: "__Type" is reserved, because it starts with "__"`],
     ["an invalid field name", { "1st": returns(Gql.object("A", Domain, { id })) }, `Query.1st: "1st" is not a valid name`],
     ["a reserved field name", { __typename: returns(Gql.object("A", Domain, { id })) }, `Query.__typename: "__typename" is reserved, because it starts with "__"`],
+    // JavaScript makes the value of this key the prototype of the record.
+    ["a field that is the prototype of the record", { __proto__: returns(Gql.object("A", Domain, { id })), a: returns(Gql.object("B", Domain, { id })) }, `Query.__proto__: "__proto__" is reserved, because it starts with "__"`],
+    ["an argument that is the prototype of the record", {
+      a: Gql.field({ args: { __proto__: Gql.nonNull(Gql.String) }, output: Gql.String, resolve: () => Effect.succeed("") })
+    }, `Query.a(__proto__:): "__proto__" is reserved, because it starts with "__"`],
     ["an invalid argument name", {
       a: Gql.field({ args: { "x-y": Gql.String }, output: Gql.String, resolve: () => Effect.succeed("") })
     }, `Query.a(x-y:): "x-y" is not a valid name`],
