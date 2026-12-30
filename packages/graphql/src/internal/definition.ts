@@ -57,6 +57,10 @@ export type InputDefinition = ScalarDefinition | NonNullDefinition<ScalarDefinit
 export interface FieldDefinition<in Parent, out R> {
   readonly args: ReadonlyMap<string, InputDefinition>
   readonly output: OutputDefinition<R>
-  /** Every failure has become a public error. Interrupting the request has not. */
-  readonly resolve: (parent: Parent, args: Readonly<Record<string, unknown>>) => Effect.Effect<unknown, PublicError, R>
+  /** Every failure has become a public error, and `report` has received it. Interrupting the request has not. */
+  readonly resolve: (
+    parent: Parent,
+    args: Readonly<Record<string, unknown>>,
+    report: (error: PublicError) => void
+  ) => Effect.Effect<unknown, PublicError, R>
 }

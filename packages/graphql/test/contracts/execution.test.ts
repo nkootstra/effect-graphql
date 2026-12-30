@@ -1,0 +1,486 @@
+import { describe, expect, it } from "@effect/vitest"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Ref, Schema, Scheduler } from "effect"
+import * as Gql from "../../src/index.ts"
+import { execute, type ExecutionResult } from "../../src/internal/execution.ts"
+import type { Selection } from "../../src/internal/operation.ts"
+import { ada, grace, User, usersLayer, usersSchema, UserType } from "../fixtures/users.ts"
+
+/** `field { selections }`, or `alias: field { selections }`. */
+const select = (field: string, selections?: ReadonlyArray<Selection>, alias = field): Selection =>
+  selections === undefined ? { responseKey: alias, field } : { responseKey: alias, field, selections }
+const aliased = (alias: string, field: string): Selection => ({ responseKey: alias, field })
+
+/** Compiles the schema and runs the selections, with a permit for every resolver unless the test says otherwise. */
+const run = <R>(schema: Gql.SchemaDefinition<R>, selections: ReadonlyArray<Selection>, concurrency = 100) =>
+  Effect.flatMap(Gql.compile(schema), (compiled) => execute(compiled, { selections }, { concurrency }))
+
+/** Objects compare as equal when their keys have another order, and text does not. */
+const text = (result: ExecutionResult): string => JSON.stringify(result)
+
+/** For object types whose resolvers do not read their parent. */
+const Empty = Schema.Struct({})
+const NonNullString = Gql.nonNull(Gql.String)
+
+class Failed extends Schema.TaggedError<Failed>()("Failed", { reason: Schema.String }) {
+  override get message() {
+    return this.reason
+  }
+}
+const failed = (reason: string) => Effect.fail(new Failed({ reason }))
+const reason = (error: Failed) => ({ message: error.reason })
+
+// { health team: users { name } }, where the name of the second user cannot be read
+const golden = <R>(type: Gql.OutputType<ReadonlyArray<User>, R>) =>
+  run(usersSchema(type), [select("health"), select("users", [select("name")], "team")]).pipe(
+    Effect.map(text),
+    Effect.provide(usersLayer([ada, grace], [grace]))
+  )
+
+describe("null propagation", () => {
+  const nameError = `"errors":[{"message":"Name unavailable","path":["team",1,"name"]}]`
+
+  it.effect("[User]! turns only the item into null", () =>
+    Effect.gen(function*() {
+      expect(yield* golden(Gql.nonNull(Gql.list(UserType))))
+        .toBe(`{${nameError},"data":{"health":"ok","team":[{"name":"Ada"},null]}}`)
+    }))
+
+  it.effect("[User!] turns the list into null", () =>
+    Effect.gen(function*() {
+      expect(yield* golden(Gql.list(Gql.nonNull(UserType)))).toBe(`{${nameError},"data":{"health":"ok","team":null}}`)
+    }))
+
+  it.effect("[User!]! turns the response into null", () =>
+    Effect.gen(function*() {
+      expect(yield* golden(Gql.nonNull(Gql.list(Gql.nonNull(UserType))))).toBe(`{${nameError},"data":null}`)
+    }))
+
+  it.effect("keeps the errors of siblings that fail at the same time, and adds none for their parent", () =>
+    Effect.gen(function*() {
+      const waiting = yield* Ref.make(0)
+      const bothWaiting = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const failTogether = (name: string) =>
+        Gql.field({
+          output: NonNullString,
+          resolve: () =>
+            Ref.updateAndGet(waiting, (count) => count + 1).pipe(
+              Effect.tap((count) => count === 2 ? Deferred.succeed(bothWaiting, undefined) : Effect.void),
+              Effect.andThen(Deferred.await(gate)),
+              Effect.andThen(failed(name))
+            ),
+          errors: reason
+        })
+      const Pair = Gql.object("Pair", Empty, { a: failTogether("a failed"), b: failTogether("b failed") })
+      const Outer = Gql.object("Outer", Empty, {
+        pair: Gql.field({ output: Gql.nonNull(Pair), resolve: () => Effect.succeed({}) })
+      })
+      const schema = Gql.schema({ query: { outer: Gql.field({ output: Outer, resolve: () => Effect.succeed({}) }) } })
+
+      const fiber = yield* Effect.forkChild(run(schema, [select("outer", [select("pair", [select("a"), select("b")])])]))
+      yield* Deferred.await(bothWaiting)
+      // The second resolver continues from its signal to the gate.
+      yield* Effect.yieldNow
+      yield* Deferred.succeed(gate, undefined)
+      const { data, errors } = yield* Fiber.join(fiber)
+
+      expect(JSON.stringify(data)).toBe(`{"outer":null}`)
+      expect(errors?.map(({ message, path }) => `${message}: ${path.join(".")}`).toSorted())
+        .toEqual(["a failed: outer.pair.a", "b failed: outer.pair.b"])
+    }))
+
+  it.effect("reports every error that a policy has judged, whenever the scheduler changes fibers", () =>
+    Effect.gen(function*() {
+      // A fiber gives way after this many steps, so it stops at another place in each round.
+      for (let steps = 3; steps <= 30; steps++) {
+        const judged: Array<string> = []
+        const gate = yield* Deferred.make<void>()
+        const waiting = yield* Ref.make(0)
+        const bothWaiting = yield* Deferred.make<void>()
+        const arrive = Ref.updateAndGet(waiting, (count) => count + 1).pipe(
+          Effect.tap((count) => count === 2 ? Deferred.succeed(bothWaiting, undefined) : Effect.void)
+        )
+        const gated = (name: string, fails: Effect.Effect<never, Failed>) =>
+          Gql.field({
+            output: NonNullString,
+            resolve: () => arrive.pipe(Effect.andThen(Deferred.await(gate)), Effect.andThen(fails)),
+            errors: (error) => {
+              judged.push(name)
+              return { message: error.reason }
+            }
+          })
+        const schema = Gql.schema({
+          query: { a: gated("a", failed("a")), b: gated("b", Effect.ensuring(failed("b"), Effect.void)) }
+        })
+        const fiber = yield* run(schema, [select("a"), select("b")]).pipe(
+          Effect.provideService(Scheduler.MaxOpsBeforeYield, steps),
+          Effect.forkChild
+        )
+        yield* Deferred.await(bothWaiting)
+        // The second resolver may need more turns from its signal to the gate.
+        yield* Effect.repeat(Effect.yieldNow, { times: 20 })
+        yield* Deferred.succeed(gate, undefined)
+        const { errors } = yield* Fiber.join(fiber)
+        expect(errors?.map(({ message }) => message), `with ${steps} steps`).toEqual(judged)
+      }
+    }))
+
+  it.effect("interrupts only the siblings that can no longer contribute", () =>
+    Effect.gen(function*() {
+      const slowStarted = yield* Deferred.make<void>()
+      const slowEnded = yield* Deferred.make<void>()
+      const Pair = Gql.object("Pair", Empty, {
+        fails: Gql.field({
+          output: NonNullString,
+          resolve: () => Effect.andThen(Deferred.await(slowStarted), failed("no")),
+          errors: reason
+        }),
+        slow: Gql.field({
+          output: Gql.String,
+          resolve: () =>
+            Deferred.succeed(slowStarted, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.ensuring(Deferred.succeed(slowEnded, undefined))
+            )
+        })
+      })
+      const schema = Gql.schema({
+        query: {
+          pair: Gql.field({ output: Pair, resolve: () => Effect.succeed({}) }),
+          // Still running when its sibling `pair` has already become null.
+          other: Gql.field({ output: Gql.String, resolve: () => Effect.as(Deferred.await(slowEnded), "still here") })
+        }
+      })
+
+      expect(text(yield* run(schema, [select("pair", [select("fails"), select("slow")]), select("other")])))
+        .toBe(`{"errors":[{"message":"no","path":["pair","fails"]}],"data":{"pair":null,"other":"still here"}}`)
+    }))
+
+  it.effect("lets the siblings of a failed nullable field finish", () =>
+    Effect.gen(function*() {
+      const ended = yield* Deferred.make<void>()
+      const schema = Gql.schema({
+        query: {
+          fails: Gql.field({
+            output: Gql.String,
+            resolve: () => Effect.ensuring(failed("no"), Deferred.succeed(ended, undefined)),
+            errors: reason
+          }),
+          other: Gql.field({ output: NonNullString, resolve: () => Effect.as(Deferred.await(ended), "finished") })
+        }
+      })
+
+      expect(text(yield* run(schema, [select("fails"), select("other")])))
+        .toBe(`{"errors":[{"message":"no","path":["fails"]}],"data":{"fails":null,"other":"finished"}}`)
+    }))
+})
+
+const valueOf = <A>(output: Gql.OutputType<A>, value: A) =>
+  Effect.map(
+    run(Gql.schema({ query: { value: Gql.field({ output, resolve: () => Effect.succeed(value) }) } }), [select("value")]),
+    text
+  )
+
+describe("value completion", () => {
+  it.effect("completes nested lists, with null where the types allow it", () =>
+    Effect.gen(function*() {
+      expect(yield* valueOf(Gql.list(Gql.list(Gql.String)), [["a", null], null, []]))
+        .toBe(`{"data":{"value":[["a",null],null,[]]}}`)
+      expect(yield* valueOf(Gql.list(Gql.String), null)).toBe(`{"data":{"value":null}}`)
+    }))
+
+  // A resolver that is not type checked can return anything.
+  it.effect.each<readonly [string, Gql.OutputType<never>, unknown, string]>([
+    ["null for a non-null type", NonNullString, null, `{"errors":[{"message":"The value of this field may not be null","path":["value"]}],"data":null}`],
+    ["undefined for a non-null type", NonNullString, undefined, `{"errors":[{"message":"The value of this field may not be null","path":["value"]}],"data":null}`],
+    ["null for a non-null item", Gql.list(Gql.list(NonNullString)), [["a"], ["b", null]], `{"errors":[{"message":"The value of this field may not be null","path":["value",1,1]}],"data":{"value":[["a"],null]}}`],
+    ["a number for a String", Gql.String, 42, `{"errors":[{"message":"The value of this field is not a valid String","path":["value"]}],"data":{"value":null}}`],
+    ["text for a list", Gql.list(Gql.String), "ab", `{"errors":[{"message":"The value of this field is not a list","path":["value"]}],"data":{"value":null}}`]
+  ])("reports %s", ([, output, value, expected]) =>
+    Effect.gen(function*() {
+      expect(yield* valueOf(output, value as never)).toBe(expected)
+    }).pipe(Effect.provide(Logger.layer([]))))
+})
+
+describe("response maps", () => {
+  it.effect("keep the order of the selection when the fields finish in another order", () =>
+    Effect.gen(function*() {
+      const lastDone = yield* Deferred.make<void>()
+      const schema = Gql.schema({
+        query: {
+          first: Gql.field({ output: Gql.String, resolve: () => Effect.as(Deferred.await(lastDone), "1") }),
+          last: Gql.field({ output: Gql.String, resolve: () => Effect.as(Deferred.succeed(lastDone, undefined), "2") })
+        }
+      })
+      expect(text(yield* run(schema, [select("first"), select("last")]))).toBe(`{"data":{"first":"1","last":"2"}}`)
+    }))
+
+  it.effect("treat the names of object members as normal keys", () =>
+    Effect.gen(function*() {
+      const selections = [aliased("__proto__", "health"), aliased("constructor", "health")]
+      const { data } = yield* run(usersSchema(Gql.list(UserType)), selections).pipe(Effect.provide(usersLayer([])))
+
+      expect(JSON.stringify(data)).toBe(`{"__proto__":"ok","constructor":"ok"}`)
+      expect(Object.keys(data ?? {})).toEqual(["__proto__", "constructor"])
+      // Not selected, so it must not be found on a prototype either.
+      expect(data?.["toString"]).toBeUndefined()
+    }))
+})
+
+describe("arguments", () => {
+  const schema = Gql.schema({
+    query: {
+      echo: Gql.field({
+        args: { id: Gql.nonNull(Gql.ID), constructor: Gql.String },
+        output: NonNullString,
+        resolve: (_, args) => Effect.succeed(JSON.stringify([args, args.constructor === undefined]))
+      })
+    }
+  })
+  const echo = (args: ReadonlyArray<readonly [string, unknown]>) =>
+    Effect.map(run(schema, [{ responseKey: "echo", field: "echo", args: new Map(args) }]), ({ data, errors }) =>
+      errors === undefined ? data?.["echo"] : errors)
+
+  it.effect("reach the resolver decoded, and tell null from absent", () =>
+    Effect.gen(function*() {
+      expect(yield* echo([["id", "a"], ["constructor", "b"]])).toBe(`[{"id":"a","constructor":"b"},false]`)
+      expect(yield* echo([["id", 7], ["constructor", null]])).toBe(`[{"id":"7","constructor":null},false]`)
+      expect(yield* echo([["id", "a"]])).toBe(`[{"id":"a"},true]`)
+    }))
+
+  it.effect.each<readonly [string, ReadonlyArray<readonly [string, unknown]>, string]>([
+    ["is missing", [], `Argument "id" is required`],
+    ["is null", [["id", null]], `Argument "id" is required`],
+    ["has the wrong type", [["id", true]], `Argument "id" is not a valid ID`],
+    ["is a fraction", [["id", 1.5]], `Argument "id" is not a valid ID`]
+  ])("fail the field when a required one %s", ([, args, message]) =>
+    Effect.gen(function*() {
+      expect(yield* echo(args)).toEqual([{ message, path: ["echo"] }])
+    }))
+})
+
+describe("concurrency", () => {
+  /** A tree of three levels, whose resolvers count how many of them run at the same time. */
+  const countingTree = Effect.gen(function*() {
+    const running = yield* Ref.make(0)
+    const most = yield* Ref.make(0)
+    const work = Effect.gen(function*() {
+      const now = yield* Ref.updateAndGet(running, (count) => count + 1)
+      yield* Ref.update(most, (count) => Math.max(count, now))
+      yield* Effect.yieldNow
+      yield* Ref.update(running, (count) => count - 1)
+      return {}
+    })
+    const Leaf = Gql.object("Leaf", Empty, {
+      a: Gql.field({ output: Gql.String, resolve: () => Effect.as(work, "a") }),
+      b: Gql.field({ output: Gql.String, resolve: () => Effect.as(work, "b") })
+    })
+    const Node = Gql.object("Node", Empty, {
+      x: Gql.field({ output: Leaf, resolve: () => work }),
+      y: Gql.field({ output: Leaf, resolve: () => work })
+    })
+    const schema = Gql.schema({ query: { node: Gql.field({ output: Node, resolve: () => work }) } })
+    const leaf = [select("a"), select("b")]
+    return { most: Ref.get(most), schema, selections: [select("node", [select("x", leaf), select("y", leaf)])] }
+  })
+
+  it.effect.each([1, 2, 3])("runs %i resolvers at a time, and nested fields do not wait for their parent", (limit) =>
+    Effect.gen(function*() {
+      const { most, schema, selections } = yield* countingTree
+      expect(text(yield* run(schema, selections, limit)))
+        .toBe(`{"data":{"node":{"x":{"a":"a","b":"b"},"y":{"a":"a","b":"b"}}}}`)
+      expect(yield* most).toBe(limit)
+    }))
+})
+
+it.effect("completes the items of a list concurrently", () =>
+  Effect.gen(function*() {
+    const waiting = yield* Ref.make(0)
+    const bothWaiting = yield* Deferred.make<void>()
+    const Item = Gql.object("Item", User, {
+      name: Gql.field({
+        output: Gql.String,
+        resolve: ({ name }) =>
+          Ref.updateAndGet(waiting, (count) => count + 1).pipe(
+            Effect.tap((count) => count === 2 ? Deferred.succeed(bothWaiting, undefined) : Effect.void),
+            Effect.andThen(Deferred.await(bothWaiting)),
+            Effect.as(name)
+          )
+      })
+    })
+    const schema = Gql.schema({ query: { items: Gql.field({ output: Gql.list(Item), resolve: () => Effect.succeed([ada, grace]) }) } })
+    expect(text(yield* run(schema, [select("items", [select("name")])]))).toBe(`{"data":{"items":[{"name":"Ada"},{"name":"Grace"}]}}`)
+  }))
+
+describe("interruption", () => {
+  it.effect("releases the resources of blocked resolvers once, and stays interruption", () =>
+    Effect.gen(function*() {
+      const blocked = yield* Ref.make(0)
+      const allBlocked = yield* Deferred.make<void>()
+      const releases = yield* Ref.make(0)
+      const blocks = Gql.field({
+        output: Gql.String,
+        resolve: () =>
+          Effect.acquireRelease(Effect.void, () => Ref.update(releases, (count) => count + 1)).pipe(
+            Effect.andThen(Ref.updateAndGet(blocked, (count) => count + 1)),
+            Effect.tap((count) => count === 2 ? Deferred.succeed(allBlocked, undefined) : Effect.void),
+            Effect.andThen(Effect.never),
+            Effect.scoped
+          )
+      })
+      const Inner = Gql.object("Inner", Empty, { blocks })
+      const schema = Gql.schema({ query: { blocks, inner: Gql.field({ output: Inner, resolve: () => Effect.succeed({}) }) } })
+
+      const fiber = yield* Effect.forkChild(run(schema, [select("blocks"), select("inner", [select("blocks")])]))
+      yield* Deferred.await(allBlocked)
+      expect(yield* Ref.get(releases)).toBe(0)
+      yield* Fiber.interrupt(fiber)
+
+      const exit = yield* Fiber.await(fiber)
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+      expect(yield* Ref.get(releases)).toBe(2)
+    }))
+
+  it.effect("that starts in a resolver fails only the field of that resolver", () =>
+    Effect.gen(function*() {
+      const schema = Gql.schema({
+        query: {
+          stops: Gql.field({ output: Gql.String, resolve: () => Effect.interrupt }),
+          other: Gql.field({ output: Gql.String, resolve: () => Effect.succeed("still here") })
+        }
+      })
+      expect(text(yield* run(schema, [select("stops"), select("other")])))
+        .toBe(`{"errors":[{"message":"Internal error","path":["stops"]}],"data":{"stops":null,"other":"still here"}}`)
+    }))
+})
+
+describe("services", () => {
+  const selections = [select("users", [select("id"), select("name")])]
+
+  it.effect("come from the layer of the application, which can change without the schema", () =>
+    Effect.gen(function*() {
+      const compiled = yield* Gql.compile(usersSchema(Gql.list(UserType)))
+      const request = Effect.map(execute(compiled, { selections }, { concurrency: 2 }), text)
+
+      expect(yield* Effect.provide(request, usersLayer([ada]))).toBe(`{"data":{"users":[{"id":"1","name":"Ada"}]}}`)
+      expect(yield* Effect.provide(request, usersLayer([grace]))).toBe(`{"data":{"users":[{"id":"2","name":"Grace"}]}}`)
+    }))
+
+  it.effect("belong to one request, as do its errors, when requests overlap", () =>
+    Effect.gen(function*() {
+      class Viewer extends Context.Service<Viewer, { readonly name: string; readonly allowed: boolean }>()("test/Viewer") {}
+      const arrived = yield* Ref.make(0)
+      const bothRunning = yield* Deferred.make<void>()
+      const compiled = yield* Gql.compile(Gql.schema({
+        query: {
+          viewer: Gql.field({
+            output: Gql.String,
+            resolve: () =>
+              Effect.gen(function*() {
+                const { allowed, name } = yield* Viewer
+                if ((yield* Ref.updateAndGet(arrived, (count) => count + 1)) === 2) yield* Deferred.succeed(bothRunning, undefined)
+                yield* Deferred.await(bothRunning)
+                return allowed ? name : yield* failed(`${name} is not allowed`)
+              }),
+            errors: reason
+          })
+        }
+      }))
+      // Each request has one permit, so a shared limit would keep them from overlapping.
+      const request = (viewer: Viewer["Service"]) =>
+        execute(compiled, { selections: [select("viewer")] }, { concurrency: 1 }).pipe(
+          Effect.map(text),
+          Effect.provide(Layer.succeed(Viewer, viewer))
+        )
+
+      expect(yield* Effect.all([request({ name: "Ada", allowed: true }), request({ name: "Eve", allowed: false })], { concurrency: 2 }))
+        .toEqual([
+          `{"data":{"viewer":"Ada"}}`,
+          `{"errors":[{"message":"Eve is not allowed","path":["viewer"]}],"data":{"viewer":null}}`
+        ])
+    }))
+})
+
+/** Runs the request, and returns what it logs. */
+const withLog = <A, E, R>(request: Effect.Effect<A, E, R>) =>
+  Effect.suspend(() => {
+    const logged: Array<string> = []
+    const logger = Logger.make<unknown, void>(({ cause }) => {
+      logged.push(Cause.pretty(cause))
+    })
+    return Effect.map(Effect.provide(request, Logger.layer([logger])), (result) => ({ result, logged }))
+  })
+
+describe("the response", () => {
+  const secret = "password=hunter2"
+
+  it.effect.each<readonly [string, Gql.Field<unknown>]>([
+    ["a defect", Gql.field({ output: Gql.String, resolve: () => Effect.die(new Error(secret)) })],
+    ["a declared error with the mask policy", Gql.field({ output: Gql.String, resolve: () => failed(secret), errors: Gql.mask })]
+  ])("hides %s, and the log has it", ([, broken]) =>
+    Effect.gen(function*() {
+      const { logged, result } = yield* withLog(run(Gql.schema({ query: { broken } }), [select("broken")]))
+
+      expect(text(result)).toBe(`{"errors":[{"message":"Internal error","path":["broken"]}],"data":{"broken":null}}`)
+      expect(logged).toEqual([expect.stringContaining(secret)])
+    }))
+})
+
+it.effect.each([
+  ["[String] turns only the item into null", Gql.list(Gql.String), `["a",null,"c"]`],
+  ["[String!] turns the list into null", Gql.list(NonNullString), "null"]
+] as const)("an item that throws when it is read: %s", ([, output, data]) =>
+  Effect.gen(function*() {
+    const lazy = ["a", "b", "c"]
+    Object.defineProperty(lazy, 1, {
+      get: () => {
+        throw new Error("secret")
+      }
+    })
+    const schema = Gql.schema({ query: { items: Gql.field({ output, resolve: () => Effect.succeed(lazy) }) } })
+    const { logged, result } = yield* withLog(run(schema, [select("items")]))
+
+    expect(text(result)).toBe(`{"errors":[{"message":"Internal error","path":["items",1]}],"data":{"items":${data}}}`)
+    expect(logged).toEqual([expect.stringContaining("secret")])
+  }))
+
+it.effect("a cancelled sibling whose finalizer dies does not change the response, and the log has the defect", () =>
+  Effect.gen(function*() {
+    const started = yield* Deferred.make<void>()
+    const Pair = Gql.object("Pair", Empty, {
+      fails: Gql.field({ output: NonNullString, resolve: () => Effect.andThen(Deferred.await(started), failed("no")), errors: reason }),
+      slow: Gql.field({
+        output: Gql.String,
+        resolve: () =>
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never), Effect.ensuring(Effect.die(new Error("secret"))))
+      })
+    })
+    // The failure passes the inner object, which may not be null, on its way to the outer one.
+    const Outer = Gql.object("Outer", Empty, { pair: Gql.field({ output: Gql.nonNull(Pair), resolve: () => Effect.succeed({}) }) })
+    const schema = Gql.schema({
+      query: {
+        outer: Gql.field({ output: Outer, resolve: () => Effect.succeed({}) }),
+        other: Gql.field({ output: Gql.String, resolve: () => Effect.succeed("ok") })
+      }
+    })
+    const selections = [select("outer", [select("pair", [select("fails"), select("slow")])]), select("other")]
+    const { logged, result } = yield* withLog(run(schema, selections))
+
+    expect(text(result)).toBe(`{"errors":[{"message":"no","path":["outer","pair","fails"]}],"data":{"outer":null,"other":"ok"}}`)
+    expect(logged).toEqual([expect.stringContaining("secret")])
+  }))
+
+it.effect("an operation that does not fit the schema is a defect", () =>
+  Effect.gen(function*() {
+    const schema = Gql.schema({ query: { a: Gql.field({ output: Gql.String, resolve: () => Effect.succeed("") }) } })
+    const exit = yield* Effect.exit(run(schema, [select("b")]))
+    expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain("Query has no field b")
+  }))
+
+it.effect("an error names the locations of its selection", () =>
+  Effect.gen(function*() {
+    const schema = Gql.schema({ query: { fails: Gql.field({ output: Gql.String, resolve: () => failed("no"), errors: reason }) } })
+    const locations = [{ line: 1, column: 3 }]
+    expect(text(yield* run(schema, [{ responseKey: "fails", field: "fails", locations }])))
+      .toBe(`{"errors":[{"message":"no","path":["fails"],"locations":[{"line":1,"column":3}]}],"data":{"fails":null}}`)
+  }))

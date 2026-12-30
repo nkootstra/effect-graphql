@@ -8,8 +8,8 @@ The library targets the September 2026 editions of the [GraphQL specification](h
 
 | Capability | Status | Planned for |
 |---|---|---|
-| Field execution, lists and null propagation | Not implemented | typed kernel |
-| Response format and serialization | Not implemented | typed kernel |
+| Field execution, lists and null propagation | Not implemented | text queries |
+| Response format and serialization | Not implemented | text queries |
 | Parsing | Not implemented | text queries |
 | Operation selection and input coercion | Not implemented | text queries |
 | Document validation | Not implemented | query coverage |

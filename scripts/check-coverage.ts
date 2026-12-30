@@ -82,7 +82,7 @@ const summary = [
   "### Conformance",
   "",
   supported.length === 0
-    ? "**Harness only.** The native engine does not exist yet, so no result below says anything about it."
+    ? "**Harness only.** The native engine cannot read a query yet, so no case below ran with it."
     : `Native engine: ${supported.map(({ title }) => title).join(", ")}.`,
   "",
   `- ${known.corpus.length} core cases ran with the pinned GraphQL.js ("${groups.reference}")`,

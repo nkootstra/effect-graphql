@@ -47,3 +47,4 @@ const compiled = Gql.compile(api)
 - A resolver that can fail needs `errors`: a function that returns what clients may see, or `Gql.mask` to tell them nothing. Defects are always masked. The cause of a masked error goes to the log.
 - The services that resolvers need stay in the type of the schema, `Users` in this example. They come from the type of the record of fields, so do not give that record a type with fewer fields than it has.
 - For types that refer to each other, pass the fields as a function and annotate the constant: `const Person: Gql.ObjectType<Domain, Services> = Gql.object("Person", Domain, () => ({ ... }))`.
+- These checks need `strict` in your `tsconfig.json`.

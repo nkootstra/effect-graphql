@@ -1,0 +1,204 @@
+import { Array as Arr, Cause, Effect, Semaphore } from "effect"
+import type { CompiledSchema } from "../Schema.ts"
+import {
+  definition,
+  type FieldDefinition,
+  type NullableDefinition,
+  type OutputDefinition,
+  type PublicError
+} from "./definition.ts"
+import { toPublicError } from "./failure.ts"
+import type { Location, Operation, Selection } from "./operation.ts"
+import { recordOf } from "./record.ts"
+
+export type ResponseValue = null | string | number | boolean | ReadonlyArray<ResponseValue> | ResponseMap
+export interface ResponseMap {
+  readonly [responseKey: string]: ResponseValue
+}
+
+export interface ResponseError extends PublicError {
+  readonly path: ReadonlyArray<string | number>
+  readonly locations?: ReadonlyArray<Location>
+}
+
+export interface ExecutionResult {
+  /** Absent when no field failed. */
+  readonly errors?: ReadonlyArray<ResponseError>
+  readonly data: ResponseMap | null
+}
+
+export interface ExecutionOptions {
+  /** How many resolvers of one request may run at the same time, at least 1. */
+  readonly concurrency: number
+}
+
+/**
+ * The failure of a value that may not be null. Its error is already recorded,
+ * so the nearest nullable value that catches this becomes null and adds none.
+ */
+const propagated: unique symbol = Symbol("Propagated")
+type Propagated = typeof propagated
+
+/** Every value on this path belongs to `selection`; a path into a list ends with an index. */
+interface Position {
+  readonly path: ReadonlyArray<string | number>
+  readonly selection: Selection
+}
+
+/** Effect turns a failure into a defect when a sibling that it cancelled adds one, by a finalizer that dies. */
+const isPropagated = (reason: Cause.Reason<Propagated>) =>
+  Cause.isFailReason(reason) || (Cause.isDieReason(reason) && reason.defect === propagated)
+
+/** Turns a failure into `null`. The response has its error already, and the log gets the defects of cancelled siblings. */
+const propagatedToNull = <A, R>(completion: Effect.Effect<A, Propagated, R>): Effect.Effect<A | null, never, R> =>
+  Effect.catchCause(completion, (cause) => {
+    const others = Cause.fromReasons<never>(
+      cause.reasons.flatMap((reason) => Cause.isFailReason(reason) || isPropagated(reason) ? [] : [reason])
+    )
+    if (!cause.reasons.some(isPropagated)) return Effect.failCause(others)
+    return Effect.as(
+      Cause.hasDies(others) ? Effect.logError("A cancelled GraphQL field failed to clean up", others) : Effect.void,
+      null
+    )
+  })
+
+/** Turns a failure below a nullable type into `null`, and lets it pass a type that is not nullable. */
+const catchAtNullable = <R>(
+  type: OutputDefinition<R>,
+  completion: Effect.Effect<ResponseValue, Propagated, R>
+): Effect.Effect<ResponseValue, Propagated, R> => type.kind === "NonNull" ? completion : propagatedToNull(completion)
+
+/**
+ * Runs an operation. The result has every field error that occurred; the
+ * Effect itself never fails.
+ *
+ * Siblings run concurrently. A failure ends the siblings that it makes useless,
+ * because they are below the value that becomes null, and no others. That is
+ * the fail-fast behavior of `Effect.forEach`, which also awaits the finalizers
+ * of what it interrupts.
+ *
+ * An operation that does not fit the schema is a mistake of its author, not of
+ * the client, and therefore a defect.
+ */
+export const execute = Effect.fnUntraced(function*<R>(
+  schema: CompiledSchema<R>,
+  operation: Operation,
+  options: ExecutionOptions
+): Effect.fn.Return<ExecutionResult, never, R> {
+  const types = schema[definition]
+  // One request cannot use the permits of another.
+  const permits = yield* Semaphore.make(options.concurrency)
+  const errors: Array<ResponseError> = []
+
+  const record = ({ path, selection: { locations } }: Position) => ({ message }: PublicError) => {
+    errors.push({ message, path, ...(locations === undefined ? {} : { locations }) })
+  }
+
+  // Siblings that are ready to continue may fail in the same turn of the
+  // scheduler. They get to record that before this failure interrupts them.
+  // A sibling that needs another turn is cancelled, which the specification allows.
+  const propagate = Effect.andThen(Effect.yieldNow, Effect.fail<Propagated>(propagated))
+
+  const fail = (position: Position, message: string): Effect.Effect<never, Propagated> =>
+    Effect.suspend(() => {
+      record(position)({ message })
+      return propagate
+    })
+
+  const decodeArguments = (field: FieldDefinition<never, R>, position: Position) =>
+    Effect.gen(function*() {
+      const decoded: Array<readonly [string, unknown]> = []
+      for (const [name, type] of field.args) {
+        const given = position.selection.args
+        const input = given?.get(name)
+        if (type.kind === "NonNull" && (input === undefined || input === null)) {
+          return yield* fail(position, `Argument "${name}" is required`)
+        }
+        if (input === null) decoded.push([name, null])
+        else if (given?.has(name) === true) {
+          const scalar = type.kind === "NonNull" ? type.inner : type
+          const value = yield* Effect.catch(scalar.decode(input), () =>
+            fail(position, `Argument "${name}" is not a valid ${scalar.name}`))
+          decoded.push([name, value])
+        }
+      }
+      return recordOf(decoded)
+    })
+
+  /** Reads a part of a value that a resolver returned. That can run code of the application, such as a getter. */
+  const read = <A>(part: () => A, position: Position) =>
+    Effect.sync(part).pipe(
+      Effect.catchCause(toPublicError(undefined, record(position))),
+      Effect.catch(() => propagate)
+    )
+
+  const completeValue = (
+    type: NullableDefinition<R>,
+    value: unknown,
+    position: Position
+  ): Effect.Effect<ResponseValue, Propagated, R> => {
+    switch (type.kind) {
+      case "Scalar":
+        return Effect.catch(type.encode(value), (issue) =>
+          Effect.logError(`A resolver returned a value that is not a valid ${type.name}`, issue).pipe(
+            Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
+          ))
+      case "List":
+        return Effect.flatMap(
+          read(() => Arr.isArray(value) ? { list: value, indexes: [...value.keys()] } : undefined, position),
+          (found) =>
+            found === undefined
+              ? fail(position, "The value of this field is not a list")
+              : Effect.forEach(found.indexes, (index) => {
+                const itemPosition = { ...position, path: [...position.path, index] }
+                return read((): unknown => found.list[index], itemPosition).pipe(
+                  Effect.flatMap((item) => completeUncaught(type.item, item, itemPosition)),
+                  (completion) => catchAtNullable(type.item, completion)
+                )
+              }, { concurrency: "unbounded" })
+        )
+      case "Object":
+        return executeSelections(type.name, value, position.selection.selections ?? [], position.path)
+    }
+  }
+
+  const completeUncaught = (type: OutputDefinition<R>, value: unknown, position: Position) => {
+    if (value !== null && value !== undefined) return completeValue(type.kind === "NonNull" ? type.inner : type, value, position)
+    return type.kind === "NonNull" ? fail(position, "The value of this field may not be null") : Effect.succeed(null)
+  }
+
+  const executeField = (field: FieldDefinition<never, R>, parent: unknown, position: Position) =>
+    decodeArguments(field, position).pipe(
+      Effect.flatMap((args) =>
+        // A type only selects from values that its fields accept. The permit
+        // covers the resolver and not its children, which need permits too.
+        permits.withPermit(field.resolve(parent as never, args, record(position))).pipe(Effect.catch(() => propagate))
+      ),
+      Effect.flatMap((value) => completeUncaught(field.output, value, position)),
+      (completion) => catchAtNullable(field.output, completion)
+    )
+
+  const executeSelections = (
+    typeName: string,
+    parent: unknown,
+    selections: ReadonlyArray<Selection>,
+    path: Position["path"]
+  ): Effect.Effect<ResponseMap, Propagated, R> => {
+    const type = types.get(typeName)
+    return Effect.forEach(
+      selections,
+      (selection) => {
+        const field = type?.kind === "Object" ? type.fields.get(selection.field) : undefined
+        if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
+        return Effect.map(
+          executeField(field, parent, { path: [...path, selection.responseKey], selection }),
+          (value) => [selection.responseKey, value] as const
+        )
+      },
+      { concurrency: "unbounded" }
+    ).pipe(Effect.map(recordOf))
+  }
+
+  const data = yield* propagatedToNull(executeSelections("Query", undefined, operation.selections, []))
+  return errors.length === 0 ? { data } : { errors, data }
+})
