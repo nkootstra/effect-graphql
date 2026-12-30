@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Cause, Deferred, Effect, Exit, Fiber, Ref, Schema } from "effect"
 import * as Gql from "../../src/index.ts"
+import { settings } from "../../src/internal/definition.ts"
 import { ada, grace, User, usersLayer, usersSchema, UserType } from "../fixtures/users.ts"
 
 const text = (result: Gql.ExecutionResult): string => JSON.stringify(result)
@@ -270,6 +271,10 @@ describe("prepare", () => {
     }))
 })
 
+/** A field with an argument whose default is a list of this length. */
+const withItems = (length: number) =>
+  Gql.schema({ query: { a: Gql.field({ args: { x: Gql.withDefault(Gql.list(Int), Array.from({ length }, () => 0)) }, output: Int, resolve: () => Effect.succeed(1) }) } })
+
 describe("options", () => {
   it.effect.each<readonly [string, Gql.CompileOptions, string]>([
     ...[0, -1, 1.5, Number.NaN, Infinity].map((concurrency) =>
@@ -277,6 +282,7 @@ describe("options", () => {
     ["bytes 0", { limits: { bytes: 0 } }, "options.limits.bytes: is not a whole number of at least 1"],
     ["tokens NaN", { limits: { tokens: Number.NaN } }, "options.limits.tokens: is not a whole number of at least 1"],
     ["errors 0", { limits: { errors: 0 } }, "options.limits.errors: is not a whole number of at least 1"],
+    ["inputs 0", { limits: { inputs: 0 } }, "options.limits.inputs: is not a whole number of at least 1"],
     ["depth 0", { limits: { depth: 0 } }, "options.limits.depth: is not a whole number from 1 to 256"],
     ["depth 257", { limits: { depth: 257 } }, "options.limits.depth: is not a whole number from 1 to 256"]
   ])("refuse %s", ([, options, message]) =>
@@ -308,7 +314,7 @@ describe("options", () => {
 
   it.effect("keep their default where they are undefined, as an environment variable may be", () =>
     Effect.gen(function*() {
-      const none = { bytes: undefined, tokens: undefined, depth: undefined, errors: undefined }
+      const none = { bytes: undefined, tokens: undefined, depth: undefined, inputs: undefined, errors: undefined }
       const schema = yield* Gql.compile(echoing, { concurrency: undefined, limits: none })
       const refusal = Effect.fn(function*(document: string) {
         const { errors = [] } = yield* Gql.execute(schema, { document })
@@ -319,6 +325,15 @@ describe("options", () => {
       expect(yield* refusal(nested(65))).toBe("The document is nested more than 64 levels deep")
       expect(yield* refusal(`{ ${"missing ".repeat(101)} }`)).toBe("The document has more than 100 errors")
       expect(yield* Gql.compile(echoing, { limits: undefined })).toBeDefined()
+
+      expect(schema[settings].limits.inputs).toBe(1_000_000)
+    }))
+
+  it.effect("refuse a default that has more values than a whole request may have", () =>
+    Effect.gen(function*() {
+      expect(yield* Gql.compile(withItems(9), { limits: { inputs: 10 } })).toBeDefined()
+      expect((yield* Effect.flip(Gql.compile(withItems(10), { limits: { inputs: 10 } }))).message)
+        .toBe("Query.a(x:): has a default with 11 values, which is more than limits.inputs allows for a whole request")
     }))
 
   it.effect("change the limits of a document", () =>

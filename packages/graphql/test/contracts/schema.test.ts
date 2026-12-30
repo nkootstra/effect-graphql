@@ -170,7 +170,7 @@ describe("compile", () => {
       const types = (yield* Gql.compile(Gql.schema({ query: { a: accepting({ x: Gql.withDefault(Gql.list(Gql.Int), value) }) } })))[definition]
       value.push(2)
       const query = types.get("Query")
-      expect(query?.kind === "Object" && query.fields.get("a")?.args.get("x")?.defaultInput).toEqual({ value: [1] })
+      expect(query?.kind === "Object" && query.fields.get("a")?.args.get("x")?.defaultInput).toEqual({ value: [1], size: 2 })
     }))
 
   it.effect("finds the type inside any number of lists", () =>

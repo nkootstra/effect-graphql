@@ -94,12 +94,15 @@ Gql.compile(api, {
     bytes: 131_072, // of the document, in UTF-8
     tokens: 10_000,
     depth: 64, // of selection sets, lists and input objects inside each other, and inside each variable without what your own scalars contain; at most 256
+    inputs: 1_000_000, // values in the arguments of a request, counted again for each object that a field is read from, and for each copy of a default
     errors: 100 // that a response reports about the document or its variables, before it says that there are more
   }
 })
 ```
 
-The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. A variable inside the literal of a scalar of your own is read by the codec once for each place that uses it, so a small document can make a large variable cost much time. Each input object that leaves out a field with a default gets its own copy of that default, so a small document can also make a large default cost much time. Limit the size of a request before you run it, and keep the defaults of fields small. Resolvers that use the same variable can get the same object, so do not change it.
+A field reads its arguments again for each object, so that a resolver that changes them changes nothing else. A short query can write a long list for a field of very many objects, and `inputs` limits that. The default of a variable, the defaults inside a variable and the brackets that it leaves out count too. Variables that need more than the limit allows are an error of the request, before any resolver runs. After that, an argument for which the request has too few values left is an error of its field. The values that the query writes are counted before any resolver receives them, and a default is counted before it is copied. Validation reads each value of the document once before that, which does not count. A text, a number or a name counts once more for each 1,000 characters. A variable that is the whole argument is read once and then counts as one for each object, so send a long value as a variable. The message names the limit and not the value. Fields run at the same time, so the order in which resolvers finish can decide which fields fail.
+
+The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. Limit the size of a request before you run it. Resolvers that use the same variable can get the same object, so do not change it.
 
 ## Declare a schema
 

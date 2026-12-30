@@ -123,7 +123,8 @@ export const execute = Effect.fn("GraphQL.execute")(function*<R>(
   if (plan.schema !== schema) return yield* Effect.die(new Error("The operation was prepared for another schema"))
 
   const { concurrency, limits } = schema[settings]
-  const { problems, values } = yield* decodeVariables(plan, request.variables ?? {}, limits.depth)
+  const budget = { left: limits.inputs }
+  const { problems, values } = yield* decodeVariables(plan, request.variables ?? {}, limits.depth, budget)
   if (problems.length > 0) {
     const errors = problems.slice(0, limits.errors).map(({ message, offset }) => ({
       message,
@@ -131,5 +132,5 @@ export const execute = Effect.fn("GraphQL.execute")(function*<R>(
     }))
     return { errors: problems.length > errors.length ? [...errors, { message: `The request has more than ${limits.errors} errors` }] : errors }
   }
-  return yield* run(schema, { selections: plan.bind(values) }, { concurrency })
+  return yield* run(schema, { selections: plan.bind(values, budget) }, { concurrency, inputs: budget })
 })

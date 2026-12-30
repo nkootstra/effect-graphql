@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Effect, Schema, SchemaGetter } from "effect"
+import { Array as Arr, Effect, Schema, SchemaGetter } from "effect"
 import * as Gql from "../../src/index.ts"
 import { definition } from "../../src/internal/definition.ts"
 import { findDefaultCycles, findUnbuildable } from "../../src/internal/input-cycles.ts"
@@ -474,6 +474,30 @@ describe("a schema with input objects", () => {
       expect(yield* received({ by: withDefault(Filter, new Given()) }, "{ echo }")).toEqual({ by: { id: "1", min: 2 } })
     }))
 
+  it.effect("reads a field that an object hides from a list of its keys", () =>
+    Effect.gen(function*() {
+      const hidden = Object.defineProperty({ id: "1", min: 2 }, "min", { enumerable: false })
+      expect(yield* received({ by: withDefault(Filter, hidden) }, "{ echo }")).toEqual({ by: { id: "1", min: 2 } })
+    }))
+
+  it.effect("refuses a default with a hidden property that is not a field", () =>
+    Effect.gen(function*() {
+      const hidden = Object.defineProperty({ id: "1", min: 2 }, "note", { value: "x", enumerable: false })
+      expect(yield* Effect.flip(compile({ by: withDefault(Filter, hidden) }))).toMatchObject({ diagnostics: [{ message: expect.stringContaining("has a default that is not a valid") }] })
+    }))
+
+  it.effect("does not ask a plain object in a default for each field of its type", () =>
+    Effect.gen(function*() {
+      const Wide = input("Wide", Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`f${index}`, Int] as const)))
+      const reads: Array<string | symbol> = []
+      const empty = new Proxy({}, { get: (target, key, receiver) => {
+        reads.push(key)
+        return Reflect.get(target, key, receiver) as unknown
+      } })
+      expect(yield* received({ by: withDefault(Wide, untyped(empty)) }, "{ echo }")).toEqual({ by: {} })
+      expect(reads.filter((key) => key === "f0")).toEqual([])
+    }))
+
   it.effect("reads the fields of a default that its class defines", () =>
     Effect.gen(function*() {
       class Given {
@@ -529,7 +553,7 @@ describe("a schema with input objects", () => {
         return item
       } }
     }
-    const fields = new Map([["x", { type, defaultInput: { value: Array.from({ length: 1_000 }, () => null) } }]])
+    const fields = new Map([["x", { type, defaultInput: { value: Array.from({ length: 1_000 }, () => null), size: 1_001 } }]])
     expect(findDefaultCycles([{ kind: "InputObject", name: "In", isOneOf: false, fields, definition: named("In") }])).toEqual([])
     expect(reads).toBe(100)
   })
@@ -558,5 +582,303 @@ describe("a schema with input objects", () => {
     Effect.gen(function*() {
       const found = yield* Effect.match(compile(declare(types)), { onSuccess: () => [], onFailure: ({ diagnostics }) => diagnostics })
       expect(found).toEqual(places.map((path) => ({ path, message: cycle })))
+    }))
+})
+
+/** A text that counts how often it is decoded, and an input object whose default has 4 values. */
+const counting = () => {
+  const count = { decoded: 0 }
+  const Counted = Gql.scalar("Counted", {
+    codec: Schema.String.pipe(Schema.decode({
+      decode: SchemaGetter.transform((text: string) => {
+        count.decoded++
+        return text
+      }),
+      encode: SchemaGetter.transform((text: string) => text)
+    }))
+  })
+  const In = input("In", { tags: withDefault(list(Counted), ["a", "b", "c"]) })
+  return { count, Counted, In }
+}
+
+/** A field with an argument whose default is a list of this size. */
+const withItems = (size: number) =>
+  Gql.field({ args: { x: withDefault(list(Int), Array.from({ length: size }, () => 1)) }, output: Int, resolve: () => Effect.succeed(size) })
+
+describe("the limit on input values", () => {
+  const tooMany = "is over the limit of input values for one request"
+
+  it.effect("counts the copies in one argument, and stops before the one that is too many", () =>
+    Effect.gen(function*() {
+      const { count, In } = counting()
+      const all = { all: list(In) }
+      // The list with its 3 objects, and 4 for each default.
+      const limited = { limits: { inputs: 16 } }
+      expect(yield* received(all, "{ echo(all: [{}, {}, {}]) }", {}, limited)).toEqual({ all: [{ tags: ["a", "b", "c"] }, { tags: ["a", "b", "c"] }, { tags: ["a", "b", "c"] }] })
+      const schema = yield* compile(all, limited)
+      count.decoded = 0
+      const refused = (items: number) =>
+        Effect.map(Gql.execute(schema, { document: `{ echo(all: [${"{} ".repeat(items)}]) }` }), ({ errors }) => errors?.map(({ message }) => message))
+      expect(yield* refused(4)).toEqual([`Argument "all[2].tags" ${tooMany}`])
+      expect(count.decoded).toBe(6)
+      expect(yield* refused(1_000)).toEqual([`Argument "all" ${tooMany}`])
+      expect(count.decoded).toBe(6)
+    }))
+
+  it.effect("counts all variables and arguments of a request together, and each request anew", () =>
+    Effect.gen(function*() {
+      const { count, Counted, In } = counting()
+      const find = Gql.field({
+        args: { by: In, tags: withDefault(list(Counted), ["a", "b", "c"]) },
+        output: String,
+        resolve: (_, { by, tags }) => Effect.succeed([...by?.tags ?? [], ...tags ?? []].join(""))
+      })
+      const schema = yield* Gql.compile(Gql.schema({ query: { find } }), { limits: { inputs: 13 } })
+      // 4 values for `by.tags` in the variable, 1 for the use of it, and 4 for each argument `tags` that is left out.
+      const operation = yield* Gql.prepare(schema, "query ($by: In) { a: find(by: $by) b: find c: find }")
+      for (let request = 0; request < 2; request++) {
+        count.decoded = 0
+        const { data, errors } = yield* Gql.execute(schema, { operation, variables: { by: {} } })
+        expect(data).toEqual({ a: "abcabc", b: "abc", c: null })
+        expect(errors).toEqual([{ message: `Argument "tags" ${tooMany}`, path: ["c"], locations: [{ line: 1, column: 44 }] }])
+        expect(count.decoded).toBe(9)
+      }
+      // 1 for the literal, 4 for `by.tags` in it, and 4 for `tags`, which leaves 4 for the second field.
+      expect((yield* Gql.execute(schema, { document: "{ a: find(by: {}) b: find(by: {}) }" })).data).toEqual({ a: "abcabc", b: null })
+    }))
+
+  it.effect("refuses the request before anything runs when its variables need too many", () =>
+    Effect.gen(function*() {
+      const { count, In } = counting()
+      let runs = 0
+      const find = Gql.field({ args: { all: list(In) }, output: Int, resolve: () => Effect.sync(() => ++runs) })
+      const schema = yield* Gql.compile(Gql.schema({ query: { find } }), { limits: { inputs: 7 } })
+      count.decoded = 0
+      const variables = { all: Array.from({ length: 1_000 }, () => ({})) }
+      expect(yield* Gql.execute(schema, { document: "query ($all: [In]) { find(all: $all) }", variables })).toEqual({
+        errors: [{ message: `Variable "$all[1].tags" ${tooMany}`, locations: [{ line: 1, column: 8 }] }]
+      })
+      expect([count.decoded, runs]).toEqual([3, 0])
+    }))
+
+  it.effect("counts a value for each place inside a default, also when they share it", () =>
+    Effect.gen(function*() {
+      const Wide = input("Wide", { a: withDefault(Int, 0), b: withDefault(Int, 0) })
+      const wide = { all: withDefault(list(Wide), untyped<ReadonlyArray<{ readonly a: number; readonly b: number }>>([{}, {}, {}])) }
+      // The list with its 3 objects, and 2 values in each.
+      expect(yield* received(wide, "{ echo }", {}, { limits: { inputs: 10 } })).toEqual({ all: [{ a: 0, b: 0 }, { a: 0, b: 0 }, { a: 0, b: 0 }] })
+      expect(yield* received(wide, "{ echo }", {}, { limits: { inputs: 9 } })).toEqual([`1:3 Argument "all[2].b" ${tooMany}`])
+    }))
+
+  it.effect("lets a smaller default through after one that does not fit", () =>
+    Effect.gen(function*() {
+      const schema = yield* Gql.compile(Gql.schema({ query: { a: withItems(1), b: withItems(3), c: withItems(1) } }), { limits: { inputs: 4 } })
+      expect((yield* Gql.execute(schema, { document: "{ a b c }" })).data).toEqual({ a: 1, b: null, c: 1 })
+    }))
+
+  it.effect("counts what a custom scalar contains, and the defaults inside another default", () =>
+    Effect.gen(function*() {
+      const Any = Gql.scalar("Any", { codec: Schema.Json })
+      const Inner = input("Inner", { any: withDefault(Any, { a: [1, 2] }) })
+      const Outer = input("Outer", { inner: withDefault(Inner, untyped<{ readonly any: Schema.Json }>({})) })
+      // One each for the literal and for the object of `inner`, and 4 for the value of `any`.
+      expect(yield* received({ x: Outer }, "{ echo(x: {}) }", {}, { limits: { inputs: 6 } })).toEqual({ x: { inner: { any: { a: [1, 2] } } } })
+      expect(yield* received({ x: Outer }, "{ echo(x: {}) }", {}, { limits: { inputs: 5 } })).toEqual([`1:3 Argument "x.inner.any" ${tooMany}`])
+    }))
+
+  it.effect("counts an argument again for each object that its field is read from", () =>
+    Effect.gen(function*() {
+      const { count, Counted } = counting()
+      const Row = Gql.object("Row", Schema.Struct({}), {
+        size: Gql.field({ args: { of: list(Counted) }, output: Int, resolve: (_, { of }) => Effect.succeed(of?.length ?? 0) })
+      })
+      const rows = Gql.field({ output: list(Row), resolve: () => Effect.succeed(Array.from({ length: 100 }, () => ({}))) })
+      const schema = yield* Gql.compile(Gql.schema({ query: { rows } }), { limits: { inputs: 12 } })
+      const read = (document: string, variables = {}) => {
+        count.decoded = 0
+        return Effect.map(Gql.execute(schema, { document, variables }), ({ data, errors }) => [JSON.stringify(data).match(/\d/g)?.length ?? 0, errors?.length ?? 0, count.decoded])
+      }
+      // The list and its 3 items for each of the first 3 objects, after validation has decoded them once. Nothing is decoded for the others.
+      expect(yield* read(`{ rows { size(of: ["a", "b", "c"]) } }`)).toEqual([3, 97, 12])
+      // The value of a variable is decoded once, and each use of it counts as one.
+      expect(yield* read("query ($of: [Counted]) { rows { size(of: $of) } }", { of: ["a", "b", "c"] })).toEqual([12, 88, 3])
+      expect(yield* read(`query ($of: [Counted]) { rows { size(of: ["a", $b]) } }`.replace("$of: [Counted]", "$b: Counted"), { b: "b" })).toEqual([4, 96, 6])
+    }))
+
+  it.effect("counts a variable as one inside the lists and input objects of an argument", () =>
+    Effect.gen(function*() {
+      const { In } = counting()
+      const run = (inputs: number) =>
+        received({ all: list(In) }, "query ($tags: [Counted]) { echo(all: [{ tags: $tags }, { tags: $tags }]) }", { tags: ["a", "b", "c"] }, { limits: { inputs } })
+      // The list, and for each item the object and the use of the variable.
+      expect(yield* run(5)).toEqual({ all: [{ tags: ["a", "b", "c"] }, { tags: ["a", "b", "c"] }] })
+      expect(yield* run(4)).toEqual([`1:28 Argument "all" ${tooMany}`])
+    }))
+
+  it.effect("counts a variable that has no value, and the brackets that a literal leaves out", () =>
+    Effect.gen(function*() {
+      const Any = Gql.scalar("Any", { codec: Schema.Json })
+      const missing = "query ($v: Any) { echo(x: [$v, $v]) }"
+      expect(yield* received({ x: Any }, missing, {}, { limits: { inputs: 3 } })).toEqual({ x: [null, null] })
+      expect(yield* received({ x: Any }, missing, {}, { limits: { inputs: 2 } })).toEqual([`1:19 Argument "x" ${tooMany}`])
+      const One = input("One", { n: list(Int) })
+      const brackets = { x: list(list(One)) }
+      // Both lists, the object, and the list and the item of `n`.
+      for (const document of ["{ echo(x: { n: 1 }) }", "{ echo(x: [[{ n: [1] }]]) }"]) {
+        expect(yield* received(brackets, document, {}, { limits: { inputs: 5 } })).toEqual({ x: [[{ n: [1] }]] })
+        expect(yield* received(brackets, document, {}, { limits: { inputs: 4 } })).toEqual([`1:3 Argument "x" ${tooMany}`])
+      }
+      expect(yield* received(brackets, "{ echo(x: null) }", {}, { limits: { inputs: 1 } })).toEqual({ x: null })
+    }))
+
+  it.effect("counts a long text or number for more than one value, wherever it is", () =>
+    Effect.gen(function*() {
+      const Any = Gql.scalar("Any", { codec: Schema.Json })
+      const long = "a".repeat(2_000)
+      const run = (inputs: number, document: string, variables = {}) =>
+        Effect.map(received({ x: Any, n: Gql.Float, s: String }, document, variables, { limits: { inputs } }), (result) => Arr.isArray(result) ? result : "runs")
+      for (const [size, document] of [
+        [3, `{ echo(s: "${long}") }`],
+        [3, `{ echo(n: 1.${"0".repeat(1_998)}) }`],
+        [4, `{ echo(x: ["${long}"]) }`],
+        [2, `{ echo(s: "${"a".repeat(1_999)}") }`],
+        [4, `{ echo(x: { ${long}: 1 }) }`],
+        [2, `{ echo(x: { ${"a".repeat(999)}: 1 }) }`]
+      ] as const) {
+        expect(yield* run(size, document)).toBe("runs")
+        expect(yield* run(size - 1, document)).toEqual([expect.stringMatching(tooMany)])
+      }
+      expect(yield* run(4, "query ($v: Any) { echo(x: [$v]) }", { v: long })).toBe("runs")
+      expect(yield* run(3, "query ($v: Any) { echo(x: [$v]) }", { v: long })).toEqual([`1:19 Argument "x" ${tooMany}`])
+      expect(yield* run(5, "query ($v: Any) { echo(x: [$v]) }", { v: { [long]: 1 } })).toBe("runs")
+      expect(yield* run(4, "query ($v: Any) { echo(x: [$v]) }", { v: { [long]: 1 } })).toEqual([`1:19 Argument "x" ${tooMany}`])
+    }))
+
+  it.effect("counts a long name of an enum value like a text, because a custom scalar receives it as one", () =>
+    Effect.gen(function*() {
+      const long = "A".repeat(2_000)
+      const Any = Gql.scalar("Any", { codec: Schema.Json })
+      const declared = { e: Gql.enum("E", { [long]: 1 }), x: Any }
+      const document = `query ($e: E = ${long}) { echo(x: [$e]) }`
+      // The default counts 3 when it is decoded, and 4 with the list around it.
+      expect(yield* received(declared, document, {}, { limits: { inputs: 7 } })).toEqual({ x: [long] })
+      expect(yield* received(declared, document, {}, { limits: { inputs: 6 } })).toEqual([expect.stringContaining(`Argument "x" ${tooMany}`)])
+    }))
+
+  it.effect("refuses a list that is much longer than what it has, without reading all of it", () =>
+    Effect.gen(function*() {
+      const v: Array<number> = []
+      v.length = 2 ** 32 - 1
+      expect(yield* received({ all: list(Int) }, "query ($v: [Int]) { echo(all: $v) }", { v })).toEqual([`1:8 Variable "$v" has too many parts`])
+    }),
+    5_000)
+
+  it.effect("reads a variable once to count it, also when a custom scalar uses it many times", () =>
+    Effect.gen(function*() {
+      const Any = Gql.scalar("Any", { codec: untyped<Schema.Codec<unknown, Schema.Json>>(Schema.Unknown) })
+      const schema = yield* compile({ x: Any }, { limits: { inputs: 10 } })
+      let reads = 0
+      const v = Array.from({ length: 1_000 }, () => 0)
+      v.forEach((_, index) => Object.defineProperty(v, index, { enumerable: true, get: () => {
+        reads++
+        return 0
+      } }))
+      const document = `query ($v: Any) { ${Array.from({ length: 9 }, (_, index) => `a${index}: echo(x: [$v, $v])`).join(" ")} }`
+      expect((yield* Gql.execute(schema, { document, variables: { v } })).errors).toHaveLength(9)
+      expect(reads).toBe(1_000)
+    }))
+
+  it.effect("counts the items of a list that hides them", () =>
+    Effect.gen(function*() {
+      const Any = Gql.scalar("Any", { codec: Schema.Json })
+      const v = Array.from({ length: 10 }, () => 0)
+      v.forEach((_, index) => Object.defineProperty(v, index, { value: 0, enumerable: false }))
+      const run = (inputs: number) => received({ x: Any }, "query ($v: Any) { echo(x: [$v]) }", { v }, { limits: { inputs } })
+      // Two lists and 10 items.
+      expect(yield* run(12)).toEqual({ x: [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]] })
+      expect(yield* run(11)).toEqual([`1:19 Argument "x" ${tooMany}`])
+    }))
+
+  it.effect("names one place in the error of an argument, however often the query repeats the field", () =>
+    Effect.gen(function*() {
+      const schema = yield* compile({ given: String, id: nonNull(String), left: withDefault(list(Int), [1, 2, 3]) }, { limits: { inputs: 4 } })
+      const run = (written: string) =>
+        Effect.map(Gql.execute(schema, { document: `{ ${`echo(${written}) `.repeat(10)}}` }), ({ errors }) => errors)
+      const place = { path: ["echo"], locations: [{ line: 1, column: 3 }] }
+      expect(yield* run(`id: "a", given: "${"x".repeat(5_000)}"`)).toEqual([{ message: `Argument "given" ${tooMany}`, ...place }])
+      expect(yield* run(`id: "a"`)).toEqual([{ message: `Argument "left" ${tooMany}`, ...place }])
+    }))
+
+  it.effect("counts the default of a variable, and the brackets that a variable leaves out", () =>
+    Effect.gen(function*() {
+      const Any = Gql.scalar("Any", { codec: Schema.Json })
+      const run = (inputs: number, document: string, variables = {}) => received({ all: list(Int), x: Any }, document, variables, { limits: { inputs } })
+      const withDefaultValue = "query ($all: [Int] = [1, 2, 3]) { echo(all: $all) }"
+      // The list, its 3 items and the use of the variable.
+      expect(yield* run(5, withDefaultValue)).toEqual({ all: [1, 2, 3] })
+      expect(yield* run(4, withDefaultValue)).toEqual([`1:35 Argument "all" ${tooMany}`])
+      expect(yield* run(3, withDefaultValue)).toEqual([`1:8 Variable "$all" ${tooMany}`])
+      // A list with 2 items that are each in 2 lists more, and the literal around the variable with its 3 values.
+      const written = "query ($v: [[[Int]]] = [1, 2]) { echo(x: [$v]) }"
+      expect(yield* run(11, written)).toEqual({ x: [[1, 2]] })
+      expect(yield* run(6, written)).toEqual([`1:8 Variable "$v" ${tooMany}`])
+      const sent = "query ($v: [[[Int]]]) { echo(x: [$v]) }"
+      expect(yield* run(8, sent, { v: [1, 2] })).toEqual({ x: [[1, 2]] })
+      expect(yield* run(3, sent, { v: [1, 2] })).toEqual([`1:8 Variable "$v[1]" ${tooMany}`])
+    }))
+
+  it.effect("counts a variable in full for each place inside the literal of a custom scalar", () =>
+    Effect.gen(function*() {
+      const Any = Gql.scalar("Any", { codec: Schema.Json })
+      const run = (inputs: number, declared = "$v: Any") =>
+        received({ x: Any, y: Any }, `query (${declared}) { echo(x: { a: $v, b: [$v] }, y: $v) }`, declared.includes("=") ? {} : { v: [1, { c: 2 }] }, { limits: { inputs } })
+      const v = [1, { c: 2 }]
+      // For x, the object, the list and twice the 4 values of the variable. For y, only the use of it.
+      expect(yield* run(11)).toEqual({ x: { a: v, b: [v] }, y: v })
+      expect(yield* run(10)).toEqual([`1:19 Argument "y" ${tooMany}`])
+      expect(yield* run(9)).toEqual([`1:19 Argument "x" ${tooMany}`])
+      // The default has 4 values of its own.
+      expect(yield* run(15, "$v: Any = [1, { c: 2 }]")).toEqual({ x: { a: v, b: [v] }, y: v })
+      expect(yield* run(13, "$v: Any = [1, { c: 2 }]")).toEqual([`1:35 Argument "x" ${tooMany}`])
+    }))
+
+  it.effect("limits a short document with a long argument for a field of many objects", () =>
+    Effect.gen(function*() {
+      const { count, Counted } = counting()
+      const Tag = input("Tag", { name: Counted })
+      const Row = Gql.object("Row", Schema.Struct({}), {
+        f: Gql.field({ args: { tags: list(Counted), all: list(Tag) }, output: Int, resolve: () => Effect.succeed(1) })
+      })
+      const rows = Gql.field({ args: { n: nonNull(Int) }, output: list(Row), resolve: (_, { n }) => Effect.succeed(Array.from({ length: n }, () => ({}))) })
+      const schema = yield* Gql.compile(Gql.schema({ query: { rows } }), { limits: { inputs: 5_000 } })
+      const decodes = (document: string) => {
+        count.decoded = 0
+        return Effect.map(Gql.execute(schema, { document }), ({ errors }) => [count.decoded, errors?.length ?? 0, errors?.at(-1)?.message])
+      }
+      // `rows` has one value and each list has 201, so 24 of the 200 objects fit. Validation decodes each literal once more.
+      expect(yield* decodes(`{ rows(n: 200) { f(tags: [${`"a" `.repeat(200)}]) } }`)).toEqual([25 * 200, 176, `Argument "tags" ${tooMany}`])
+      // With an object around each value there are 401.
+      expect(yield* decodes(`{ rows(n: 200) { f(all: [${`{ name: "a" } `.repeat(200)}]) } }`)).toEqual([13 * 200, 188, `Argument "all" ${tooMany}`])
+    }))
+
+  it.effect("holds for fields that decode their arguments at the same time, and for each request apart", () =>
+    Effect.gen(function*() {
+      const count = { started: 0 }
+      const Slow = Gql.scalar("Slow", {
+        codec: Schema.String.pipe(Schema.decode({
+          decode: SchemaGetter.transformEffect((text: string) => Effect.as(Effect.andThen(Effect.sync(() => count.started++), Effect.yieldNow), text)),
+          encode: SchemaGetter.transform((text: string) => text)
+        }))
+      })
+      const f = Gql.field({ args: { all: list(Slow) }, output: Int, resolve: () => Effect.succeed(1) })
+      const schema = yield* Gql.compile(Gql.schema({ query: { f } }), { concurrency: 8, limits: { inputs: 9 } })
+      const operation = yield* Gql.prepare(schema, `{ ${Array.from({ length: 8 }, (_, index) => `f${index}: f(all: ["a", "b"])`).join(" ")} }`)
+      count.started = 0
+      const results = yield* Effect.all([Gql.execute(schema, { operation }), Gql.execute(schema, { operation })], { concurrency: 2 })
+      for (const { data, errors } of results) {
+        expect(Object.values(data ?? {}).filter((value) => value === 1)).toHaveLength(3)
+        expect(errors).toHaveLength(5)
+      }
+      expect(count.started).toBe(12)
     }))
 })

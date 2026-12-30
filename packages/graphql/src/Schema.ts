@@ -54,8 +54,10 @@ export const compile = Effect.fn("GraphQL.compile")(function*<R>(
   declaration: SchemaDefinition<R>,
   options: CompileOptions = {}
 ): Effect.fn.Return<CompiledSchema<R>, InvalidSchemaError> {
-  const registry = yield* makeRegistry(declaration[definition].query)
   const checked = checkOptions(options)
+  // An option that is wrong is reported itself, and not each default that does not fit it.
+  const largestDefault = checked.diagnostics.length > 0 ? Number.POSITIVE_INFINITY : checked.settings.limits.inputs
+  const registry = yield* makeRegistry(declaration[definition].query, largestDefault)
   const diagnostics = [...registry.diagnostics, ...checked.diagnostics]
   if (diagnostics.length > 0) return yield* new InvalidSchemaError({ diagnostics })
   return { [definition]: registry.types, [settings]: checked.settings }

@@ -13,6 +13,12 @@ export interface CompileOptions {
     readonly tokens?: number | undefined
     /** How deep selection sets, lists and input objects may contain each other: 64 by default, and at most 256. */
     readonly depth?: number | undefined
+    /**
+     * How many values one request may have in its arguments, 1,000,000 by default. Those of a field count again for
+     * each object that it is read from, and so does each copy of a default that fills in a value that is left out.
+     * A text or a number counts once more for each 1,000 characters.
+     */
+    readonly inputs?: number | undefined
     /** How many errors a response reports about its document or variables: 100 by default. One more entry then says that there are more. */
     readonly errors?: number | undefined
   } | undefined
@@ -20,10 +26,13 @@ export interface CompileOptions {
 
 export interface Settings {
   readonly concurrency: number
-  readonly limits: DocumentLimits
+  readonly limits: DocumentLimits & {
+    /** How many values the arguments and the defaults of one request may have, when those of each object count. */
+    readonly inputs: number
+  }
 }
 
-const defaults: Settings = { concurrency: 16, limits: { bytes: 131_072, tokens: 10_000, depth: 64, errors: 100 } }
+const defaults: Settings = { concurrency: 16, limits: { bytes: 131_072, tokens: 10_000, depth: 64, inputs: 1_000_000, errors: 100 } }
 
 export const checkOptions = (
   { concurrency = defaults.concurrency, limits = {} }: CompileOptions
@@ -32,6 +41,7 @@ export const checkOptions = (
     bytes = defaults.limits.bytes,
     depth = defaults.limits.depth,
     errors = defaults.limits.errors,
+    inputs = defaults.limits.inputs,
     tokens = defaults.limits.tokens
   } = limits
   const checks: ReadonlyArray<readonly [name: string, value: number, maximum?: number]> = [
@@ -39,10 +49,11 @@ export const checkOptions = (
     ["limits.bytes", bytes],
     ["limits.tokens", tokens],
     ["limits.depth", depth, maximumDepth],
+    ["limits.inputs", inputs],
     ["limits.errors", errors]
   ]
   return {
-    settings: { concurrency, limits: { bytes, tokens, depth, errors } },
+    settings: { concurrency, limits: { bytes, tokens, depth, inputs, errors } },
     diagnostics: checks.flatMap(([name, value, maximum = Number.MAX_SAFE_INTEGER]) =>
       Number.isSafeInteger(value) && value >= 1 && value <= maximum ? [] : [{
         path: `options.${name}`,
