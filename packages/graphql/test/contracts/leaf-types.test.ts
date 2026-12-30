@@ -31,6 +31,14 @@ const problems = (args: Gql.Arguments) => Effect.map(Effect.flip(Gql.compile(Gql
 
 const Role = Gql.enum("Role", { ADMIN: "admin", MEMBER: 2, GUEST: false })
 
+/** A proxy whose first `plain` reads of the prototype say that it is a plain object, and the next one does not. */
+const changing = (plain: number) => {
+  let reads = 0
+  return new Proxy(Object.defineProperty({ public: 1 }, "toJSON", { value: () => ({ private: 1 }) }), {
+    getPrototypeOf: () => reads++ === plain ? Date.prototype : Object.prototype
+  })
+}
+
 describe("an enum", () => {
   it.effect("gives clients the name of the value that a resolver returns", () =>
     Effect.gen(function*() {
@@ -285,6 +293,24 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
       for (const output of [[value], items, list]) {
         expect(JSON.stringify((yield* returning(Any, output)).response)).toBe(`{"data":{"value":[{"public":1}]}}`)
       }
+    }))
+
+  it.effect("refuses an object that stops being a plain one while it is read", () =>
+    Effect.gen(function*() {
+      const responses = new Set<string>()
+      // The codec and the library each read it a few times, more often inside another value, and the change can be at any of them.
+      for (let plain = 0; plain < 20; plain++) {
+        for (const output of [changing(plain), [changing(plain)], { part: changing(plain) }]) {
+          responses.add(JSON.stringify((yield* returning(Any, output)).response))
+        }
+      }
+      // Some of the changes come before the library makes its copy, and some come after it.
+      expect([...responses].toSorted()).toEqual([
+        `{"data":{"value":[{"public":1}]}}`,
+        `{"data":{"value":{"part":{"public":1}}}}`,
+        `{"data":{"value":{"public":1}}}`,
+        `{"errors":[{"message":"The value of this field is not a valid Any","path":["value"],"locations":[{"line":1,"column":3}]}],"data":{"value":null}}`
+      ])
     }))
 
   it.effect("keeps a default as it is, also when the codec changes what it decodes", () =>
