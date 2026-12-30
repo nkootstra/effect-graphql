@@ -139,6 +139,75 @@ The root fields of a mutation run one after the other, in the order of the docum
 
 A document can have a query and a mutation, and `operationName` picks one. The library runs either of them, so a server that accepts `GET` requests has to refuse mutations there itself.
 
+## Batching
+
+A list of posts that each load their author asks the backend once for each post. With a loader, the fields ask together. It is a `Cache` of Effect in front of a `RequestResolver` of Effect:
+
+```ts
+import { Cache, Context, Effect, Exit, Request, RequestResolver } from "effect"
+
+class GetUser extends Request.TaggedClass("GetUser")<{ readonly id: string }, User | null, Unavailable> {}
+
+class UserLoader extends Context.Service<UserLoader, Cache.Cache<GetUser, User | null, Unavailable>>()("app/UserLoader") {}
+
+const makeUserLoader = Effect.gen(function*() {
+  const users = yield* Users
+  return yield* Gql.loader(RequestResolver.make<GetUser>((entries) =>
+    Effect.gen(function*() {
+      const rows = yield* users.findMany(entries.map(({ request }) => request.id))
+      const byId = new Map(rows.map((row) => [row.id, row]))
+      for (const entry of entries) entry.completeUnsafe(Exit.succeed(byId.get(entry.request.id) ?? null))
+    })
+  ))
+})
+
+const author = Gql.field({
+  output: UserType,
+  resolve: (post: Post) => UserLoader.use((loader) => Cache.get(loader, new GetUser({ id: post.authorId }))),
+  errors: () => ({ message: "The author is not available" })
+})
+
+const result = yield* Gql.execute(compiled, request).pipe(Effect.provideServiceEffect(UserLoader, makeUserLoader))
+```
+
+Complete each request by its key, as above, and not by its position: a backend can return rows in another order, or leave some out. `Exit.fail` gives one request an error, and the others keep their result. When the whole resolver fails, all requests that have no result yet get that error. Each field has its own error, with its own path.
+
+**Make a loader for each operation.** It answers from memory without asking who wants to know, so one that two users share gives the data of one to the other. `Effect.provideServiceEffect` around `execute` makes a new one each time. `Layer` does not when an outer layer has built the same one before, so do not put a loader in the layer of your application. The `RequestResolver` can be shared, because each loader keeps its own batches.
+
+### When a batch forms
+
+Fields that run at the same time and ask for a key before the resolver starts are in one batch. That is the next turn of the scheduler, and no timer is involved. The parts of a batch do not have to be in one list, or at one level of the query.
+
+- **`concurrency` limits the size.** A field counts as running while it waits for its batch, so with the default of 16 a list of 50 posts takes four reads, of 16, 16, 16 and 2 keys. With a `concurrency` of 1, each batch has one key. Raise it to get larger batches, but remember that it also limits all other resolvers. There is no value for "no limit"; use a large number.
+- **A key is read once.** Fields that ask for a key that the loader has, or is reading, get the same result. That holds for a failure too.
+- **A resolver that does something else first comes later,** and is then in another batch.
+- **Large requests take turns.** After about 1,000 objects and selections a request lets others run, and what comes after that is in another batch. With one field below each item of a list and a very high `concurrency`, a batch has at most 500 keys.
+
+`RequestResolver.batchN` makes batches smaller, for a backend with a maximum. `RequestResolver.makeGrouped` splits them by a key.
+
+When nothing waits for a batch any more, because its operation is interrupted or a failure made its fields useless, the loader interrupts it. That is what it adds to `RequestResolver.asCache`, where the batch goes on.
+
+### After a write
+
+A loader keeps what it has read until the operation ends. The root fields of a mutation share it, so a field that writes has to say what changed:
+
+```ts
+const renameUser = Gql.field({
+  args: { id: Gql.nonNull(Gql.ID), name: Gql.nonNull(Gql.String) },
+  output: UserType,
+  resolve: (_, { id, name }) =>
+    Effect.gen(function*() {
+      yield* Users.use((users) => users.rename(id, name))
+      const loader = yield* UserLoader
+      yield* Cache.invalidate(loader, new GetUser({ id }))
+      return yield* Cache.get(loader, new GetUser({ id }))
+    }),
+  errors: () => ({ message: "You cannot rename this user" })
+})
+```
+
+The next field that asks for the user reads it again, and the other users stay in memory. `Cache.refresh` reads it at once, and `Cache.invalidateAll` forgets everything. Do this for each loader that has something of the row, also one that finds it by another key or that keeps a list of them.
+
 ## Declare a schema
 
 - Clients see only declared fields. `internalNote` is not one of them.

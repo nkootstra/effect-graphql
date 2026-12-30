@@ -1,4 +1,4 @@
-import { Context, Effect, Schema } from "effect"
+import { Cache, Context, Effect, Exit, Request, RequestResolver, Schema } from "effect"
 import * as Gql from "../../src/index.ts"
 
 // Each `@ts-expect-error` below has a neighbor that compiles and differs only
@@ -121,6 +121,47 @@ declare const either: { readonly a: typeof audited } | { readonly b: typeof audi
 is<Gql.SchemaDefinition<Audit>>()(Gql.schema({ query: either }), true)
 is<Gql.ObjectType<User, Audit, "Either">>()(Gql.object("Either", User, either), true)
 is<Gql.ObjectType<User, Audit, "Either">>()(Gql.object("Either", User, () => either), true)
+
+// ---------------------------------------------------------------------------
+// Loaders
+// ---------------------------------------------------------------------------
+
+class GetUser extends Request.TaggedClass("GetUser")<{ readonly id: string }, User | null, NotFound, Audit> {}
+declare const findUsers: RequestResolver.RequestResolver<GetUser>
+is<Effect.Effect<Cache.Cache<GetUser, User | null, NotFound, Audit>>>()(Gql.loader(findUsers), true)
+is<Effect.Effect<Cache.Cache<GetUser, User | null, NotFound, Audit>>>()(Gql.loader(findUsers, { capacity: 100 }), true)
+is<Effect.Effect<Cache.Cache<GetUser, User | null, NotFound, Audit>>>()(
+  Gql.loader(RequestResolver.make<GetUser>((entries) => Effect.sync(() => {
+    for (const entry of entries) entry.completeUnsafe(Exit.succeed(null))
+  }))),
+  true
+)
+
+class UserLoader extends Context.Service<UserLoader, Cache.Cache<GetUser, User | null, NotFound, Audit>>()("UserLoader") {}
+const loadUser = UserLoader.use((loader) => Cache.get(loader, new GetUser({ id: "1" })))
+// The services of a request reach the schema, next to the loader itself.
+const loaded = Gql.field({
+  output: UserType,
+  resolve: () => loadUser,
+  errors: (error) => {
+    is<NotFound>()(error, true)
+    return { message: error.message }
+  }
+})
+is<Gql.SchemaDefinition<UserLoader | Audit>>()(Gql.schema({ query: { loaded } }), true)
+Gql.field({
+  output: UserType,
+  // @ts-expect-error The error of a request needs `errors`, like that of any resolver.
+  resolve: () => loadUser
+})
+// Providing the loader leaves what its requests need.
+declare const loading: Gql.CompiledSchema<UserLoader | Audit>
+is<Effect.Effect<Gql.ExecutionResult, never, Audit>>()(
+  Gql.execute(loading, { document: "{ loaded { id } }" }).pipe(Effect.provideServiceEffect(UserLoader, Gql.loader(findUsers))),
+  true
+)
+// @ts-expect-error The limit is a number.
+Gql.loader(findUsers, { capacity: "all" })
 
 // ---------------------------------------------------------------------------
 // Interfaces and unions
