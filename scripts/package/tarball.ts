@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, relative } from "node:path"
+import { join, posix, relative, sep } from "node:path"
 
 type ExportTarget = string | null | { readonly [condition: string]: ExportTarget }
 
@@ -29,15 +29,9 @@ const internalWords = /^(tests?|testing|testdata|specs?|fixtures?|mocks?|snapsho
 const wordsOf = (file: string): ReadonlyArray<string> =>
   file.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2 ").split(/[^A-Za-z]+/)
 const isInternal = (file: string): boolean => wordsOf(file).some((word) => internalWords.test(word))
-/**
- * The library has no HTTP adapter yet, and must not ship one by accident.
- * The pull request that adds a supported one removes this rule. An adapter that
- * only uses web globals, such as `Response`, is refused by `check:native-effect`.
- */
-const isHttpAdapter = (file: string, text: string): boolean =>
-  file.startsWith("dist/") &&
-  (wordsOf(file).some((word) => /^https?$/i.test(word)) || importsOf(text).some((specifier) => httpModule.test(specifier)))
-const httpModule = /^(effect\/http|@effect\/platform|(node:)?http(s|2)?$)/
+/** The application chooses its server, so no file may need the one of a runtime. */
+const serverModule = /^(@effect\/platform|(node:)?http(s|2)?$)/
+const httpModule = /^effect\/http/
 /**
  * What a compiled file imports, also in a type. This searches the text, because the publish
  * job uses this file without installing a parser. It also finds an import in a comment or a
@@ -45,11 +39,25 @@ const httpModule = /^(effect\/http|@effect\/platform|(node:)?http(s|2)?$)/
  */
 const importsOf = (text: string): ReadonlyArray<string> =>
   [...text.matchAll(/\b(?:from|import)\s*\(?\s*["'`]([^"'`]+)/g)].map(([, specifier = ""]) => specifier)
+/**
+ * The files that a file of the archive loads, itself included. A type counts too, because a program that uses
+ * only the root would have to resolve it.
+ */
+const reachedFrom = (entry: string, texts: ReadonlyMap<string, string>): ReadonlySet<string> => {
+  const reached = new Set([entry])
+  for (const file of reached) {
+    for (const specifier of importsOf(texts.get(file) ?? "").filter((name) => name.startsWith("."))) {
+      const target = posix.join(posix.dirname(file), specifier)
+      reached.add(entry.endsWith(".d.ts") ? target.replace(/(\.d)?\.[jt]s$/, ".d.ts") : target)
+    }
+  }
+  return reached
+}
 /** The import paths of the library. A new one is a reviewed addition to its public API. */
-const importPaths = [".", "./package.json"]
+const importPaths = [".", "./http", "./package.json"]
 /** The Node versions that CI tests. */
 const supportedNode = "^22.18.0 || ^24.11.0 || ^26.0.0"
-const requiredFiles = ["package.json", "README.md", "LICENSE", "dist/index.js", "dist/index.d.ts"]
+const requiredFiles = ["package.json", "README.md", "LICENSE", "dist/index.js", "dist/index.d.ts", "dist/http.js", "dist/http.d.ts"]
 const credentials = [
   /_authToken|:_(auth|password)\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
@@ -88,14 +96,23 @@ export const inspectTarball = (tarball: string, checkout: string): ReadonlyArray
     // A glob would skip everything below a hidden directory.
     const files = readdirSync(root, { recursive: true, withFileTypes: true })
       .filter((entry) => !entry.isDirectory())
-      .map((entry) => relative(root, join(entry.parentPath, entry.name)))
+      .map((entry) => relative(root, join(entry.parentPath, entry.name)).replaceAll(sep, "/"))
+    const texts = new Map(files.map((file) => [file, readFileSync(join(root, file), "utf8")]))
 
-    for (const file of files) {
+    for (const [file, text] of texts) {
       if (!allowed.test(file) || isInternal(file)) problems.push(`${file} is not on the list of publishable files`)
-      const text = readFileSync(join(root, file), "utf8")
-      if (isHttpAdapter(file, text)) problems.push(`${file} belongs to an HTTP adapter, which the library does not have yet`)
+      if (file.startsWith("dist/") && importsOf(text).some((specifier) => serverModule.test(specifier))) {
+        problems.push(`${file} needs the HTTP server of one runtime`)
+      }
       if (text.includes(checkout) || localPath.test(text)) problems.push(`${file} contains a path of the machine that built it`)
       if (credentials.some((pattern) => pattern.test(text))) problems.push(`${file} looks like it contains a credential`)
+    }
+    for (const entry of ["dist/index.js", "dist/index.d.ts"]) {
+      for (const file of reachedFrom(entry, texts)) {
+        if (importsOf(texts.get(file) ?? "").some((specifier) => httpModule.test(specifier))) {
+          problems.push(`${entry} loads ${file}, which needs a module for HTTP`)
+        }
+      }
     }
     for (const file of requiredFiles) {
       if (!files.includes(file)) problems.push(`${file} is missing`)

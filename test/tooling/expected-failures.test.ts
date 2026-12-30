@@ -13,6 +13,7 @@ const runProject = (project: string, file: string, contents: string) => {
 describe("a test that is marked to fail", () => {
   it.each([
     ["contracts", "packages/graphql/test/contracts/marked.test.ts"],
+    ["http", "packages/graphql/test/http/marked.test.ts"],
     ["core-conformance", "test/conformance/core.test.ts"],
     ["reference-parity", "test/conformance/reference.test.ts"],
     ["http-conformance", "test/conformance/http.test.ts"],

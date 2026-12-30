@@ -124,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The platform package of the example needs Node 22.19.
+        # The server in the tests and the example needs Node 22.19.
         node: ["22.19.0", "26.15.1"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -141,6 +141,7 @@ jobs:
       - run: pnpm run test:core-conformance
       - run: pnpm run test:reference-parity
       - run: pnpm run test:http-conformance
+      - run: pnpm run test:http
       - run: pnpm run test:example
 
   # Runs the three conformance suites below and compares them with the list of rules.
@@ -196,7 +197,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The platform package of the example needs Node 22.19.
+        # The server in the tests and the example needs Node 22.19.
         node: ["22.19.0", "22.24.0", "24.11.0", "24.24.0", "26.0.0", "26.15.1"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -212,7 +213,8 @@ jobs:
           name: package
           path: ${{ runner.temp }}/package
       - run: pnpm run test:http-conformance
-      # Real requests to the route in examples/http, which is not part of the library.
+      # Real requests to the route of the library, and to the example that uses it.
+      - run: pnpm run test:http
       - run: pnpm run test:example
       # The commands in the README of that example, with the packed library and outside the workspace.
       - run: pnpm run check:package example --from "$RUNNER_TEMP/package"

@@ -68,7 +68,7 @@ const publicApi: ReadonlyMap<string, ReadonlyArray<string>> = new Map([[join(out
   "ResponseValue", "ScalarOptions", "ScalarType", "SchemaDefinition", "SchemaLocation", "Signature", "String", "UnionType", "Variables", "annotate", "apply", "as",
   "compile", "directive", "enum", "execute", "field", "input", "interface", "list", "loader", "mask", "nonNull", "object", "oneOf", "prepare", "property", "scalar", "schema",
   "signature", "toSDL", "union", "withDefault"
-]]])
+]], [join(output, "http.d.ts"), ["RouteOptions", "route"]]])
 
 const tsc = join(root, "node_modules/.bin/tsc")
 
@@ -82,7 +82,7 @@ const checkSource = (): string => {
     throw new Error(`Library source must be plain .ts files, found: ${unchecked.map(({ path }) => path).join(", ")}`)
   }
   const files = entries.map(({ path }) => path)
-  rejectViolations(inspectProgram({ files, entryPoints: [join(source, "index.ts")], root: source }))
+  rejectViolations(inspectProgram({ files, entryPoints: ["index.ts", "http.ts"].map((file) => join(source, file)), root: source }))
   return `${files.length} source files`
 }
 

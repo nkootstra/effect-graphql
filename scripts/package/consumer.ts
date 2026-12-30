@@ -15,7 +15,9 @@ const names = [
 
 const program = `import * as Gql from "@nkootstra/effect-graphql"
 import { enum as enumType } from "@nkootstra/effect-graphql"
-import { Context, Effect, Schema } from "effect"
+import * as GqlHttp from "@nkootstra/effect-graphql/http"
+import { Context, Effect, Layer, Schema } from "effect"
+import { HttpRouter } from "effect/http"
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 
@@ -46,6 +48,10 @@ const user = Gql.field({
 })
 const api = Gql.schema({ query: { user } })
 const needsUsers: Equal<typeof api, Gql.SchemaDefinition<Users>> = true
+const route = GqlHttp.route(api, { path: "/graphql", request: Layer.succeed(Users, { find: (id) => Effect.succeed({ id, name: "Ada" }) }) })
+const servesUsers: Equal<typeof route, Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter>> = true
+const { handler } = HttpRouter.toWebHandler(route, { disableLogger: true })
+const answer = await handler(new Request("http://localhost/graphql?query=" + encodeURIComponent("{ user(id: 1) { shout } }")))
 const wrong = Gql.schema({ query: { user: Gql.field({ output: Gql.object("Empty", User, {}), resolve: () => Effect.succeed(null) }) } })
 
 const refused = (specifier: string) =>
@@ -65,7 +71,8 @@ const outcome = {
   compiles: Effect.runSync(Effect.as(Gql.compile(api), true)),
   problem: Effect.runSync(Effect.flip(Gql.compile(wrong))).message,
   metadata: (await import(metadata, { with: { type: "json" } })).default.name,
-  http: await refused("@nkootstra/effect-graphql/http"),
+  servesUsers,
+  http: [Object.keys(GqlHttp), answer.status, await answer.json()],
   deep: await refused("@nkootstra/effect-graphql/dist/index.js"),
   graphql: await refused("graphql")
 }
@@ -80,7 +87,8 @@ const expected = {
   compiles: true,
   problem: "Empty: has no fields",
   metadata: "@nkootstra/effect-graphql",
-  http: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+  servesUsers: true,
+  http: [["route"], 200, { data: { user: { shout: "ADA" } } }],
   deep: "ERR_PACKAGE_PATH_NOT_EXPORTED",
   graphql: "ERR_MODULE_NOT_FOUND"
 }

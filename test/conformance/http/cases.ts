@@ -16,10 +16,11 @@ export interface HttpCase {
    * room. The library has to pass every case; a failure names its level.
    */
   readonly level: "must" | "should" | "policy"
-  readonly method: "GET" | "POST" | "PUT"
-  readonly query?: Readonly<Record<string, string>>
+  readonly method: "GET" | "POST" | "PUT" | "DELETE"
+  /** The parameters of the URL. A list gives a parameter more than once. */
+  readonly query?: Readonly<Record<string, string | ReadonlyArray<string>>>
   readonly headers?: Readonly<Record<string, string>>
-  readonly body?: string
+  readonly body?: string | Uint8Array<ArrayBuffer>
   readonly expected: {
     readonly status: number
     readonly headers: Readonly<Record<string, RegExp>>
@@ -56,6 +57,9 @@ const negotiation = (
   body: post("{ health }"),
   expected: { ...success, headers }
 })
+
+/** Nothing ran. */
+const refused = { headers: graphqlResponse, errors: "request", mutations: 0 } as const
 
 /** Requests larger than this must be refused before they are parsed. */
 export const bodyLimit = 10_000
@@ -303,6 +307,185 @@ export const httpCases: ReadonlyArray<HttpCase> = [
   negotiation("wildcard", "policy", "text/html, */*;q=0.1", graphqlResponse),
   negotiation("subtypeWildcard", "policy", "application/*", graphqlResponse),
   negotiation("wildcardExcluded", "must", "*/*, application/graphql-response+json;q=0", legacyResponse),
+  // The order of the entries only decides when the qualities are equal, and then the type of the specification goes first.
+  negotiation("recommended", "must", "application/graphql-response+json, application/json;q=0.9", graphqlResponse),
+  negotiation("equalQuality", "policy", "application/json, application/graphql-response+json", graphqlResponse),
+  negotiation("specificRange", "must", "application/*;q=0.2, application/json;q=0.8, */*;q=0.9", legacyResponse),
+  negotiation("letterCase", "must", "Application/JSON;Q=1", legacyResponse),
+  negotiation("charset", "must", "application/graphql-response+json; charset=utf-8, application/json;q=0.5", graphqlResponse),
+  negotiation("quotedComma", "must", `text/html;note="a, application/graphql-response+json, b", application/json`, legacyResponse),
+  // RFC 9110 does not say what to do with an entry that has mistakes. Here it counts as absent.
+  negotiation("malformedEntry", "policy", "graphql, application/graphql-response+json;q=high, ;;, application/json;q=0.1", legacyResponse),
+  ...([
+    ["everythingExcluded", "should", "*/*;q=0"],
+    ["onlyTypeExcluded", "should", "application/graphql-response+json;q=0"],
+    ["otherCharset", "should", "application/json;charset=iso-8859-1"],
+    ["onlyMalformed", "policy", "graphql"]
+  ] as const).map(([id, level, value]): HttpCase => ({
+    id: `http.accept.${id}`,
+    level,
+    method: "POST",
+    headers: { ...json, accept: value },
+    body: post("mutation { touch }"),
+    expected: { ...refused, status: 406 }
+  })),
+  {
+    // Nothing outside the body of a POST request is part of the GraphQL request.
+    id: "http.url.otherParameters",
+    level: "should",
+    method: "POST",
+    query: { trace: "1", query: "{ missing }" },
+    headers: json,
+    body: post("{ health }"),
+    expected: { ...success, headers: graphqlResponse }
+  },
+  {
+    id: "http.format.escapes",
+    level: "must",
+    method: "POST",
+    headers: json,
+    body: String.raw`{"query":"query ($text: String!) { echo(text: $text) }","variables":{"text":"\u00e9\ud83d\ude00\n\"\\\/"}}`,
+    expected: { status: 200, headers: graphqlResponse, data: { echo: `é😀\n"\\/` }, mutations: 0 }
+  },
+  ...([
+    ["charset", "application/json; charset=utf-8"],
+    ["letterCase", `Application/JSON;Charset="UTF-8"`]
+  ] as const).map(([id, contentType]): HttpCase => ({
+    id: `http.mediaType.${id}`,
+    level: "must",
+    method: "POST",
+    headers: { ...json, "content-type": contentType },
+    body: post(`{ echo(text: "é😀") }`),
+    expected: { status: 200, headers: graphqlResponse, data: { echo: "é😀" }, mutations: 0 }
+  })),
+  {
+    id: "http.mediaType.otherCharset",
+    level: "should",
+    method: "POST",
+    headers: { ...json, "content-type": "application/json; charset=iso-8859-1" },
+    body: post("mutation { touch }"),
+    expected: { ...refused, status: 415 }
+  },
+  {
+    id: "http.request.everyParameter",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: post("query A { health } query C ($text: String!) { echo(text: $text) }", { operationName: "C", variables: { text: "hi" }, extensions: { trace: true } }),
+    expected: { status: 200, headers: graphqlResponse, data: { echo: "hi" }, mutations: 0 }
+  },
+  ...([
+    ["queryType", { query: 1 }],
+    ["operationNameType", { query: "{ health }", operationName: 1 }],
+    ["extensionsType", { query: "{ health }", extensions: [] }]
+  ] as const).map(([id, envelope]): HttpCase => ({
+    id: `http.request.${id}`,
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: JSON.stringify(envelope),
+    expected: { ...refused, status: 422 }
+  })),
+  {
+    id: "http.response.aliasedError",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: post("{ a: health b: broken }"),
+    expected: { status: 294, headers: graphqlResponse, data: { a: "ok", b: null }, errors: [["b"]], mutations: 0 }
+  },
+  {
+    id: "http.validation.unusedVariable",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: post("query ($text: String) { health }"),
+    expected: { ...refused, status: 422 }
+  },
+  {
+    id: "http.validation.unusedFragment",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: post("mutation { touch } fragment F on Query { health }"),
+    expected: { ...refused, status: 422 }
+  },
+  {
+    id: "http.execution.mutations",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: post("mutation { a: touch b: touch }"),
+    expected: { status: 200, headers: graphqlResponse, data: { a: true, b: true }, mutations: 2 }
+  },
+  {
+    // The start of the text of a JSON string, then a byte that no UTF-8 text has.
+    id: "http.status.invalidUtf8",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: Uint8Array.from([...new TextEncoder().encode(`{"query":"mutation { touch } #`), 0xff, 0x22, 0x7d]),
+    expected: { ...refused, status: 400 }
+  },
+  {
+    id: "http.method.delete",
+    level: "should",
+    method: "DELETE",
+    headers: json,
+    body: post("mutation { touch }"),
+    expected: { ...refused, status: 405, headers: { ...graphqlResponse, allow: allowsPost } }
+  },
+  {
+    id: "http.get.emptyParameters",
+    level: "must",
+    method: "GET",
+    query: { query: "{ health }", operationName: "", variables: "", extensions: "" },
+    headers: { accept },
+    expected: { ...success, headers: graphqlResponse }
+  },
+  {
+    // In a URL this is a name, and not the absence of one.
+    id: "http.get.operationNamedNull",
+    level: "must",
+    method: "GET",
+    query: { query: `query A { health } query null { echo(text: "null") }`, operationName: "null" },
+    headers: { accept },
+    expected: { status: 200, headers: graphqlResponse, data: { echo: "null" }, mutations: 0 }
+  },
+  {
+    id: "http.get.unicode",
+    level: "must",
+    method: "GET",
+    query: { query: "query ($text: String!) { echo(text: $text) }", variables: `{"text":"é😀 +&="}` },
+    headers: { accept },
+    expected: { status: 200, headers: graphqlResponse, data: { echo: "é😀 +&=" }, mutations: 0 }
+  },
+  {
+    id: "http.get.legacy",
+    level: "should",
+    method: "GET",
+    query: { query: "{ health }" },
+    headers: { accept: "application/json" },
+    expected: { ...success, headers: legacyResponse }
+  },
+  ...([
+    ["missingQuery", "should", 422, {}],
+    ["emptyQuery", "should", 400, { query: "" }],
+    ["syntaxError", "should", 400, { query: "{" }],
+    ["variablesNotJson", "should", 422, { query: "{ health }", variables: "{" }],
+    ["variablesType", "should", 422, { query: "{ health }", variables: "[7]" }],
+    ["variableCoercion", "should", 422, { query: "query ($text: String!) { echo(text: $text) }", variables: `{"text":1}` }],
+    // The specification does not say which of them counts, so a proxy and this server could each choose another one.
+    ["duplicateQuery", "policy", 422, { query: ["{ health }", "{ health }"] }],
+    ["duplicateVariables", "policy", 422, { query: "{ health }", variables: ["{}", "{}"] }]
+  ] as const).map(([id, level, status, query]): HttpCase => ({
+    id: `http.get.${id}`,
+    level,
+    method: "GET",
+    query,
+    headers: { accept },
+    expected: { ...refused, status }
+  })),
   {
     id: "http.accept.legacyPartialData",
     level: "should",
