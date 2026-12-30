@@ -72,7 +72,7 @@ This prints:
 | Objects, lists and the five built-in scalars | Interfaces, unions and custom scalars |
 | Merging of fields with the same response key | Fragments, directives, and introspection such as `__typename` |
 
-The whole document is checked before anything runs. The error of a feature that is not supported yet says so.
+The whole document is checked before anything runs. When a feature that is not supported yet is the reason for a refusal, the error says so. An enum value or an input object for an argument of another type is an ordinary validation error.
 
 To check a document early or run it more than once, use `prepare`. It fails with an `InvalidRequestError`, which has the errors for the client, the `phase` that found them, and `unsupported`:
 

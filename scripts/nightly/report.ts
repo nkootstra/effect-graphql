@@ -83,7 +83,7 @@ const report = {
   commits,
   versions: { pinned: pinned?.version, upstream: upstream?.version },
   upstreamPhase,
-  engines: { native: "not run: not implemented", pinned: pinned !== undefined, upstream: upstream !== undefined },
+  engines: { native: "not run", pinned: pinned !== undefined, upstream: upstream !== undefined },
   lockfile,
   standards,
   // The corpus is fixed. Generated inputs, and with them a seed, come with the native engine.
@@ -105,7 +105,7 @@ const summary = [
   "",
   `- GraphQL.js upstream ${code(commits.upstream)}, version ${code(upstream?.version ?? "unknown")}`,
   `- GraphQL.js pinned ${code(pinned?.version ?? "unknown")}`,
-  `- This repository ${code(commits.native)}. The native engine did not run, because it cannot read a query yet.`,
+  `- This repository ${code(commits.native)}. The native engine does not take part in this comparison yet.`,
   `- ${comparison.length} of ${cases.length} cases compared`,
   ...(standards ?? []).map(({ name, newest, adopted, draft }) =>
     `- ${name}: follows ${code(adopted)}, newest is ${code(newest)}, draft at ${code(draft)}`

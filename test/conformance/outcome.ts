@@ -23,7 +23,7 @@ export interface ExpectedError {
 
 export interface Outcome {
   readonly phase: Phase
-  /** Why the engine rejected the case before execution, in its own words. See `reference/reasons.json`. */
+  /** Why the engine rejected the case before execution, in its own words. See `reference/reasons.json` and `native/reasons.json`. */
   readonly reason?: string
   /** Absent when the response must not have a `data` key. `null` is a different result. */
   readonly data?: Json
@@ -59,11 +59,50 @@ export interface ConformanceCase {
 }
 
 export interface EngineReport {
-  readonly engine: "graphql-js"
+  readonly engine: "graphql-js" | "effect-graphql"
   readonly version: string
   /** The file that was loaded, to show which installation answered. */
   readonly entry: string
   readonly outcomes: Readonly<Record<string, Outcome>>
+  /** The cases that need a feature that the library does not have, with what it says about them. None of their resolvers ran. */
+  readonly refused?: Readonly<Record<string, string>>
+}
+
+/** Whether an entry of a response has no other keys than these, and extensions that are a map. */
+const isKnown = (entry: object, names: ReadonlyArray<string>): boolean =>
+  Object.entries(entry).every(([name, value]) =>
+    name === "extensions" ? typeof value === "object" && value !== null && !Array.isArray(value) : names.includes(name)
+  )
+
+const isPosition = (value: number): boolean => Number.isInteger(value) && value > 0
+
+/** Whether the path and the locations of an error have the shape that the specification gives them. */
+const hasValidPlaces = ({ locations, path }: ErrorPosition): boolean =>
+  (path === undefined || Array.isArray(path) && path.every((step) => typeof step === "string" || Number.isInteger(step) && step >= 0)) &&
+  (locations === undefined || Array.isArray(locations) && locations.length > 0 &&
+    locations.every((location) => isPosition(location?.line) && isPosition(location?.column)))
+
+/**
+ * What a client reads from the response of an engine. It throws for a response
+ * that the specification does not allow, because an outcome cannot express that
+ * and the comparison would not see it. It also throws for other keys in an
+ * error, which the specification only discourages.
+ */
+export const readResponse = (id: string, response: object): { readonly data?: Json; readonly errors: ReadonlyArray<ErrorPosition> } => {
+  const text = JSON.stringify(response)
+  const { data, errors, ...rest } = JSON.parse(text) as { readonly data?: Json; readonly errors?: ReadonlyArray<ErrorPosition & { readonly message: unknown }> }
+  const hasOnlyValidErrors = errors === undefined
+    ? data !== undefined
+    : Array.isArray(errors) && errors.length > 0 &&
+      errors.every((error) => typeof error.message === "string" && hasValidPlaces(error) && isKnown(error, ["message", "locations", "path"]))
+  if (!hasOnlyValidErrors || !isKnown(rest, [])) throw new Error(`${id} returned a malformed response: ${text}`)
+  return {
+    ...(data === undefined ? {} : { data }),
+    errors: (errors ?? []).map(({ locations, path }) => ({
+      ...(path === undefined ? {} : { path }),
+      ...(locations === undefined ? {} : { locations })
+    }))
+  }
 }
 
 /**

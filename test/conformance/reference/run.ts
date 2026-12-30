@@ -10,7 +10,7 @@ import { createRequire } from "node:module"
 import { dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 import type * as GraphQL from "graphql"
-import type { ConformanceCase, EngineReport, ErrorPosition, Json, Outcome } from "../outcome.ts"
+import { type ConformanceCase, type EngineReport, type ErrorPosition, type Json, type Outcome, readResponse } from "../outcome.ts"
 
 const [, , directory] = process.argv
 const entry = realpathSync(
@@ -92,15 +92,10 @@ const runCase = async (input: ConformanceCase): Promise<Outcome> => {
       return isObject(value) && value["$arguments"] === true ? JSON.stringify(sorted(args as Json)) : value
     }
   })
-  // An outcome cannot express these, so they would disappear from the comparison.
-  const extra = Object.keys(result).filter((key) => !["data", "errors", "extensions"].includes(key))
-  if (extra.length > 0 || result.errors?.length === 0) {
-    throw new Error(`${input.id} returned a malformed response: ${JSON.stringify(result)}`)
-  }
-  const errors = positions(result.errors ?? [])
-  return "data" in result
-    ? { phase: "execute", data: JSON.parse(JSON.stringify(result.data)) as Json, errors, calls }
-    : { phase: "request", reason: messages(result.errors ?? []), errors, calls }
+  const response = readResponse(input.id, result)
+  return "data" in response
+    ? { ...response, phase: "execute", calls }
+    : { ...response, phase: "request", reason: messages(result.errors ?? []), calls }
 }
 
 const outcomes: Record<string, Outcome> = {}

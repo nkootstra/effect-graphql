@@ -143,6 +143,20 @@ describe("variables", () => {
       expect(yield* received("query ($a: ID = 1) { echo(ids: [2, $a]) }", { a: null })).toEqual(["1:36 Argument \"ids[1]\" is required"])
     }))
 
+  it.effect("that are null fail only the field that forbids it, and the other fields complete", () =>
+    Effect.gen(function*() {
+      const field = Gql.field({
+        args: { first: withDefault(nonNull(Int), 10) },
+        output: Int,
+        resolve: (_, { first }) => Effect.succeed(first)
+      })
+      const schema = yield* Gql.compile(Gql.schema({ query: { count: field } }))
+      const document = "query ($a: Int) { bad: count(first: $a) good: count }"
+      expect(text(yield* Gql.execute(schema, { document, variables: { a: null } }))).toBe(
+        `{"errors":[{"message":"Argument \\"first\\" is required","path":["bad"],"locations":[{"line":1,"column":37}]}],"data":{"bad":null,"good":10}}`
+      )
+    }))
+
   it.effect("belong to one request, also when a resolver changes a literal or a default", () =>
     Effect.gen(function*() {
       const add = Gql.field({

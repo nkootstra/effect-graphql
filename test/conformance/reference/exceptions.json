@@ -36,5 +36,24 @@
         "Query.a"
       ]
     }
+  },
+  {
+    "case": "coercion.float.underflow",
+    "caseDigest": "df57118fc6d27098",
+    "version": "17.2.0",
+    "rule": "core/Float",
+    "reason": "GraphQL.js reads a number that is too close to zero as zero. Section 3.5.2 requires an error for a value outside the available precision.",
+    "owner": "nkootstra",
+    "expires": "2027-06-30",
+    "outcome": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"x\":0}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
   }
 ]

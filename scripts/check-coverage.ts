@@ -16,7 +16,10 @@ import {
   type Coverage,
   groups,
   reconcile,
-  type TestResult, supportPageMatches } from "./conformance/coverage.ts"
+  type Status,
+  supportPageMatches,
+  type TestResult
+} from "./conformance/coverage.ts"
 
 interface VitestReport {
   readonly testResults: ReadonlyArray<{
@@ -59,7 +62,9 @@ const coverageOnBase = (sha: string): Coverage | undefined => {
   const listed = spawnSync("git", ["ls-tree", "--name-only", sha, path], { cwd: root, encoding: "utf8" })
   if (listed.status !== 0) throw new Error(`Cannot read the base commit ${sha}\n${listed.stderr}`)
   if (listed.stdout.trim() === "") return undefined
-  return JSON.parse(spawnSync("git", ["show", `${sha}:${path}`], { cwd: root, encoding: "utf8" }).stdout) as Coverage
+  const base = JSON.parse(spawnSync("git", ["show", `${sha}:${path}`], { cwd: root, encoding: "utf8" }).stdout) as Coverage
+  // A list without `outside` is from before the library could run a case.
+  return Object.hasOwn(base, "outside") ? base : { ...base, outside: base.rules.flatMap(({ cases }) => cases.map((id) => ({ case: id, needs: "" }))) }
 }
 
 const coverage = JSON.parse(readFileSync(join(root, path), "utf8")) as Coverage
@@ -76,15 +81,18 @@ if (!supportPageMatches(readFileSync(join(root, "SUPPORT.md"), "utf8"), coverage
   problems.push(`the capability table in SUPPORT.md is out of date, expected:\n${capabilityTable(coverage)}`)
 }
 
-const supported = coverage.capabilities.filter(({ status }) => status === "supported")
+const withStatus = (status: Status): string =>
+  coverage.capabilities.filter((capability) => capability.status === status).map(({ title }) => title).join("; ") || "none"
+const undeclared = coverage.outside.filter(({ needs }) => needs.startsWith("The schema needs"))
 const covered = coverage.rules.filter(({ cases }) => cases.length > 0)
 const summary = [
   "### Conformance",
   "",
-  supported.length === 0
-    ? "**Harness only.** The native engine cannot read a query yet, so no case below ran with it."
-    : `Native engine: ${supported.map(({ title }) => title).join(", ")}.`,
+  `Supported: ${withStatus("supported")}. Partly supported: ${withStatus("partial")}.`,
   "",
+  `- ${known.corpus.length - coverage.outside.length} core cases passed with the library ("${groups.native}")`,
+  `- ${coverage.outside.length - undeclared.length} core cases have a document that the library refuses, because it uses a feature that is not supported yet`,
+  `- ${undeclared.length} core cases have a schema that its API cannot declare yet, so they did not reach the library`,
   `- ${known.corpus.length} core cases ran with the pinned GraphQL.js ("${groups.reference}")`,
   `- ${known.http.length} HTTP cases ran with a fixture server ("${groups.http}")`,
   `- ${covered.length} of ${coverage.rules.length} listed sections have a case`,
