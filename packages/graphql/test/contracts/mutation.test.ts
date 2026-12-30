@@ -78,6 +78,7 @@ describe("the root fields of a mutation", () => {
     return { mutation, trace }
   })
 
+  // With 2, the limit alone gives this order too. That case is there for a field that would wait for its own children.
   for (const concurrency of [2, 16, 1_000_000]) {
     it.effect(`start after everything below the one before has ended, with ${concurrency} resolvers at the same time`, () =>
       Effect.gen(function*() {
@@ -108,7 +109,7 @@ describe("the root fields of a mutation", () => {
       expect(yield* execute(Gql.schema({ query, mutation }), "mutation { pair { left right } }")).toEqual({ data: { pair: { left: 1, right: 1 } } })
     }))
 
-  it.effect("run one after the other when one resolver may run at a time", () =>
+  it.effect("do not wait for each other forever when one resolver may run at a time", () =>
     Effect.gen(function*() {
       const trace = makeTrace()
       const Step = Gql.object("Step", Empty, { done: Gql.field({ output: Gql.Int, resolve: () => Effect.as(trace.note("done"), 1) }) })
