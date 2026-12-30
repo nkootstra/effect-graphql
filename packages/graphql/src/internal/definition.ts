@@ -24,6 +24,10 @@ export declare const signature: unique symbol
 export declare const signatures: unique symbol
 /** Exists only in types: the name of an object or an interface, and those of the interfaces that it implements. */
 export declare const names: unique symbol
+/** Exists only in types: where a directive can be. */
+export declare const locations: unique symbol
+/** Exists only in types: the declared arguments of a directive. */
+export declare const directiveArguments: unique symbol
 
 /** What a response may say about a failed field. */
 export interface PublicError {
@@ -44,8 +48,39 @@ export type Literal =
   | { readonly kind: "List"; readonly items: ReadonlyArray<Literal> }
   | { readonly kind: "Object"; readonly fields: ReadonlyArray<{ readonly name: string; readonly value: Literal }> }
 
+/** A use of a directive on a part of the schema, with its arguments as the application gives them. */
+export interface AppliedDefinition {
+  readonly directive: DirectiveDefinition
+  readonly args: Readonly<Record<string, unknown>>
+}
+
+/** What the declaration of a part of the schema says about it. */
+export interface Annotations {
+  readonly description?: string
+  /** Why it is deprecated. */
+  readonly deprecated?: string
+  readonly applied: ReadonlyArray<AppliedDefinition>
+}
+
+interface Annotated {
+  /** Absent when there are none. */
+  readonly annotations?: Annotations
+}
+
+export interface DirectiveDefinition {
+  readonly kind: "Directive"
+  readonly name: string
+  /** Runs during compilation, so that a directive can refer to types and directives that refer to it. */
+  readonly read: () => {
+    readonly args: ReadonlyMap<string, ArgumentDefinition>
+    readonly locations: ReadonlyArray<string>
+    readonly isRepeatable: boolean
+    readonly annotations: Annotations
+  }
+}
+
 /** What the types without parts have in common. */
-interface Leaf {
+interface Leaf extends Annotated {
   readonly name: string
   readonly encode: (value: unknown) => Effect.Effect<Schema.Json, unknown>
   /** Reads a value that arrived as data, such as a variable. */
@@ -63,17 +98,20 @@ interface Leaf {
 
 export interface ScalarDefinition extends Leaf {
   readonly kind: "Scalar"
+  /** Where to read what its values are. */
+  readonly specifiedBy?: string
 }
 
 export interface EnumDefinition extends Leaf {
   readonly kind: "Enum"
   /** The names that clients see, each with the value that the application uses for it. */
   readonly values: ReadonlyArray<readonly [name: string, value: unknown]>
+  readonly valueAnnotations: ReadonlyMap<string, Annotations>
 }
 
 export type LeafDefinition = ScalarDefinition | EnumDefinition
 
-export interface ObjectDefinition<out R> {
+export interface ObjectDefinition<out R> extends Annotated {
   readonly kind: "Object"
   readonly name: string
   readonly interfaces: ReadonlyArray<InterfaceDefinition<R>>
@@ -81,7 +119,7 @@ export interface ObjectDefinition<out R> {
   readonly fields: () => FieldDeclarations<R>
 }
 
-export interface InterfaceDefinition<out R> {
+export interface InterfaceDefinition<out R> extends Annotated {
   readonly kind: "Interface"
   readonly name: string
   readonly interfaces: ReadonlyArray<InterfaceDefinition<R>>
@@ -91,7 +129,7 @@ export interface InterfaceDefinition<out R> {
 
 export type SignatureDeclarations<R> = Readonly<Record<string, { readonly [definition]: SignatureDefinition<R> }>>
 
-export interface UnionDefinition<out R> {
+export interface UnionDefinition<out R> extends Annotated {
   readonly kind: "Union"
   readonly name: string
   /** Runs during compilation, so that types can refer to each other. */
@@ -117,14 +155,16 @@ export interface NonNullDefinition<out Inner> {
   readonly inner: Inner
 }
 
-export interface QueryDefinition<out R> {
+export interface QueryDefinition<out R> extends Annotated {
   readonly kind: "Schema"
   readonly query: ObjectDefinition<R>
   /** Object types that no field refers to, because only an interface leads to them. */
   readonly types: ReadonlyArray<ObjectDefinition<R>>
+  /** The directives that clients can use, and others that the schema has without using them. */
+  readonly directives: ReadonlyArray<DirectiveDefinition>
 }
 
-export interface InputObjectDefinition {
+export interface InputObjectDefinition extends Annotated {
   readonly kind: "InputObject"
   readonly name: string
   /** Whether a value has exactly one of the fields. */
@@ -145,17 +185,21 @@ export type InputDefinition = NullableInputDefinition | NonNullDefinition<Nullab
 export type NullableInputOutputDefinition = LeafDefinition | ListDefinition<InputOutputDefinition>
 export type InputOutputDefinition = NullableInputOutputDefinition | NonNullDefinition<NullableInputOutputDefinition>
 
-/** An argument, or a field of an input object, with the value that it has when the client leaves it out. */
-export interface DefaultDefinition {
-  readonly kind: "Default"
-  readonly type: InputDefinition
-  /** As the application declares it. Compilation checks it. */
-  readonly value: unknown
+/** An argument, or a field of an input object, that has more than a type. */
+export interface PlaceDefinition<out Type extends InputDefinition = InputDefinition> extends Annotated {
+  readonly kind: "Place"
+  readonly type: Type
+  /** The value that it has when the client leaves it out, as the application declares it. Compilation checks it. */
+  readonly default?: { readonly value: unknown }
 }
-export type ArgumentDefinition = InputDefinition | DefaultDefinition
+export interface DefaultDefinition extends PlaceDefinition {
+  readonly default: { readonly value: unknown }
+}
+export type NullablePlaceDefinition = NullableInputDefinition | PlaceDefinition<NullableInputDefinition>
+export type ArgumentDefinition = InputDefinition | PlaceDefinition
 
 /** What clients see of a field. */
-export interface SignatureDefinition<out R> {
+export interface SignatureDefinition<out R> extends Annotated {
   readonly args: ReadonlyMap<string, ArgumentDefinition>
   readonly output: OutputDefinition<R>
 }

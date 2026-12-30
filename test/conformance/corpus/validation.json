@@ -2752,5 +2752,367 @@
       ],
       "calls": []
     }
+  },
+  {
+    "id": "validation.directive.unknown",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "query @no { a @no ...F @no } fragment F on Query @no { b }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 7
+            }
+          ]
+        },
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 15
+            }
+          ]
+        },
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 24
+            }
+          ]
+        },
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 50
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.directive.unknownOnVariable",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "query ($n: Int @no) { echo(n: $n) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 16
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.directive.wrongLocation",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "query @skip(if: false) { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 7
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.directive.wrongLocationFragments",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "{ ... @onField { a } ...F @onField } fragment F on Query @onField { b }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 7
+            }
+          ]
+        },
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 27
+            }
+          ]
+        },
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 58
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.directive.schemaDirective",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "{ a @deprecated }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 5
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.directive.twice",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "{ a @skip(if: true) @skip(if: false) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 5
+            },
+            {
+              "line": 1,
+              "column": 21
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.directive.missingArgument",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "{ a @include }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 5
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.directive.unknownArgument",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "{ a @once(x: 1) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 11
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.directive.wrongValue",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "{ a @many(n: \"1\") }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 14
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.directive.nullableVariable",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "query ($x: Boolean) { a @skip(if: $x) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            },
+            {
+              "line": 1,
+              "column": 35
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.directive.undefinedVariable",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "query A { a @many(n: $n) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
   }
 ]

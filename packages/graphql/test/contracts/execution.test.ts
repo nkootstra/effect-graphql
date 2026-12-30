@@ -20,7 +20,7 @@ const run = <R>(schema: Gql.SchemaDefinition<R>, selections: ReadonlyArray<Selec
 const given = (declared: Gql.Arguments, inputs: ReadonlyArray<readonly [name: string, input: unknown]>) =>
   new Map(inputs.flatMap(([name, input]) => {
     const type = declared[name]?.[definition]
-    return type === undefined ? [] : [[name, decodeArgument(trusted(new Map(), { left: 100_000 }), type.kind === "Default" ? type.type : type, 1, () => input)] as const]
+    return type === undefined ? [] : [[name, decodeArgument(trusted(new Map(), { left: 100_000 }), type.kind === "Place" ? type.type : type, 1, () => input)] as const]
   }))
 
 /** Objects compare as equal when their keys have another order, and text does not. */

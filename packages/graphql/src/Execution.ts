@@ -92,7 +92,7 @@ export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
 
   const operation = selectOperation(parsed.success, operationName ?? undefined)
   if (Result.isFailure(operation)) return yield* refuse("select", [{ message: operation.failure, offsets: [] }])
-  return { [definition]: { ...planOperation(operation.success, found.fragments, schema[definition], locate), schema } }
+  return { [definition]: { ...planOperation(operation.success, found.fragments, schema[definition].types, locate), schema } }
 })
 
 const selectOperation = ({ operations }: DocumentNode, name: string | undefined): Result.Result<OperationNode, string> => {

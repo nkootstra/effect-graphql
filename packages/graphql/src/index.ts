@@ -10,6 +10,17 @@
  *
  * @packageDocumentation
  */
+export { apply, directive } from "./Directive.ts"
+export type {
+  Annotations,
+  AppliedDirective,
+  DeprecableAnnotations,
+  DirectiveArguments,
+  DirectiveOptions,
+  DirectiveType,
+  ExecutableLocation,
+  SchemaLocation
+} from "./Directive.ts"
 export { field, mask, property, signature } from "./Field.ts"
 export type { Arguments, DecodedArguments, ErrorPolicy, Field, FieldOptions, FieldServices, FieldShape, PublicError, RecordServices, Signature } from "./Field.ts"
 export { execute, InvalidRequestError, prepare } from "./Execution.ts"
@@ -25,11 +36,12 @@ export type {
 } from "./Execution.ts"
 export { compile, InvalidSchemaError, schema } from "./Schema.ts"
 export type { CompiledSchema, CompileOptions, SchemaDefinition } from "./Schema.ts"
-export { as, Boolean, enum, Float, ID, input, Int, interface, list, nonNull, object, oneOf, scalar, String, union, withDefault } from "./Type.ts"
+export { annotate, as, Boolean, enum, Float, ID, input, Int, interface, list, nonNull, object, oneOf, scalar, String, union, withDefault } from "./Type.ts"
 export type {
   ArgumentType,
   DecodedOneOf,
   DefaultedType,
+  EnumOptions,
   EnumType,
   Implemented,
   InputObjectType,
@@ -39,6 +51,7 @@ export type {
   InterfaceType,
   Literal,
   Named,
+  NullableArgumentType,
   NullableInputOutputType,
   NullableInputType,
   NullableType,

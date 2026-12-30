@@ -8,6 +8,7 @@ import {
   groups,
   reconcile,
   type Status,
+  missingLimits,
   supportPageMatches,
   type TestResult
 } from "../../scripts/conformance/coverage.ts"
@@ -114,6 +115,17 @@ describe("the support page", () => {
     ["no table", "# Support\n"]
   ])("does not match with %s", (_name, page) => {
     expect(supportPageMatches(page, coverage)).toBe(false)
+  })
+})
+
+const limited = (limit: string): Coverage => ({ ...coverage, rules: coverage.rules.map((rule) => rule.id === "core/Names" ? { ...rule, limit } : rule) })
+
+describe("the limits of rules", () => {
+  it("have to be on the support page", () => {
+    expect(missingLimits("# Support\n\nNot in arguments.\n", limited("Not in arguments."))).toEqual([])
+    expect(missingLimits("# Support\n", limited("Not in arguments."))).toEqual(["core/Names"])
+    expect(missingLimits("# Support\n", limited(" "))).toEqual(["core/Names"])
+    expect(missingLimits("# Support\n", coverage)).toEqual([])
   })
 })
 

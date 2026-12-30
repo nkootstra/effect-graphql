@@ -1,4 +1,5 @@
 import type { Schema, Types } from "effect"
+import { type Annotations, annotationsOf, type DeprecableAnnotations } from "./Directive.ts"
 import type { Arguments, DecodedArguments, Field, FieldShape, RecordServices, Signature } from "./Field.ts"
 import {
   type accepts,
@@ -19,7 +20,9 @@ import {
   type NullableDefinition,
   type NullableInputDefinition,
   type NullableInputOutputDefinition,
+  type NullablePlaceDefinition,
   type ObjectDefinition,
+  type PlaceDefinition,
   type OutputDefinition,
   type ScalarDefinition,
   type shape,
@@ -66,6 +69,11 @@ export interface InputType<out A> extends ArgumentType<A> {
 /** An argument that has a value when a client leaves it out. */
 export interface DefaultedType<out A> extends ArgumentType<A> {
   readonly [definition]: DefaultDefinition
+}
+
+/** An argument that may be `null`, with or without annotations. */
+export interface NullableArgumentType<out A> extends ArgumentType<A | null> {
+  readonly [definition]: NullablePlaceDefinition
 }
 
 /** An input type that also accepts `null`. Pass it to `nonNull` to forbid that. */
@@ -156,7 +164,9 @@ const BooleanScalar = scalarType(scalars.Boolean)
 export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScalar as Int, StringScalar as String }
 
 /** How a custom scalar converts its values. */
-export interface ScalarOptions<A, E extends Schema.Json> {
+export interface ScalarOptions<A, E extends Schema.Json> extends Annotations<"SCALAR"> {
+  /** The URL of a text that says what the values are, for clients and tools. */
+  readonly specifiedBy?: string
   /**
    * Decodes what a client sends as JSON, and encodes what a resolver returns.
    * It may not need services, because a schema is checked before there is a
@@ -183,7 +193,16 @@ export interface ScalarOptions<A, E extends Schema.Json> {
  * the operation runs, and is an error of the field when the codec refuses it.
  */
 export const scalar = <A, E extends Schema.Json>(name: string, options: ScalarOptions<A, E>): ScalarType<A> =>
-  scalarType(scalars.customScalar(name, options.codec, options.literal))
+  scalarType({
+    ...scalars.customScalar(name, options.codec, options.literal),
+    ...(options.specifiedBy === undefined ? {} : { specifiedBy: options.specifiedBy }),
+    ...annotationsOf(options)
+  })
+
+export interface EnumOptions<Name extends string> extends Annotations<"ENUM"> {
+  /** What clients can read about each value. */
+  readonly values?: { readonly [K in Name]?: DeprecableAnnotations<"ENUM_VALUE"> }
+}
 
 /** The values of a record. For a union of records it has those of every member, and `V[keyof V]` only has what they share. */
 type ValueOf<V> = V extends unknown ? V[keyof V] : never
@@ -195,8 +214,19 @@ type ValueOf<V> = V extends unknown ? V[keyof V] : never
  * Write the record in the call. The README says why, under "Write records in
  * the call".
  */
-const enumType = <const V extends Readonly<Record<string, string | number | boolean>>>(name: string, values: V): EnumType<ValueOf<V>> => ({
-  [definition]: enumDefinition(name, values)
+const enumType = <const V extends Readonly<Record<string, string | number | boolean>>>(
+  name: string,
+  values: V,
+  options: EnumOptions<keyof V & string> = {}
+): EnumType<ValueOf<V>> => ({
+  [definition]: {
+    ...enumDefinition(name, values),
+    valueAnnotations: new Map(Object.entries<DeprecableAnnotations<"ENUM_VALUE"> | undefined>(options.values ?? {}).flatMap(([key, value]) => {
+      const { annotations } = annotationsOf(value)
+      return annotations === undefined ? [] : [[key, annotations] as const]
+    })),
+    ...annotationsOf(options)
+  }
 })
 
 export { enumType as enum }
@@ -236,8 +266,25 @@ export function list(item: { readonly [definition]: InputDefinition | OutputDefi
  * what it receives, because equal parts of one default can be the same object.
  */
 export const withDefault = <A>(type: InputType<A>, value: NoInfer<A>): DefaultedType<A> => ({
-  [definition]: { kind: "Default", type: type?.[definition], value }
+  [definition]: { kind: "Place", type: type?.[definition], default: { value } }
 })
+
+/**
+ * Describes or deprecates an argument, or a field of an input object. Give it a
+ * default first: `annotate(withDefault(type, value), { ... })`. One that a
+ * client has to give cannot be deprecated.
+ */
+export function annotate<A>(type: DefaultedType<A>, annotations: DeprecableAnnotations<"ARGUMENT_DEFINITION"> | DeprecableAnnotations<"INPUT_FIELD_DEFINITION">): DefaultedType<A>
+export function annotate<A>(type: NullableInputType<A>, annotations: DeprecableAnnotations<"ARGUMENT_DEFINITION"> | DeprecableAnnotations<"INPUT_FIELD_DEFINITION">): NullableArgumentType<A>
+export function annotate<A>(type: InputType<A>, annotations: DeprecableAnnotations<"ARGUMENT_DEFINITION"> | DeprecableAnnotations<"INPUT_FIELD_DEFINITION">): ArgumentType<A>
+export function annotate(
+  type: { readonly [definition]: ArgumentDefinition },
+  annotations: DeprecableAnnotations<"ARGUMENT_DEFINITION"> | DeprecableAnnotations<"INPUT_FIELD_DEFINITION">
+): { readonly [definition]: DefaultDefinition & PlaceDefinition<NullableInputDefinition> } {
+  const declared = type?.[definition]
+  // The signatures above say whether there is a default.
+  return { [definition]: { ...(declared?.kind === "Place" ? declared : { kind: "Place", type: declared }), ...annotationsOf(annotations) } as DefaultDefinition & PlaceDefinition<NullableInputDefinition> }
+}
 
 /**
  * An input object, for arguments and for fields of other input objects. A
@@ -251,8 +298,8 @@ export const withDefault = <A>(type: InputType<A>, value: NoInfer<A>): Defaulted
  * Write the fields in the call. The README says why, under "Write records in
  * the call".
  */
-export const input = <F extends Arguments>(name: string, fields: F | (() => F)): InputObjectType<DecodedArguments<F>> => ({
-  [definition]: { kind: "InputObject", name, isOneOf: false, fields: () => typeof fields === "function" ? fields() : fields }
+export const input = <F extends Arguments>(name: string, fields: F | (() => F), options?: Annotations<"INPUT_OBJECT">): InputObjectType<DecodedArguments<F>> => ({
+  [definition]: { kind: "InputObject", name, isOneOf: false, fields: () => typeof fields === "function" ? fields() : fields, ...annotationsOf(options) }
 })
 
 /** The value of a field that is given. TypeScript lets a record have an optional field, which the type then may not have. */
@@ -274,11 +321,12 @@ export type DecodedOneOf<F extends Arguments> = F extends unknown ? {
  * Write the fields in the call. The README says why, under "Write records in
  * the call".
  */
-export const oneOf = <F extends Readonly<Record<string, NullableInputType<unknown>>>>(
+export const oneOf = <F extends Readonly<Record<string, NullableArgumentType<unknown>>>>(
   name: string,
-  fields: F | (() => F)
+  fields: F | (() => F),
+  options?: Annotations<"INPUT_OBJECT">
 ): InputObjectType<DecodedOneOf<F>> => ({
-  [definition]: { kind: "InputObject", name, isOneOf: true, fields: () => typeof fields === "function" ? fields() : fields }
+  [definition]: { kind: "InputObject", name, isOneOf: true, fields: () => typeof fields === "function" ? fields() : fields, ...annotationsOf(options) }
 })
 
 type Fields<A> = Readonly<Record<string, Field<A, unknown>>>
@@ -357,12 +405,13 @@ export const object = <A, F extends Fields<A>, const Name extends string = strin
   name: Name,
   _domain: Schema.Schema<A>,
   fields: F | (() => F),
-  options?: { readonly implements?: I & Implemented<F, I> }
+  options?: Annotations<"OBJECT"> & { readonly implements?: I & Implemented<F, I> }
 ): ObjectType<A, RecordServices<F> | ServicesOf<I[number]>, ObjectNames<Name, InterfaceNames<I>>> => ({
   [definition]: {
     kind: "Object",
     name,
     interfaces: definitionsOf(options?.implements),
+    ...annotationsOf(options),
     fields: () => declareFields(typeof fields === "function" ? fields() : fields)
   }
 })
@@ -379,12 +428,13 @@ export const object = <A, F extends Fields<A>, const Name extends string = strin
 const interfaceType = <F extends Readonly<Record<string, Signature<unknown>>>, const Name extends string, const I extends Interfaces = []>(
   name: Name,
   fields: F | (() => F),
-  options?: { readonly implements?: I & Implemented<F, I> }
+  options?: Annotations<"INTERFACE"> & { readonly implements?: I & Implemented<F, I> }
 ): InterfaceType<InterfaceName<Name> | InterfaceNames<I>, RecordServices<F> | ServicesOf<I[number]>, F> => ({
   [definition]: {
     kind: "Interface",
     name,
     interfaces: definitionsOf(options?.implements),
+    ...annotationsOf(options),
     fields: () => (typeof fields === "function" ? fields() : fields) as SignatureDeclarations<RecordServices<F> | ServicesOf<I[number]>>
   }
 })
@@ -408,11 +458,13 @@ type NamedAs<T> = T extends unknown ? [MemberNames<T>] extends [never] ? never :
  */
 export const union = <const Name extends string, const M extends Members>(
   name: Name,
-  members: M | (() => M)
+  members: M | (() => M),
+  options?: Annotations<"UNION">
 ): UnionType<InstancesOf<M>, ServicesOf<M[number]>, Named<Name> | NamedAs<M[number]>> => ({
   [definition]: {
     kind: "Union",
     name,
+    ...annotationsOf(options),
     members: () => (typeof members === "function" ? members() : members) as ReadonlyArray<{ readonly [definition]: ObjectDefinition<ServicesOf<M[number]>> }>
   }
 })

@@ -168,11 +168,11 @@ const within = <A>(step: string | number, part: Effect.Effect<A, Found>): Effect
   Effect.mapError(part, (found) => ({ ...found, steps: { step, inside: found.steps } }))
 
 /**
- * The fields of an input object that have a value. The object of an application
+ * The fields of an input object, or the arguments of a directive, that have a value. The object of an application
  * can also have them from its class, such as a getter, or hide them, where
  * listing the object does not find them.
  */
-const fieldsOf = (value: { readonly [name: string]: unknown }, type: InputObjectPlan, direction: Direction): ReadonlyMap<string, unknown> => {
+export const fieldsOf = (value: { readonly [name: string]: unknown }, type: Pick<InputObjectPlan, "fields">, direction: Direction): ReadonlyMap<string, unknown> => {
   const hasClass = direction === "encode" && !isPlain(value)
   const names = direction === "encode" && !hasClass ? Object.getOwnPropertyNames(value) : Object.keys(value)
   const given = new Map(names.map((name) => [name, value[name]]))

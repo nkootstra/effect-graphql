@@ -2,10 +2,10 @@ import { Effect } from "effect"
 import { typeName } from "./coercion.ts"
 import type { InputDefinition, LeafDefinition } from "./definition.ts"
 import { type Budget, fieldsOf, type Fragments, type On, quote, readFragments } from "./fragments.ts"
-import type { DocumentNode, FieldNode, FragmentNode, NameNode, OperationNode, SelectionNode, SelectionSetNode, TypeNode, ValueNode, VariableDefinitionNode } from "./language/ast.ts"
+import type { DirectiveNode, DocumentNode, FieldNode, FragmentNode, NameNode, OperationNode, SelectionNode, SelectionSetNode, TypeNode, ValueNode, VariableDefinitionNode } from "./language/ast.ts"
 import type { DocumentLimits } from "./language/source.ts"
 import { absentIn } from "./record.ts"
-import { type ArgumentPlan, type CompositePlan, fieldOf, type InputObjectPlan, isComposite, namedType, type Registry, type SignaturePlan } from "./registry.ts"
+import { type ArgumentPlan, type CompositePlan, fieldOf, type InputObjectPlan, isComposite, namedType, type Registry, type SchemaPlan, type SignaturePlan } from "./registry.ts"
 import { builtInScalars } from "./scalars.ts"
 import { writtenIn } from "./literal.ts"
 
@@ -61,9 +61,9 @@ export const variableType = <R>(node: TypeNode, types: Registry<R>): InputDefini
     const item = variableType(node.item, types)
     return item && { kind: "List", item }
   }
-  const type = types.get(node.name) ?? builtInScalars.get(node.name)
-  if (type?.kind === "InputObject") return type.definition
-  return type === undefined || isComposite(type) ? undefined : type
+  const type = types.get(node.name)
+  if (type === undefined) return builtInScalars.get(node.name)
+  return isComposite(type) ? undefined : type.definition
 }
 
 /**
@@ -72,7 +72,7 @@ export const variableType = <R>(node: TypeNode, types: Registry<R>): InputDefini
  * A document that uses a feature that the library does not have is refused for
  * that alone. The other rules could not judge the rest of it.
  */
-export const validate = <R>(document: DocumentNode, types: Registry<R>, limits: Pick<DocumentLimits, "depth" | "errors" | "selections">): Violations => {
+export const validate = <R>(document: DocumentNode, { directives, types }: SchemaPlan<R>, limits: Pick<DocumentLimits, "depth" | "errors" | "selections">): Violations => {
   const violations: Array<Violation> = []
   const literals: Array<LiteralCheck> = []
   let isFull = false
@@ -128,16 +128,18 @@ export const validate = <R>(document: DocumentNode, types: Registry<R>, limits: 
   const findings: Findings = { report, check: (literal) => literals.push(literal), isFull: () => isFull }
   const names = new Map<OperationNode | FragmentNode, Groups<VariableNode>>()
   const usages = new Map<OperationNode | FragmentNode, Groups<Usage>>()
-  const checkSelections = (definition: OperationNode | FragmentNode, parent: CompositePlan<R>) => {
+  const checkDefinition = (definition: OperationNode | FragmentNode, parent: CompositePlan<R> | undefined) => {
     const used: Array<Usage> = []
-    validateSelections(definition.selectionSet, parent, { types, fragments, use: (usage) => used.push(usage) }, findings)
+    const scope: Scope<R> = { types, directives, fragments, use: (usage) => used.push(usage) }
+    validateDirectives(definition.directives, "type" in definition ? operationLocations[definition.type] : "FRAGMENT_DEFINITION", scope, findings)
+    if (parent !== undefined) validateSelections(definition.selectionSet, parent, scope, findings)
     usages.set(definition, groupBy(used, ({ hasDefault, node, type }) => `${node.name} ${typeName(type)} ${hasDefault}`))
   }
-  for (const definition of [...document.operations, ...document.fragments]) names.set(definition, groupBy(variablesIn(definition.selectionSet, report), ({ name }) => name))
+  for (const definition of [...document.operations, ...document.fragments]) names.set(definition, groupBy(variablesIn(definition, report), ({ name }) => name))
   for (const fragment of document.fragments) {
     const parent = conditionOf(fragment.typeCondition, types)
     if (parent === undefined) reportCondition(fragment.typeCondition, types, report)
-    else checkSelections(fragment, parent)
+    checkDefinition(fragment, parent)
   }
   const uses: Budget = { left: limits.selections }
   for (const operation of document.operations) {
@@ -156,8 +158,8 @@ export const validate = <R>(document: DocumentNode, types: Registry<R>, limits: 
       report(`The operations use more than ${limits.selections} fragments and variables, with fragments in place`, [])
       break
     }
-    const variables = readVariables(operation, parts?.flatMap((part) => names.get(part) ?? []), types, findings)
-    checkSelections(operation, query)
+    const variables = readVariables(operation, parts?.flatMap((part) => names.get(part) ?? []), { types, directives }, findings)
+    checkDefinition(operation, query)
     for (const part of parts ?? []) for (const same of usages.get(part)?.values() ?? []) validateUsages(same, variables, findings)
   }
   for (const { message, offsets } of conflicts.values()) report(message, offsets)
@@ -183,18 +185,15 @@ const reportUnsupported = ({ fragments, operations }: DocumentNode, report: Repo
     if (selection.kind === "Field" && isRoot && (selection.name === "__schema" || selection.name === "__type")) {
       refuse("Introspection fields", selection)
     }
-    for (const directive of selection.directives) refuse("Directives", directive)
     if (selection.kind === "FragmentSpread") return
     for (const child of selection.selectionSet?.selections ?? []) visit(child, isRoot && selection.kind === "InlineFragment")
   }
   for (const operation of operations) {
-    const { directives, selectionSet, type, variables } = operation
+    const { selectionSet, type } = operation
     if (type !== "query") refuse(type === "mutation" ? "Mutations" : "Subscriptions", operation)
-    for (const directive of [...variables.flatMap((variable) => variable.directives), ...directives]) refuse("Directives", directive)
     for (const selection of selectionSet.selections) visit(selection, true)
   }
-  for (const { directives, selectionSet, typeCondition } of fragments) {
-    for (const directive of directives) refuse("Directives", directive)
+  for (const { selectionSet, typeCondition } of fragments) {
     for (const selection of selectionSet.selections) visit(selection, typeCondition.text === "Query")
   }
 }
@@ -225,16 +224,21 @@ interface Usage {
 }
 
 /** The variables in all arguments, also those of fields that do not exist. Reports the objects that have a field more than once. */
-const variablesIn = (selectionSet: SelectionSetNode, report: Report): ReadonlyArray<VariableNode> => {
+const variablesIn = (definition: OperationNode | FragmentNode, report: Report): ReadonlyArray<VariableNode> => {
   const found: Array<VariableNode> = []
+  const visitArguments = (nodes: ReadonlyArray<Pick<DirectiveNode, "arguments">>) => {
+    for (const node of nodes) for (const { value } of node.arguments) visitValue(value, (variable) => found.push(variable), report)
+  }
   const visit = ({ selections }: SelectionSetNode) => {
     for (const selection of selections) {
+      if (selection.kind === "Field") visitArguments([selection])
+      visitArguments(selection.directives)
       if (selection.kind === "FragmentSpread") continue
-      if (selection.kind === "Field") for (const { value } of selection.arguments) visitValue(value, (node) => found.push(node), report)
       if (selection.selectionSet !== undefined) visit(selection.selectionSet)
     }
   }
-  visit(selectionSet)
+  visitArguments(definition.directives)
+  visit(definition.selectionSet)
   return found
 }
 
@@ -249,7 +253,7 @@ const visitValue = (value: ValueNode, onVariable: (node: VariableNode) => void, 
 }
 
 /** `used` has the variables of each part of the operation by name. It is absent when the parts are not known. */
-const readVariables = <R>(operation: OperationNode, used: ReadonlyArray<Groups<VariableNode>> | undefined, types: Registry<R>, findings: Findings): Variables => {
+const readVariables = <R>(operation: OperationNode, used: ReadonlyArray<Groups<VariableNode>> | undefined, { directives, types }: Pick<Scope<R>, "types" | "directives">, findings: Findings): Variables => {
   const { report } = findings
   const variables = new Map<string, Variable>()
   for (const [name, nodes] of groupBy(operation.variables, (variable) => variable.name)) {
@@ -259,6 +263,8 @@ const readVariables = <R>(operation: OperationNode, used: ReadonlyArray<Groups<V
       if (type === undefined) reportVariableType(node, types, report)
       else if (node.defaultValue !== undefined) validateValue(node.defaultValue, type, { types }, findings)
       if (node.defaultValue !== undefined) visitValue(node.defaultValue, () => {}, report)
+      for (const { arguments: args } of node.directives) for (const { value } of args) visitValue(value, () => {}, report)
+      validateDirectives(node.directives, "VARIABLE_DEFINITION", { types, directives }, findings)
       if (node === nodes[0]) variables.set(name, { node, type })
     }
   }
@@ -318,8 +324,29 @@ const reportCondition = <R>({ offset, text }: NameNode, types: Registry<R>, repo
 /** Where a selection or a value is. */
 interface Scope<R> {
   readonly types: Registry<R>
+  readonly directives: SchemaPlan<R>["directives"]
   readonly fragments: Fragments
   readonly use: (usage: Usage) => void
+}
+
+const operationLocations = { query: "QUERY", mutation: "MUTATION", subscription: "SUBSCRIPTION" } as const
+
+/** Checks the directives at one place. */
+const validateDirectives = <R>(nodes: ReadonlyArray<DirectiveNode>, location: string, scope: ValueScope<R> & Pick<Scope<R>, "directives">, findings: Findings) => {
+  const { report } = findings
+  for (const [name, same] of groupBy(nodes, (node) => node.name)) {
+    const place = quote(`@${name}`)
+    const directive = scope.directives.get(name)
+    if (directive === undefined) {
+      for (const { offset } of same) report(`The schema has no directive ${place}`, [offset])
+      continue
+    }
+    if (same.length > 1 && !directive.isRepeatable) report(`There is more than one ${place} here, and that directive is not repeatable`, same.map(({ offset }) => offset))
+    for (const node of same) {
+      if (!directive.locations.includes(location)) report(`The directive ${place} cannot be used here, because it is not for ${location}`, [node.offset])
+      validateArguments(node, directive, place, scope, findings)
+    }
+  }
 }
 
 /** Whether a value can have both types. An interface can always be used within one that it implements, also when no object has it. */
@@ -333,6 +360,7 @@ const validateSelections = <R>(selectionSet: SelectionSetNode, parent: Composite
   const { report } = findings
   const { fragments, types } = scope
   for (const node of selectionSet.selections) {
+    validateDirectives(node.directives, node.kind === "Field" ? "FIELD" : node.kind === "FragmentSpread" ? "FRAGMENT_SPREAD" : "INLINE_FRAGMENT", scope, findings)
     if (node.kind !== "Field") {
       const condition = node.kind === "InlineFragment" ? node.typeCondition : fragments.get(node.name)?.typeCondition
       const type = condition === undefined ? parent : conditionOf(condition, types)
@@ -360,7 +388,7 @@ const validateSelections = <R>(selectionSet: SelectionSetNode, parent: Composite
   }
 }
 
-const validateArguments = <R>(node: FieldNode, field: SignaturePlan<R>, place: string, scope: ValueScope<R>, findings: Findings) => {
+const validateArguments = <R>(node: FieldNode | DirectiveNode, field: Pick<SignaturePlan<R>, "args">, place: string, scope: ValueScope<R>, findings: Findings) => {
   const { report } = findings
   const given = groupBy(node.arguments, ({ name }) => name)
   for (const [name, nodes] of given) {
@@ -405,19 +433,18 @@ const validateValue = <R>(value: ValueNode, type: InputDefinition, scope: ValueS
   }
   // One item may be written without the brackets of any number of lists.
   const named = namedType(nullable)
-  // A built-in scalar is not among the types when no field uses it.
-  const leaf = named?.kind === "InputObject" ? scope.types.get(named.name) : named
-  if (leaf === undefined || isComposite(leaf)) return
-  if (leaf.kind === "InputObject") {
-    if (value.kind === "Object") return validateInputObject(value, leaf, inside, findings)
+  if (named === undefined || isComposite(named)) return
+  if (named.kind === "InputObject") {
+    const inputObject = scope.types.get(named.name)
+    if (value.kind === "Object" && inputObject?.kind === "InputObject") return validateInputObject(value, inputObject, inside, findings)
     return report(`This is not a valid value of type ${quote(typeName(type))}`, [value.offset])
   }
   const violation = { message: `This is not a valid value of type ${quote(typeName(type))}`, offsets: [value.offset] }
-  if (leaf.acceptsLiteral === undefined) {
+  if (named.acceptsLiteral === undefined) {
     // A value with a variable in it is only complete when the operation runs.
-    if (!hasVariable(value)) check({ ...violation, type: leaf, value })
-    else if (leaf.mayAccept?.(value) === false) report(violation.message, violation.offsets)
-  } else if (!leaf.acceptsLiteral(value)) report(violation.message, violation.offsets)
+    if (!hasVariable(value)) check({ ...violation, type: named, value })
+    else if (named.mayAccept?.(value) === false) report(violation.message, violation.offsets)
+  } else if (!named.acceptsLiteral(value)) report(violation.message, violation.offsets)
 }
 
 const validateInputObject = <R>(value: ValueNode & { readonly kind: "Object" }, type: InputObjectPlan, scope: ValueScope<R>, findings: Findings) => {

@@ -405,5 +405,203 @@
       "errors": [],
       "calls": []
     }
+  },
+  {
+    "id": "schema.directive.everyLocation",
+    "schema": "directive @d(n: Int = 1) repeatable on SCALAR | OBJECT | FIELD_DEFINITION | ARGUMENT_DEFINITION | INTERFACE | UNION | ENUM | ENUM_VALUE | INPUT_OBJECT | INPUT_FIELD_DEFINITION scalar S @d @d(n: 2) enum E @d { A @d } input In @d { x: S @d } interface I @d { f(a: In @d): E @d } type O implements I @d { f(a: In): E } union U @d = O type Query { q: Int u: U }",
+    "root": {
+      "q": 1
+    },
+    "document": "{ q }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "q": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.q"
+      ]
+    }
+  },
+  {
+    "id": "schema.directive.missingArgument",
+    "schema": "directive @d(n: Int!) on ENUM enum E @d { A } type Query { q: E }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.directive.listOfOneItem",
+    "schema": "directive @d(v: [Int]) on ENUM enum E @d(v: 1) { A } type Query { q: Int e: E }",
+    "root": {
+      "q": 1
+    },
+    "document": "{ q }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "q": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.q"
+      ]
+    }
+  },
+  {
+    "id": "schema.directive.unknownArgument",
+    "schema": "directive @d on ENUM enum E @d(n: 1) { A } type Query { q: E }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.directive.twice",
+    "schema": "directive @d on ENUM enum E @d @d { A } type Query { q: E }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.directive.reservedName",
+    "schema": "directive @__d on FIELD type Query { q: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.directive.outputArgument",
+    "schema": "type A { x: Int } directive @d(a: A) on FIELD type Query { q: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.deprecated.places",
+    "schema": "enum E { A @deprecated B } input In { x: Int @deprecated y: Int! = 1 @deprecated(reason: \"Use x\") } type Query { q(e: E @deprecated, i: In): Int @deprecated old: E }",
+    "root": {
+      "q": 1
+    },
+    "document": "{ q }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "q": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.q"
+      ]
+    }
+  },
+  {
+    "id": "schema.deprecated.nullReason",
+    "schema": "type Query { q: Int @deprecated(reason: null) }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.deprecated.requiredArgument",
+    "schema": "type Query { q(n: Int! @deprecated): Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.deprecated.requiredInputField",
+    "schema": "input In { x: Int! @deprecated } type Query { q(i: In): Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.deprecated.interfaceField",
+    "schema": "interface I { f: Int @deprecated } type A implements I { f: Int @deprecated } type B implements I { f: Int } type Query { q: Int a: A b: B }",
+    "root": {
+      "q": 1
+    },
+    "document": "{ q }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "q": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.q"
+      ]
+    }
+  },
+  {
+    "id": "schema.deprecated.onlyInObject",
+    "schema": "interface I { f: Int } type A implements I { f: Int @deprecated } type Query { q: Int a: A }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.scalar.specifiedBy",
+    "schema": "scalar S @specifiedBy(url: \"https://example.com/s\") type Query { q: Int s: S }",
+    "root": {
+      "q": 1
+    },
+    "document": "{ q }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "q": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.q"
+      ]
+    }
+  },
+  {
+    "id": "schema.scalar.specifiedByNothing",
+    "schema": "scalar S @specifiedBy type Query { q: S }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.oneOf.directive",
+    "schema": "input P @oneOf { a: Int b: String } type Query { q(p: P): Int }",
+    "root": {
+      "q": 1
+    },
+    "document": "{ q }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "q": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.q"
+      ]
+    }
   }
 ]

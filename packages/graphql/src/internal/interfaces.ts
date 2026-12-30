@@ -41,7 +41,13 @@ export const checkInterfaces = <R>(
     for (const [field, signature] of expected.fields) {
       const own = type.fields.get(field)
       if (own === undefined) report(type.name, `has no field ${JSON.stringify(field)}, which ${JSON.stringify(name)} has`)
-      else checkField(`${type.name}.${field}`, own, `${name}.${field}`, signature, types, report)
+      else {
+        // Clients that only know the interface would not see it.
+        if (own.annotations?.deprecated !== undefined && signature.annotations?.deprecated === undefined) {
+          report(`${type.name}.${field}`, `is deprecated, and "${name}.${field}" is not`)
+        }
+        checkField(`${type.name}.${field}`, own, `${name}.${field}`, signature, types, report)
+      }
     }
   }
 }

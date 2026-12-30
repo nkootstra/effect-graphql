@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import { Bound, decodeArgument, decodeVariable, type InputBudget, describeProblem, type InputContext, trusted, Written } from "./coercion.ts"
 import type { InputDefinition } from "./definition.ts"
 import { fieldsOf, type Fragments } from "./fragments.ts"
-import type { FieldNode, OperationNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
+import type { FieldNode, OperationNode, SelectionNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
 import type { Problem } from "./language/source.ts"
 import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
 import type { ArgumentProblem, Location, Selection } from "./operation.ts"
@@ -40,8 +40,62 @@ export const planOperation = <R>(
     return type === undefined ? [] : [{ name, type, offset, ...(defaultValue === undefined ? {} : { defaultValue }) }]
   })
   const query = types.get("Query")
-  const bind = query?.kind === "Object" ? planSelections([operation.selectionSet], fragments, query, types, locate, makeArguments(types, locate), makeShared(), makeSizes(fragments)) : () => []
-  return { types, variables, locate, bind }
+  const planArguments = makeArguments(types, locate)
+  const share = makeShared()
+  const sizes = makeSizes(fragments)
+  const plan = (values: VariableValues) =>
+    query?.kind === "Object" ? planSelections([operation.selectionSet], { fragments, types, locate, planArguments, share, sizes, values }, query) : () => []
+  // The fields of most operations do not depend on their variables, so these are collected once.
+  const isFixed = ![operation, ...fragments.values()].some(({ selectionSet }) => hasCondition(selectionSet))
+  const fixed = isFixed ? plan(noVariables) : undefined
+  return { types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget) }
+}
+
+/** Whether a variable decides about a selection or one below it. */
+const hasCondition = ({ selections }: SelectionSetNode): boolean =>
+  selections.some((selection) =>
+    conditionsOf(selection).some(({ value }) => value.kind === "Variable")
+    || (selection.kind !== "FragmentSpread" && selection.selectionSet !== undefined && hasCondition(selection.selectionSet))
+  )
+
+interface Condition {
+  readonly name: "skip" | "include"
+  readonly value: ValueNode
+}
+
+/** Kept for each selection. A fragment can be used in many places, and a selection in it can have many other directives. */
+const conditions = new WeakMap<SelectionNode, ReadonlyArray<Condition>>()
+
+/** The arguments of `@skip` and `@include`, which have only one. */
+const conditionsOf = (selection: SelectionNode): ReadonlyArray<Condition> => {
+  const known = conditions.get(selection)
+  if (known !== undefined) return known
+  const found = selection.directives.flatMap(({ arguments: args, name }): ReadonlyArray<Condition> =>
+    name === "skip" || name === "include" ? args.map(({ value }) => ({ name, value })) : [])
+    // What `@skip` leaves out has no other condition.
+    .toSorted((one, other) => Number(one.name === "include") - Number(other.name === "include"))
+  conditions.set(selection, found)
+  return found
+}
+
+/** Whether `@skip` and `@include` let the operation read a selection. A variable with a default can still be null, which neither accepts. */
+const isRead = (selection: SelectionNode, values: VariableValues, refuse: (condition: Condition) => void): boolean =>
+  conditionsOf(selection).every((condition) => {
+    const { name, value } = condition
+    const decides = value.kind === "Variable" ? values.get(value.name)?.decoded : value.kind === "Boolean" && value.value
+    if (decides === null) refuse(condition)
+    return name === "skip" ? decides !== true : decides === true
+  })
+
+interface PlanContext<R> {
+  readonly fragments: Fragments
+  readonly types: Registry<R>
+  readonly locate: (offset: number) => Location
+  readonly planArguments: PlanArguments
+  readonly share: ShareSelections
+  readonly sizes: SizeOf
+  /** For the conditions. These are the only variables that decide what a plan has. */
+  readonly values: VariableValues
 }
 
 /** Remembers what `make` returns for each name. */
@@ -57,29 +111,33 @@ const memoized = <A>(make: (name: string) => A): (name: string) => A => {
 /** Merges fields with the same response key on one object type. Validation has checked that they ask for the same field. */
 const planSelections = <R>(
   selectionSets: ReadonlyArray<SelectionSetNode>,
-  fragments: Fragments,
+  context: PlanContext<R>,
   parent: ObjectPlan<R>,
-  types: Registry<R>,
-  locate: (offset: number) => Location,
-  planArguments: PlanArguments,
-  share: ShareSelections,
-  sizes: SizeOf,
   depth = 0,
   /** Counts what this keeps, when it belongs to a request and not to the operation. */
   count?: (size: number) => void
 ): OperationPlan["bind"] => {
+  const { fragments, locate, planArguments, share, sizes, types, values: conditionValues } = context
+  let refused: Condition | undefined
   const readGroups = () => {
     const fields = fieldsOf(selectionSets.map((node) => ({ parent, node })), fragments, (_, condition) => {
       const type = condition === undefined ? parent : types.get(condition.text)
       return isComposite(type) && type.possible.has(parent.name) ? parent : undefined
-    })
+    }, (selection) => isRead(selection, conditionValues, (condition) => {
+      refused ??= condition
+    }))
     return groupBy(fields.map(({ node }) => node), responseKeyOf)
+  }
+  const groups = readGroups()
+  if (refused !== undefined) {
+    const { name, value } = refused
+    const none: Selection = { responseKey: "", field: "", refused: { message: `The argument "if" of "@${name}" may not be null`, location: locate(value.offset) } }
+    return () => [none]
   }
   // Only errors need these. A request can have very many plans, and a document can select one field very often,
   // so a plan keeps no list of its fields and reads them again for its first error.
   let offsets: ReadonlyMap<string, ReadonlyArray<number>> | undefined
   const offsetsOf = (key: string) => (offsets ??= new Map([...readGroups()].map(([other, group]) => [other, group.map(({ offset }) => offset)]))).get(key) ?? []
-  const groups = readGroups()
   count?.([...groups.values()].reduce((sum, group) => sum + 1 + group.filter(({ selectionSet }) => selectionSet !== undefined).length, 0))
   const plans = [...groups].map(([responseKey, group]) => {
     const [{ name: field }] = group
@@ -92,7 +150,7 @@ const planSelections = <R>(
     const children = group.flatMap(({ selectionSet }) => selectionSet === undefined ? [] : [selectionSet])
     const planBelow = (name: string, countBelow?: (size: number) => void) => {
       const type = types.get(name)
-      return type?.kind === "Object" ? planSelections(children, fragments, type, types, locate, planArguments, share, sizes, depth + 1, countBelow) : () => []
+      return type?.kind === "Object" ? planSelections(children, context, type, depth + 1, countBelow) : () => []
     }
     // Every object of a response asks for this, and a document can select one field very often.
     let size: number | undefined

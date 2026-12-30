@@ -203,7 +203,7 @@ describe("interfaces and unions", () => {
   it.effect("keep no plans for the types that the values of a request had", () =>
     Effect.gen(function*() {
       const read = Effect.fn(function*(document: string) {
-        const types = (yield* Gql.compile(api))[definition]
+        const { types } = (yield* Gql.compile(api))[definition]
         const parsed = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 64, errors: 100, selections: 10_000 })
         if (Result.isFailure(parsed)) throw new Error(parsed.failure.message)
         const [operation] = parsed.success.operations
@@ -222,15 +222,16 @@ describe("interfaces and unions", () => {
         }
         return reads
       })
-      // Once for each request where the type of the value decides, and once for the operation where there is one type.
-      expect(yield* read("{ node { id } }")).toBe(3)
-      expect(yield* read("{ user { id } }")).toBe(1)
+      // Once for the operation, to look for conditions with variables. Then once for each request where the type of the
+      // value decides, and once for the operation where there is one type.
+      expect(yield* read("{ node { id } }")).toBe(1 + 3)
+      expect(yield* read("{ user { id } }")).toBe(1 + 1)
     }))
 
   it.effect("plan the same selections once for all types that can be around them", () =>
     Effect.gen(function*() {
       const document = `{ ${"related { ".repeat(7)} id ${"} ".repeat(7)} }`
-      const types = (yield* Gql.compile(related))[definition]
+      const { types } = (yield* Gql.compile(related))[definition]
       const parsed = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 64, errors: 100, selections: 10_000 })
       if (Result.isFailure(parsed)) throw new Error(parsed.failure.message)
       let reads = 0
@@ -244,19 +245,19 @@ describe("interfaces and unions", () => {
       const [operation] = parsed.success.operations
       if (operation === undefined) throw new Error("There is no operation")
       const { bind } = planOperation({ ...operation, selectionSet: counted(operation.selectionSet) }, new Map(), types, makeLocator(document))
-      // Each of the 7 levels has 2 types.
+      // Each of the 7 levels has 2 types. Looking for conditions reads the 8 selection sets too.
       expect(leavesOf(bind(new Map(), { left: 0 }))).toBe(128)
-      expect(reads).toBe(1 + 7 * 2)
+      expect(reads).toBe(8 + 1 + 7 * 2)
       // Another request does not keep them.
       expect(leavesOf(bind(new Map(), { left: 0 }))).toBe(128)
-      expect(reads).toBe(1 + 2 * 7 * 2)
+      expect(reads).toBe(8 + 1 + 2 * 7 * 2)
     }))
 
   it.effect("read the place of a field only for an error", () =>
     Effect.gen(function*() {
       const document = `{ ${"id ".repeat(100)} }`
       const schema = yield* Gql.compile(related)
-      const types = schema[definition]
+      const { types } = schema[definition]
       const parsed = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 64, errors: 100, selections: 10_000 })
       if (Result.isFailure(parsed)) throw new Error(parsed.failure.message)
       const [operation] = parsed.success.operations

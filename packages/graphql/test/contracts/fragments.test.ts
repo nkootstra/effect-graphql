@@ -229,7 +229,7 @@ describe("limits on fragments", () => {
         node: Gql.field({ output: Node, resolve: () => Effect.succeed({}) }),
         f: Gql.field({ args: { x: Any }, output: Gql.Int, resolve: () => Effect.succeed(1) })
       }))
-      const types = (yield* Gql.compile(Gql.schema({ query: { node: Gql.field({ output: Node, resolve: () => Effect.succeed({}) }) } })))[definition]
+      const { types } = (yield* Gql.compile(Gql.schema({ query: { node: Gql.field({ output: Node, resolve: () => Effect.succeed({}) }) } })))[definition]
       const document = `query ($v: Any) { ${range(100).map((index) => `n${index}: node { ...F }`).join(" ")} } fragment F on Node { f(x: [$v, $v]) }`
       const parsed = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 64, errors: 100, selections: 10_000 })
       if (Result.isFailure(parsed)) throw new Error(parsed.failure.message)

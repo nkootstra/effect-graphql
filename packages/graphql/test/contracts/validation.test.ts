@@ -242,19 +242,14 @@ describe("fields with the same response key", () => {
 
 describe("features outside the supported subset", () => {
   it.effect.each<readonly [string, ...ReadonlyArray<string>]>([
-    ["{ ...F @a ... @b { __schema { x } } } fragment F on Query @c { value @d __type(name: \"A\") { x } }", ...[
-      "1:8 Directives", "1:15 Directives", "1:20 Introspection fields", "1:59 Directives", "1:70 Directives", "1:73 Introspection fields"
-    ].map((line) => `${line} are not supported yet`)],
-    ["{ value @skip(if: true) }", "1:9 Directives are not supported yet"],
-    ["query @a { value }", "1:7 Directives are not supported yet"],
-    ["query ($a: Int @b) { value(int: $a) }", "1:16 Directives are not supported yet"],
+    ["{ ... { __schema { x } } ...F } fragment F on Query { __type(name: \"A\") { x } }", ...["1:9", "1:55"].map((place) => `${place} Introspection fields are not supported yet`)],
     ["mutation { value }", "1:1 Mutations are not supported yet"],
     ["{ value } subscription S { value }", "1:11 Subscriptions are not supported yet"],
     ["{ kind: __schema { x } }", "1:3 Introspection fields are not supported yet"],
     ["{ __schema { x } }", "1:3 Introspection fields are not supported yet"],
     ["{ __type(name: \"A\") { x } }", "1:3 Introspection fields are not supported yet"],
     // The other rules do not judge a document that uses such a feature, in any operation.
-    ["query A { missing(a: $b) } query B { value @c }", "1:44 Directives are not supported yet"]
+    ["query A { missing(a: $b) } query B { __schema { x } }", "1:38 Introspection fields are not supported yet"]
   ])("are refused as such: %s", ([text, ...lines]) =>
     Effect.gen(function*() {
       expect(yield* check(text)).toEqual({ unsupported: true, lines })
@@ -307,7 +302,7 @@ describe("limits", () => {
           reads++
           return type
         } }] as const))
-      const types = new Map([...compiled[definition]].map(([name, type]) => [
+      const types = new Map([...compiled[definition].types].map(([name, type]) => [
         name,
         type.kind === "InputObject" ? { ...type, fields: counted(type.fields) }
           : type.kind === "Object" ? { ...type, fields: new Map([...type.fields].map(([field, plan]) => [field, field === "many" ? { ...plan, args: counted(plan.args) } : plan])) }
@@ -317,7 +312,7 @@ describe("limits", () => {
         const tree = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 10, errors: 5, selections: 1_000 })
         if (Result.isFailure(tree)) throw new Error(tree.failure.message)
         reads = 0
-        expect(validate(tree.success, types, { depth: 10, errors: 5, selections: 1_000 }).violations).toHaveLength(6)
+        expect(validate(tree.success, { ...compiled[definition], types }, { depth: 10, errors: 5, selections: 1_000 }).violations).toHaveLength(6)
         // Six errors, of which the last one says that there are more. The 100 objects or fields leave out 10,000 values,
         // and each declaration is read once to know which of them are needed.
         expect(reads).toBeLessThan(300)
@@ -327,17 +322,18 @@ describe("limits", () => {
   it.effect("does not look at the fields with a default for each input object", () =>
     Effect.gen(function*() {
       const Wide = Gql.input("Wide", Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`f${index}`, Gql.withDefault(Gql.Int, 1)] as const)))
-      const types = new Map((yield* Gql.compile(Gql.schema({ query: { wide: withArguments({ all: Gql.list(Wide) }) } })))[definition])
+      const compiled = (yield* Gql.compile(Gql.schema({ query: { wide: withArguments({ all: Gql.list(Wide) }) } })))[definition]
+      const types = new Map(compiled.types)
       const plan = types.get("Wide")
       if (plan?.kind !== "InputObject") throw new Error("There is no Wide")
       let reads = 0
-      types.set("Wide", { ...plan, fields: new Map([...plan.fields].map(([name, { defaultInput = { value: 1, size: 1 }, type }]) => [name, { type, get defaultInput() {
+      types.set("Wide", { ...plan, fields: new Map([...plan.fields].map(([name, { defaultInput = { value: 1, size: 1 }, ...field }]) => [name, { ...field, get defaultInput() {
         reads++
         return defaultInput
       } }])) })
       const tree = parseDocument(`{ wide(all: [${"{} ".repeat(100)}]) }`, { bytes: 10_000, tokens: 10_000, depth: 10, errors: 5, selections: 1_000 })
       if (Result.isFailure(tree)) throw new Error(tree.failure.message)
-      expect(validate(tree.success, types, { depth: 10, errors: 5, selections: 1_000 }).violations).toEqual([])
+      expect(validate(tree.success, { ...compiled, types }, { depth: 10, errors: 5, selections: 1_000 }).violations).toEqual([])
       // Twice for each field, to know which have a default, and not for each of the 100 objects.
       expect(reads).toBeLessThanOrEqual(200)
     }))
