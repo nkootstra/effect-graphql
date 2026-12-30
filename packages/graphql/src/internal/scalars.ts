@@ -1,6 +1,7 @@
 import { Array as Arr, Cause, Effect, Predicate, Schema, SchemaTransformation, String as Text } from "effect"
 import type { decodesTo, Literal, ScalarDefinition } from "./definition.ts"
 import type { ValueNode } from "./language/ast.ts"
+import { writtenIn } from "./literal.ts"
 
 /** Remembers the type of the values that the codec decodes to. */
 export interface TypedScalar<out A> extends ScalarDefinition {
@@ -68,14 +69,36 @@ export const builtInScalars: ReadonlyMap<string, ScalarDefinition> = new Map(
 
 export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScalar as Int, StringScalar as String }
 
-/** A copy, so that a change to one of the two does not reach the other. */
-export const copyJson = (json: unknown): unknown => {
-  if (Arr.isArray(json)) return json.map(copyJson)
-  return Predicate.isObject(json) ? Object.fromEntries(Object.entries(json).map(([key, value]) => [key, copyJson(value)])) : json
+/**
+ * A copy that has plain objects and arrays only, so that a change to one of the
+ * two does not reach the other. It does not call itself, because JSON can be
+ * deeper than calls can be.
+ */
+export const copyJson = <A>(json: A): A => {
+  const root = { json }
+  const copies: Array<object> = [root]
+  // The loop also visits the copies that are added during it.
+  for (const copy of copies) {
+    for (const [key, part] of Object.entries<unknown>({ ...copy })) {
+      if (!Predicate.isObjectOrArray(part)) continue
+      const own = Arr.isArray(part) ? Array.from({ length: part.length }, (_, index): unknown => part[index]) : Object.fromEntries(Object.entries(part))
+      Reflect.set(copy, key, own)
+      copies.push(own)
+    }
+  }
+  return root.json
 }
+
+/** The JSON of literals with parts. Every use of a variable with a default has the same literal, which is read once. */
+const known = new WeakMap<Literal, unknown>()
 
 /** The JSON that a literal looks like. An enum value looks like none, and neither does an integer that a JavaScript number would round. */
 const jsonOf = (literal: Literal): unknown => {
+  if (literal.kind !== "List" && literal.kind !== "Object") return readJson(literal)
+  if (!known.has(literal)) known.set(literal, readJson(literal))
+  return known.get(literal)
+}
+const readJson = (literal: Literal): unknown => {
   switch (literal.kind) {
     case "Null":
       return null
@@ -140,9 +163,12 @@ export const customScalar = <A, E extends Schema.Json>(
       Effect.suspend(() => encode(value)).pipe(
         // Whether there is a value is not up to a scalar. The same holds for `decode`.
         Effect.filterOrFail((json): json is E => json !== null && isJson(json), () => "The codec did not return JSON"),
+        // An object can have a hidden `toJSON`, which would replace what was checked.
+        Effect.map(copyJson),
         Effect.sandbox
       ),
     decode: (input) => Effect.catchCause(Effect.suspend(() => decode(input)), refuse),
+    ...(inputOf === jsonOf ? { mayAccept: (literal: ValueNode) => jsonOf(writtenIn(literal)) !== undefined } : {}),
     decodeLiteral: (literal) =>
       Effect.suspend((): Effect.Effect<unknown, unknown> => {
         const input = inputOf(literal)

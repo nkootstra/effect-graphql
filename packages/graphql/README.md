@@ -99,7 +99,7 @@ Gql.compile(api, {
 })
 ```
 
-The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. A variable inside the literal of a scalar of your own is read by the codec once for each place that uses it.
+The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. A variable inside the literal of a scalar of your own is read by the codec once for each place that uses it. Resolvers that use the same variable can get the same object, so do not change it.
 
 ## Declare a schema
 
@@ -126,5 +126,5 @@ const joined = Gql.field({
 ```
 
 - Clients see the names of an enum, such as `ADMIN`. Resolvers return and receive the values, such as `"admin"`. TypeScript widens a literal inside `Effect.succeed` to `string`, so write `Effect.succeed("admin" as const)` there.
-- The codec of a scalar decodes what a client sends and encodes what a resolver returns. It cannot need services. A value that it refuses is an error of the request when it comes from the client, and a masked error of the field when it comes from a resolver. A literal with a variable inside, such as `{ from: $day }`, is only complete when the operation runs, so refusing that is an error of the field.
+- The codec of a scalar decodes what a client sends and encodes what a resolver returns. It cannot need services. A value that it refuses is an error of the request when it comes from the client, and a masked error of the field when it comes from a resolver. A literal with a variable inside, such as `{ from: $day }`, is only complete when the operation runs, so refusing that is an error of the field. It is still an error of the request when it has a part that no JSON looks like, such as an enum value.
 - A value that is written in the document reaches the codec as the JSON that it looks like. For another reading, such as an integer that is too large for a JavaScript number, pass `literal`: `Gql.scalar("Big", { codec: Schema.BigIntFromString, literal: (value) => value.kind === "Int" ? value.text : undefined })`.

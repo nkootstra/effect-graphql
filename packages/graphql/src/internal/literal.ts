@@ -11,6 +11,20 @@ export interface VariableValue {
 export type VariableValues = ReadonlyMap<string, VariableValue>
 export const noVariables: VariableValues = new Map()
 
+/** A default with the names of enum values as text, which is how a client sends them. */
+export const sentAs = (literal: Literal): Literal => {
+  switch (literal.kind) {
+    case "Enum":
+      return { kind: "Variable", value: literal.name }
+    case "List":
+      return { kind: "List", items: literal.items.map(sentAs) }
+    case "Object":
+      return { kind: "Object", fields: literal.fields.map(({ name, value }) => ({ name, value: sentAs(value) })) }
+    default:
+      return literal
+  }
+}
+
 /** The literal with the values of its variables. One without a value is null, or absent when it is a field of an object. */
 export const writtenIn = (literal: ValueNode, values: VariableValues = noVariables): Literal => {
   switch (literal.kind) {

@@ -283,6 +283,7 @@ const validateValue = (value: ValueNode, type: InputDefinition, scope: VariableS
   if (leaf.acceptsLiteral === undefined) {
     // A value with a variable in it is only complete when the operation runs.
     if (!hasVariable(value)) check({ ...violation, type: leaf, value })
+    else if (leaf.mayAccept?.(value) === false) report(violation.message, violation.offsets)
   } else if (!leaf.acceptsLiteral(value)) report(violation.message, violation.offsets)
 }
 

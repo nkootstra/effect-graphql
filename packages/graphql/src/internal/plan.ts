@@ -3,7 +3,7 @@ import { Bound, decodeInput, describeProblem, Written } from "./coercion.ts"
 import type { InputDefinition } from "./definition.ts"
 import type { FieldNode, OperationNode, ValueNode } from "./language/ast.ts"
 import type { Problem } from "./language/source.ts"
-import { noVariables, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
+import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
 import type { ArgumentProblem, Location, Selection } from "./operation.ts"
 import { namedType, type ObjectPlan, type Registry } from "./registry.ts"
 import { fieldsOf, groupBy, responseKeyOf, variableType } from "./validation.ts"
@@ -64,7 +64,7 @@ const planSelections = <R>(
         const argument = declaration?.args.get(name)
         // An argument with a variable that has no value counts as left out.
         if (argument === undefined || (value.kind === "Variable" && !values.has(value.name))) continue
-        // Reads the literal for each use, so that a resolver that changes its arguments changes no other use.
+        // Reads the literal for each use, so that a resolver that changes its arguments changes no other use. Only the value of a variable is shared.
         given.set(name, Effect.suspend(() => decodeInput(argument.type, inputOf(value, argument.type, values))).pipe(
           Effect.mapError(({ offset, ...problem }) => offset === undefined ? problem : { ...problem, location: locate(offset) })
         ))
@@ -106,7 +106,7 @@ export const decodeVariables = Effect.fnUntraced(function*(
           problems.push({ message: `Variable ${describeProblem(`$${name}`, problem)}`, offset })
         },
         onSuccess: (decoded) => {
-          values.set(name, { decoded, source: isDefault ? writtenIn(defaultValue) : { kind: "Variable", value: input } })
+          values.set(name, { decoded, source: isDefault ? sentAs(writtenIn(defaultValue)) : { kind: "Variable", value: input } })
         }
       })
     }

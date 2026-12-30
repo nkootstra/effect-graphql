@@ -31,7 +31,7 @@ export type Literal =
   | { readonly kind: "Boolean"; readonly value: boolean }
   | { readonly kind: "Null" }
   | { readonly kind: "Enum"; readonly name: string }
-  /** A variable inside a list or an object, with the value that the client sent. */
+  /** A variable inside a list or an object, with the value that the client sent. In a default of the variable, enum values have this kind too, with their name. */
   | { readonly kind: "Variable"; readonly value: unknown }
   | { readonly kind: "List"; readonly items: ReadonlyArray<Literal> }
   | { readonly kind: "Object"; readonly fields: ReadonlyArray<{ readonly name: string; readonly value: Literal }> }
@@ -49,6 +49,8 @@ interface Leaf {
    * application, which only `decodeLiteral` runs.
    */
   readonly acceptsLiteral?: (literal: ValueNode) => boolean
+  /** Whether a literal with variables in it can fit for some value of these. Absent when only code of the application knows. */
+  readonly mayAccept?: (literal: ValueNode) => boolean
 }
 
 export interface ScalarDefinition extends Leaf {

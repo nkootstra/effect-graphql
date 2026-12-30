@@ -208,6 +208,64 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
       expect(yield* received({ bag: Bag, other: Bag }, document, { text: "private" })).toEqual(["1:34 Argument \"bag\" is not a valid Bag"])
     }))
 
+  it.effect("refuses a literal that no value of its variables makes right, before anything runs", () =>
+    Effect.gen(function*() {
+      const document = "query ($x: Int) { echo(any: {a: RED, b: [$x, 9007199254740992]}) }"
+      expect(yield* received({ any: Any }, document, { x: 1 })).toEqual(["1:29 This is not a valid value of type \"Any\""])
+      // Only the function knows what it accepts, so it reads the literal when the variable has its value.
+      const Own = Gql.scalar("Own", { codec: Schema.Json, literal: (literal) => literal.kind === "List" && literal.items[0]?.kind === "Variable" ? "own" : undefined })
+      expect(yield* received({ own: Own }, "query ($x: Int) { echo(own: [$x]) }", { x: 1 })).toEqual({ own: "own" })
+    }))
+
+  it.effect("reads a variable the same, whether its value is sent or a default", () =>
+    Effect.gen(function*() {
+      const args = { any: Any, role: Role }
+      const document = "query ($r: Role = ADMIN, $l: [Role] = [ADMIN]) { echo(any: {r: $r, l: $l}, role: $r) }"
+      const expected = { any: { r: "ADMIN", l: ["ADMIN"] }, role: "admin" }
+      expect(yield* received(args, document)).toEqual(expected)
+      expect(yield* received(args, document, { r: "ADMIN", l: ["ADMIN"] })).toEqual(expected)
+    }))
+
+  it.effect("reads the default of a variable once, however often it is used", () =>
+    Effect.gen(function*() {
+      const seen = new Set<unknown>()
+      const field = Gql.field({
+        args: { any: Any },
+        output: Gql.Boolean,
+        resolve: (_, { any }) => Effect.sync(() => {
+          for (const item of any as ReadonlyArray<unknown>) seen.add(item)
+          return true
+        })
+      })
+      const schema = yield* Gql.compile(Gql.schema({ query: { field } }))
+      const document = `query ($x: Any = {a: [1]}) { a: field(any: [${"$x ".repeat(100)}]) b: field(any: [$x]) }`
+      expect(yield* Gql.execute(schema, { document })).toEqual({ data: { a: true, b: true } })
+      expect(seen.size).toBe(1)
+    }))
+
+  it.effect("returns plain JSON, also for an object with a hidden toJSON", () =>
+    Effect.gen(function*() {
+      const value = { public: 1 }
+      Object.defineProperty(value, "toJSON", { value: () => ({ private: 1 }) })
+      expect((yield* returning(Any, [value])).response).toEqual({ data: { value: [{ public: 1 }] } })
+    }))
+
+  it.effect("has a default as deep as JSON can be", () =>
+    Effect.gen(function*() {
+      let deep: Schema.Json = 1
+      for (let level = 0; level < 100_000; level++) deep = [deep]
+      const field = Gql.field({
+        args: { any: Gql.withDefault(Any, deep) },
+        output: Gql.Int,
+        resolve: (_, { any }) => Effect.sync(() => {
+          let levels = 0
+          for (let current = any; typeof current === "object"; current = (current as ReadonlyArray<Schema.Json>)[0] ?? null) levels++
+          return levels
+        })
+      })
+      expect(yield* Gql.execute(yield* Gql.compile(Gql.schema({ query: { field } })), { document: "{ field }" })).toEqual({ data: { field: 100_000 } })
+    }))
+
   it.effect("reads literals with its own function, when it has one", () =>
     Effect.gen(function*() {
       const seen: Array<Gql.Literal> = []
