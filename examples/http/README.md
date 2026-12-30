@@ -1,6 +1,6 @@
 # GraphQL over HTTP: an example
 
-An HTTP server with one GraphQL route, built with `effect/http` and `@nkootstra/effect-graphql`. It reuses the services of an existing application, gives each request its own services, and stops the work of a client that disconnects.
+An HTTP server with one GraphQL route, built with `effect/http` and `@nkootstra/effect-graphql`. It reuses the services of an existing application, gives each request its own services, reads users in batches, and stops the work of a client that disconnects.
 
 **This is an example and not a supported adapter. Do not use it in production.** The library itself has no HTTP support yet. [What is missing](#what-is-missing) lists what a real server needs.
 
@@ -50,6 +50,33 @@ curl http://127.0.0.1:4000/graphql \
 {"errors":[{"message":"Users can only see their own email address","path":["users",1,"email"],"locations":[{"line":1,"column":16}]}],"data":{"users":[{"name":"Ada","email":"ada@example.com"},{"name":"Grace","email":null}]}}
 ```
 
+The buddies of all users are one read of the application, and not one for each user, with status 200:
+
+```sh
+curl http://127.0.0.1:4000/graphql \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/graphql-response+json' \
+  -d '{"query":"{ users { name buddy { name } } }"}'
+```
+
+```json
+{"data":{"users":[{"name":"Ada","buddy":{"name":"Grace"}},{"name":"Grace","buddy":{"name":"Ada"}}]}}
+```
+
+Ada can rename herself, and nobody else. The two root fields run one after the other, and the second one sees what the first one wrote. This gives status 200:
+
+```sh
+curl http://127.0.0.1:4000/graphql \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/graphql-response+json' \
+  -H 'X-User-Id: 1' \
+  -d '{"query":"mutation { first: renameUser(id: 1, name: \"Ada L\") { name } second: renameUser(id: 1, name: \"Ada Lovelace\") { name buddy { buddy { name } } } }"}'
+```
+
+```json
+{"data":{"first":{"name":"Ada L"},"second":{"name":"Ada Lovelace","buddy":{"buddy":{"name":"Ada Lovelace"}}}}}
+```
+
 A query for a field that does not exist gets status 422, and runs no resolver:
 
 ```sh
@@ -89,13 +116,13 @@ npm install
 | File | Contents |
 |---|---|
 | `src/users.ts` | The application: a `Users` service and its layer. It knows nothing about GraphQL or HTTP |
-| `src/schema.ts` | The GraphQL schema over that service, and `Viewer`, the service that says who sent the request |
+| `src/schema.ts` | The GraphQL schema over that service, and two services of a request: `Viewer` says who sent it, and `UserLoader` reads users in batches |
 | `src/route.ts` | The route: it reads a request, runs it with `prepare` and `execute`, and chooses the status |
-| `src/app.ts` | The route with this schema, and the layer that reads the viewer from a header |
+| `src/app.ts` | The route with this schema, and the layers of a request: the viewer from a header, and the loader |
 | `src/main.ts` | The host: it provides the layers and a Node server, and is the only file that starts a runtime |
 
 - **Services of the application** are built once, when the server starts.
-- **Services of a request** come from the `request` layer. The route builds it in the scope of the request, so its finalizers run when the request ends.
+- **Services of a request** come from the `request` layer. The route builds it in the scope of the request, so its finalizers run when the request ends. The loader is one of these services, because it remembers what it read.
 - **A client that disconnects** interrupts the fiber of its request. That interrupts the resolvers, and runs their finalizers and those of the request layer.
 - **A body** may have 256 KiB. The server counts the bytes while they arrive, whatever `Content-Length` says, and parses nothing of a body that is larger.
 

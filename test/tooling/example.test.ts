@@ -133,7 +133,7 @@ cd ../my-api
 
   it("covers every request in the README of examples/http", () => {
     const { exchanges } = readInstructions(readFileSync(join(repositoryRoot, "examples/http/README.md"), "utf8"))
-    expect(exchanges.map(({ status }) => status)).toEqual(["200", "294", "422"])
+    expect(exchanges.map(({ status }) => status)).toEqual(["200", "294", "200", "200", "422"])
     // The HTTP specification requires this of a client. The route ignores it, so no response shows that it is missing.
     for (const { command } of exchanges) expect(command).toContain("-H 'Accept: application/graphql-response+json'")
   })

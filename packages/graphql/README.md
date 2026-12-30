@@ -188,7 +188,7 @@ None of these is a maximum that a backend can rely on. `RequestResolver.batchN` 
 
 When nothing waits for a batch any more, because its operation is interrupted or a failure made its fields useless, the loader interrupts it. That is what it adds to `RequestResolver.asCache`, where the batch goes on. `RequestResolver.withCache` is not a replacement: it remembers for all operations together, and cannot forget one key after a write. The interrupted operation ends after the batch has cleaned up, so a read that is `Effect.uninterruptible` holds it up.
 
-There is one exception. When a second operation has waited for a read of the first one, through a resolver that both share and that `RequestResolver.withCache` made, Effect lets that read go on until the backend answers, also when both operations are gone. Give the backend a deadline of its own there, with `Effect.timeout` inside the resolver.
+There is one exception. When a second lookup, mostly of another operation, has waited for a read of the first one, through a resolver that both use and that `RequestResolver.withCache` made, Effect lets that read go on until the backend answers, also when nothing waits for it any more. Such an operation does not wait for the read when it is interrupted. Give the backend a deadline of its own there, with `Effect.timeout` inside the resolver, and turn its error into one of the request. `withCache` remembers failures too, so later operations also get that error, until the key is dropped for others.
 
 ### After a write
 
@@ -210,6 +210,56 @@ const renameUser = Gql.field({
 ```
 
 The next field that asks for the user reads it again, and the other users stay in memory. `Cache.refresh` reads it at once, and `Cache.invalidateAll` forgets everything. Do this for each loader that has something of the row, also one that finds it by another key or that keeps a list of them.
+
+## Authorization
+
+The library has no rules of its own for who may see what. A resolver asks a service of the request, and fails when the answer is no:
+
+```ts
+class Viewer extends Context.Service<Viewer, { readonly id: string; readonly tenant: string }>()("app/Viewer") {}
+
+class NotAllowed extends Schema.TaggedError<NotAllowed>()("NotAllowed", {}) {}
+
+const onlyFor = (id: string) =>
+  Viewer.use((viewer) => viewer.id === id ? Effect.void : Effect.fail(new NotAllowed()))
+
+const email = Gql.field({
+  output: Gql.String,
+  resolve: (user: User) => Effect.as(onlyFor(user.id), user.email),
+  errors: () => ({ message: "Users can only see their own email address" })
+})
+
+const result = yield* Gql.execute(compiled, request).pipe(Effect.provideService(Viewer, viewer))
+```
+
+A denied field is an ordinary error of that field: it has the message of `errors` and its own path, and the other fields keep their data. `Viewer` is part of the type of the schema, so the effect of `execute` needs it, and TypeScript refuses to run that before you provide it.
+
+- **Put the check before the work.** What comes after it in the resolver does not run for a field that is denied. A write that is denied writes nothing.
+- **Make the field nullable.** Without that, one denied field makes the object that it is in null, and also what that is in, up to the first place where null is allowed.
+- **Choose what the message gives away.** An error says that there is something to see. Return null, as for something that does not exist, when that is already too much.
+- **Check each field that needs it.** A check on a root field does not hold for another field that returns the same object, and `Gql.property` has no check at all. Introspection shows all fields to everyone.
+
+### What may be in one batch
+
+A loader answers a field from memory, so a check inside its resolver does not run again for the next field. Check in the field, before `Cache.get`, or put everything that the answer depends on in the request. Two requests are the same only when all their fields are equal:
+
+```ts
+class GetInvoice extends Request.TaggedClass("GetInvoice")<{
+  readonly tenant: string
+  readonly viewer: string
+  readonly columns: string
+  readonly id: string
+}, Invoice | null, NotAllowed> {}
+
+const invoices = RequestResolver.makeGrouped({
+  key: ({ request: { columns, tenant, viewer } }: Request.Entry<GetInvoice>) => ({ columns, tenant, viewer }),
+  resolver: (entries, { columns, tenant, viewer }) => readInvoices(entries, { columns, tenant, viewer })
+})
+```
+
+`makeGrouped` starts one batch for each key, so a read never mixes tenants, viewers or sets of columns. A resolver can deny one request of a batch with `Exit.fail(new NotAllowed())`, and the others keep their result.
+
+With a loader for each operation and a resolver that remembers nothing, operations share no batch and no result, whatever is in the request. The fields above are then only for one operation that reads for more than one tenant, viewer or set of columns. They are necessary when something behind the loader is shared and remembers results, such as `RequestResolver.withCache` or a cache of your own.
 
 ## Declare a schema
 
