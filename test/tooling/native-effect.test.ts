@@ -130,6 +130,7 @@ export const values = (input: object) => Object.values(input) as ReadonlyArray<u
     ["ambient randomness", "export const f = () => Math.random()", "bypasses the Random"],
     ["code from text", `export const f = Function("return 1")`, "`Function`"],
     ["a host global", `export const f = () => fetch("https://example.com")`, "host globals belong"],
+    ["an HTTP adapter over web globals", `export const respond = (body: string) => new Response(body)`, "host globals belong"],
     ["a call that returns any", "export const count = (text: string): number => JSON.parse(text).count", "this value is `any`"],
     ["a cast that hides any", "export const read = (text: string) => JSON.parse(text) as string", "this value is `any`"],
     ["an item of any[]", "export const first = (value: unknown): number => Array.isArray(value) ? value[0] : 0", "this value is `any`"],

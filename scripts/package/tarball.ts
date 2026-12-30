@@ -25,9 +25,26 @@ interface PackedManifest {
 
 const allowed = /^(package\.json|README\.md|LICENSE|dist\/([\w-]+\/)*[\w-]+(\.[\w-]+)*\.(js|d\.ts))$/
 const internalWords = /^(tests?|testing|testdata|specs?|fixtures?|mocks?|snapshots?)$/i
-/** Whether a file is named after something internal, as in `dist/userFixtures.js` or `dist/testing/users.js`. */
-const isInternal = (file: string): boolean =>
-  file.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2 ").split(/[^A-Za-z]+/).some((word) => internalWords.test(word))
+/** The words in a path, as in `dist/userFixtures.js` or `dist/testing/users.js`. */
+const wordsOf = (file: string): ReadonlyArray<string> =>
+  file.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2 ").split(/[^A-Za-z]+/)
+const isInternal = (file: string): boolean => wordsOf(file).some((word) => internalWords.test(word))
+/**
+ * The library has no HTTP adapter yet, and must not ship one by accident.
+ * The pull request that adds a supported one removes this rule. An adapter that
+ * only uses web globals, such as `Response`, is refused by `check:native-effect`.
+ */
+const isHttpAdapter = (file: string, text: string): boolean =>
+  file.startsWith("dist/") &&
+  (wordsOf(file).some((word) => /^https?$/i.test(word)) || importsOf(text).some((specifier) => httpModule.test(specifier)))
+const httpModule = /^(effect\/http|@effect\/platform|(node:)?http(s|2)?$)/
+/**
+ * What a compiled file imports, also in a type. This searches the text, because the publish
+ * job uses this file without installing a parser. It also finds an import in a comment or a
+ * string, which is better than a missed one.
+ */
+const importsOf = (text: string): ReadonlyArray<string> =>
+  [...text.matchAll(/\b(?:from|import)\s*\(?\s*["'`]([^"'`]+)/g)].map(([, specifier = ""]) => specifier)
 /** The import paths of the library. A new one is a reviewed addition to its public API. */
 const importPaths = [".", "./package.json"]
 /** The Node versions that CI tests. */
@@ -76,6 +93,7 @@ export const inspectTarball = (tarball: string, checkout: string): ReadonlyArray
     for (const file of files) {
       if (!allowed.test(file) || isInternal(file)) problems.push(`${file} is not on the list of publishable files`)
       const text = readFileSync(join(root, file), "utf8")
+      if (isHttpAdapter(file, text)) problems.push(`${file} belongs to an HTTP adapter, which the library does not have yet`)
       if (text.includes(checkout) || localPath.test(text)) problems.push(`${file} contains a path of the machine that built it`)
       if (credentials.some((pattern) => pattern.test(text))) problems.push(`${file} looks like it contains a credential`)
     }
