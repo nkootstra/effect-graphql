@@ -1,0 +1,147 @@
+import type { EngineInput, Json } from "./outcome.ts"
+
+const schema = `
+type Query { user(id: ID, first: Int! = 2): User! users(first: Int, tags: [String!]): [User!] team: [User]! grid: [[Int!]]
+  echo(n: Int, x: Float, on: Boolean, text: String = "none", id: ID, ns: [Int], rows: [[Int!]]): String count: Int! broken: String }
+type User { id: ID! name: String score: Float! active: Boolean tags: [String!]! friends(first: Int = 1): [User!] best: User lead: User! }
+`
+interface Field {
+  readonly name: string
+  readonly args?: Readonly<Record<string, string>>
+  readonly children?: true
+}
+const echoArgs = { n: "Int", x: "Float", on: "Boolean", text: "String", id: "ID", ns: "[Int]", rows: "[[Int!]]" }
+const query: ReadonlyArray<Field> = [
+  { name: "user", args: { id: "ID", first: "Int!" }, children: true },
+  { name: "users", args: { first: "Int", tags: "[String!]" }, children: true },
+  { name: "team", children: true },
+  { name: "grid" },
+  { name: "echo", args: echoArgs },
+  { name: "echo", args: echoArgs },
+  { name: "count" },
+  { name: "broken" }
+]
+const user: ReadonlyArray<Field> = [
+  { name: "id" }, { name: "name" }, { name: "score" }, { name: "active" }, { name: "tags" },
+  { name: "friends", args: { first: "Int" }, children: true }, { name: "best", children: true }, { name: "lead", children: true }
+]
+
+/** A small generator of numbers from 0 up to 1 (mulberry32). The same seed gives the same cases on every machine. */
+const randomFrom = (seed: number): () => number => {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1)
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61)
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296
+  }
+}
+
+/** Requests that the seed decides. They have no expected result, so two engines have to agree on them. */
+export const generateCases = (seed: number, count: number): ReadonlyArray<EngineInput> => {
+  const random = randomFrom(seed)
+  const chance = (share: number): boolean => random() < share
+  const pick = <A>(items: readonly [A, ...ReadonlyArray<A>]): A => items[Math.floor(random() * items.length)] as A
+  const times = <A>(max: number, make: () => A): ReadonlyArray<A> => Array.from({ length: Math.floor(random() * (max + 1)) }, make)
+
+  const failure = { $error: "It failed" }
+  /** What a resolver returns. A small part of it is wrong for its type, or an error. */
+  const makeUser = (depth: number): Json => {
+    if (depth === 0 || chance(0.05)) return null
+    const value = (right: Json): Json => chance(0.05) ? pick<Json>([null, failure, { not: "a leaf" }]) : right
+    return {
+      id: value(pick(["1", "a b"])),
+      name: value(pick(["Ada", "", "\u{1F600}\n"])),
+      score: value(pick([0, 1.5, -2e10])),
+      active: value(chance(0.5)),
+      tags: value(times(3, () => value("tag"))),
+      friends: value(times(2, () => makeUser(depth - 1))),
+      best: value(makeUser(depth - 1)),
+      lead: value(makeUser(depth - 1))
+    }
+  }
+
+  const literalOf: Readonly<Record<string, () => readonly [literal: string, value: Json]>> = {
+    Int: () => pick([["0", 0], ["-7", -7], ["2147483647", 2147483647]]),
+    Float: () => pick([["1.5", 1.5], ["2", 2], ["-1.0e2", -100]]),
+    Boolean: () => pick([["true", true], ["false", false]]),
+    String: () => pick([[`"a"`, "a"], [`"\\u{1F600}\\n"`, "\u{1F600}\n"], [`"""\n  a\n    b\n"""`, "a\n  b"]]),
+    ID: () => pick([[`"a"`, "a"], ["12", 12]])
+  }
+  /** A value of the type, sometimes of another one, as a literal and as the JSON of a variable. */
+  const makeValue = (type: string, use: (type: string) => string | undefined): readonly [literal: string, value: Json] => {
+    if (chance(0.02)) return pick([["1.5", 1.5], ["1.0", 1], ["1e999", null], [`"x"`, "x"], ["[true]", [true]], ["3000000000", 3000000000], ["null", null]])
+    const nullable = type.replace(/!$/, "")
+    if (nullable === type && chance(0.1)) return ["null", null]
+    if (!nullable.startsWith("[") || chance(0.15)) return literalOf[nullable.replace(/[[\]!]/g, "")]?.() ?? ["null", null]
+    const items = times(3, () => {
+      const variable = chance(0.15) ? use(nullable.slice(1, -1)) : undefined
+      return variable === undefined ? makeValue(nullable.slice(1, -1), use) : [variable, null] as const
+    })
+    return [`[${items.map(([literal]) => literal).join(pick([" ", ", "]))}]`, items.map(([, value]) => value)]
+  }
+
+  const makeOperation = (name: string) => {
+    const declared: Array<string> = []
+    const variables: Record<string, Json> = {}
+    const use = (type: string): string => {
+      const variable = `v${declared.length}`
+      const optional = chance(0.15) ? type.replace(pick([/!$/, /!/]), "") : type
+      const required = !optional.endsWith("!") && chance(0.2) ? `${optional}!` : optional
+      const defaultValue = chance(0.3) ? ` = ${chance(0.1) ? "null" : makeValue(required, () => undefined)[0]}` : ""
+      declared.push(`$${variable}: ${required}${defaultValue}`)
+      // Without braces around it, a missing value stays absent and does not become null.
+      if (chance(0.85)) variables[variable] = makeValue(required, () => undefined)[1]
+      return `$${variable}`
+    }
+    const select = (fields: ReadonlyArray<Field>, depth: number): string => {
+      const chosen = times(4, () => pick(fields as readonly [Field, ...ReadonlyArray<Field>])).filter(({ children }) => depth > 0 || children === undefined)
+      const parts = chosen.map((field) => {
+        const args = Object.entries(field.args ?? {}).filter(() => chance(0.3)).map(([arg, type]) =>
+          `${arg}: ${chance(0.35) ? use(type) : makeValue(type, use)[0]}`
+        )
+        const alias = args.length > 0 ? chance(0.9) : chance(0.2)
+        const text = `${alias ? `${pick(["a", "b", "c", "d", "e", "f", "g", "h"])}: ` : ""}${field.name}${args.length > 0 ? `(${args.join(", ")})` : ""}`
+        return field.children === undefined ? text : `${text} ${select(user, depth - 1)}`
+      })
+      if (parts.length > 0 && chance(0.15)) parts.push(change(pick(parts as [string, ...Array<string>])))
+      return parts.length === 0 && chance(0.7) ? `{ ${pick(fields as readonly [Field, ...ReadonlyArray<Field>]).name} }` : `{ ${parts.join(pick([" ", "\n", ", ", " # comment\r\n"]))} }`
+    }
+    const body = select(query, 3)
+    const head = declared.length > 0 ? `query ${name}(${declared.join(", ")}) ` : name === "" ? "" : `query ${name} `
+    return { text: `${head}${body}`, variables }
+  }
+
+  /** Selects a field again, so that it has to merge, often with an argument that is a little different. */
+  const change = (text: string): string =>
+    chance(0.4) ? text : text.replace(...pick<readonly [RegExp, string]>([[/\$v0/, "$v1"], [/: (\d+)/, `: "$1"`], [/\[/, "[["], [/,[^,\]]*\]/, "]"], [/ \w+: [^\s,]+\)/, ")"]]))
+
+  /** Removes, doubles or replaces a few characters, so that most of these documents are wrong. */
+  const damage = (text: string): string => {
+    const start = Math.floor(random() * text.length)
+    const end = start + 1 + Math.floor(random() * 3)
+    return text.slice(0, start) + pick(["", text.slice(start, end).repeat(2), "}", "{", "\"", "!", "$", "9", "x", ":", "\n", "\u0007"]) + text.slice(end)
+  }
+
+  return Array.from({ length: count }, (_, index) => {
+    const operations = chance(0.1) ? [makeOperation("A"), makeOperation(pick(["B", "B", "A", ""]))] : [makeOperation(pick(["", "A"]))]
+    const text = operations.map((operation) => operation.text).join("\n")
+    const operationName = operations.length > 1 && chance(0.9) || chance(0.1) ? pick(["A", "A", "B", "B", ""]) : undefined
+    return {
+      id: `generated.${seed}.${index}`,
+      schema,
+      root: {
+        user: makeUser(3),
+        users: times(3, () => makeUser(2)),
+        team: times(3, () => makeUser(2)),
+        grid: times(3, () => pick<Json>([[1, 2], [], [3, null], null, [4, "x"]])),
+        echo: { $arguments: true },
+        count: chance(0.03) ? null : 3,
+        broken: failure
+      },
+      document: chance(0.25) ? damage(text) : text,
+      variables: Object.assign({}, ...operations.map((operation) => operation.variables)) as Readonly<Record<string, Json>>,
+      ...(operationName === undefined ? {} : { operationName })
+    }
+  })
+}

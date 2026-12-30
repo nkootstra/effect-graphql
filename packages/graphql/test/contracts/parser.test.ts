@@ -117,6 +117,7 @@ describe("the grammar", () => {
     [`"text" "text" query { a }`, "1:8 Expected a definition, found a string"],
     ["query Q() { a }", `1:9 Expected "$", found ")"`],
     ["query ($a: Int = $b) { a }", "1:18 A variable cannot be used here"],
+    ["query ($a: Int = $\") { a }", "1:27 A string has no end"],
     ["query ($a: Int = [$b]) { a }", "1:19 A variable cannot be used here"],
     ["query ($a: T = {b: $c}) { a }", "1:20 A variable cannot be used here"],
     ["query ($a: Int @d(b: $c)) { a }", "1:22 A variable cannot be used here"],

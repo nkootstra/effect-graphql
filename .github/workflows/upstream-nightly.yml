@@ -9,9 +9,17 @@ on:
         description: Optional full GraphQL.js commit SHA for replay
         required: false
         type: string
+      seed:
+        description: Optional seed of the generated cases for replay
+        required: false
+        type: string
 
 permissions:
   contents: read
+
+env:
+  # Every job makes the same cases from it, and each night gets another one.
+  SEED: ${{ inputs.seed || github.run_id }}
 
 concurrency:
   group: graphql-upstream-${{ github.ref }}
@@ -31,11 +39,19 @@ jobs:
         with:
           node-version: "24.24.0"
       - run: pnpm install --frozen-lockfile
-      - run: node scripts/nightly/run-corpus.ts --out "$RUNNER_TEMP/pinned.json" --reference pinned
+      - run: node scripts/nightly/run-corpus.ts --out "$RUNNER_TEMP/pinned.json" --engine pinned
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: result-pinned
           path: ${{ runner.temp }}/pinned.json
+          if-no-files-found: error
+          retention-days: 30
+      # After the pinned engine, so that its result stays when a case stops the library.
+      - run: node scripts/nightly/run-corpus.ts --out "$RUNNER_TEMP/native.json" --engine native
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-native
+          path: ${{ runner.temp }}/native.json
           if-no-files-found: error
           retention-days: 30
       - run: pnpm run check:coverage
@@ -62,7 +78,7 @@ jobs:
           UPSTREAM_SHA: ${{ inputs.upstream_sha }}
           WORK_DIR: ${{ runner.temp }}
       - id: adapter
-        run: node scripts/nightly/run-corpus.ts --out "$RUNNER_TEMP/upstream.json" --reference "$REFERENCE_DIR"
+        run: node scripts/nightly/run-corpus.ts --out "$RUNNER_TEMP/upstream.json" --engine "$REFERENCE_DIR"
         env:
           REFERENCE_DIR: ${{ steps.build.outputs.reference_dir }}
       - id: upload
@@ -106,6 +122,11 @@ jobs:
       - run: mkdir -p "$RUNNER_TEMP/results"
       # Each result gets its own directory, so that upstream code cannot replace the
       # baseline. The report names every missing result, so it always runs.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        with:
+          name: result-native
+          path: ${{ runner.temp }}/results/native
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: always()
         with:

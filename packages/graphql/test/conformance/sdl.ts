@@ -92,11 +92,12 @@ const scalars = { Int: Gql.Int, Float: Gql.Float, String: Gql.String, Boolean: G
 
 /**
  * Declares a schema with the public API. Its resolvers read `root`, as the
- * cases describe, and tell `onCall` that they ran.
+ * cases describe, and tell `onCall` that they ran, and for which object. What it
+ * returns gets the value of the field, and gives the value that the library gets.
  *
  * The types come from text, so TypeScript cannot know what they accept.
  */
-export const declareSchema = (text: string, root: Json, onCall: (field: string) => void): Gql.SchemaDefinition<never> => {
+export const declareSchema = (text: string, root: Json, onCall: (field: string, parent: unknown) => (value: Json) => unknown): Gql.SchemaDefinition<never> => {
   const types = readTypes(text)
   const objects = new Map<string, Gql.ObjectType<never>>()
 
@@ -119,11 +120,11 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string) 
         output: typeOf(type),
         resolve: (parent: unknown, received) =>
           Effect.suspend((): Effect.Effect<never, string> => {
-            onCall(`${parentName}.${name}`)
+            const give = onCall(`${parentName}.${name}`, parent)
             const source = parentOf(parent)
             const value = isRecord(source) ? source[name] ?? null : null
             if (isRecord(value) && typeof value["$error"] === "string") return Effect.fail(value["$error"])
-            return Effect.succeed((isRecord(value) && value["$arguments"] === true ? JSON.stringify(sorted(received as Json)) : value) as never)
+            return Effect.succeed(give(isRecord(value) && value["$arguments"] === true ? JSON.stringify(sorted(received as Json)) : value) as never)
           }),
         errors: (message) => ({ message })
       })

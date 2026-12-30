@@ -1,16 +1,17 @@
-import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest"
 import { parse } from "yaml"
+import { nightlyCases, parseSeed } from "../../scripts/nightly/cases.ts"
 import { newestEdition } from "../../scripts/nightly/editions.ts"
-import { loadCorpus } from "../conformance/corpus.ts"
-import { runReference } from "../conformance/engines.ts"
-import type { EngineReport, Outcome } from "../conformance/outcome.ts"
+import { engineLimit, runEngine, runNative, runReference } from "../conformance/engines.ts"
+import type { Complete, EngineReport, Outcome } from "../conformance/outcome.ts"
 import { copyRepository, repositoryRoot, run, temporaryDirectory, writeFiles } from "./support.ts"
 
 const upstreamSha = "a".repeat(40)
 const nativeSha = "b".repeat(40)
-const cases = loadCorpus()
+const { corpus, generated } = nightlyCases(7)
+const cases = [...corpus, ...generated]
 const standards = ["GraphQL", "GraphQL over HTTP"].map((name) => ({
   name,
   adopted: "September2026",
@@ -19,16 +20,18 @@ const standards = ["GraphQL", "GraphQL over HTTP"].map((name) => ({
 }))
 const succeeded = { BASELINE_RESULT: "success", UPSTREAM_RESULT: "success", STANDARDS_RESULT: "success" }
 const target = "execution.alias.list.nullableItem"
+let native: EngineReport
 let pinned: EngineReport
 
 beforeAll(() => {
+  native = runNative(cases)
   pinned = runReference(cases)
-})
+}, 2 * engineLimit + 10_000)
 
-const withOutcome = (id: string, change: Partial<Outcome>): EngineReport => {
-  const outcome = pinned.outcomes[id]
+const withOutcome = (id: string, change: Partial<Outcome>, report = pinned): EngineReport => {
+  const outcome = report.outcomes[id]
   if (outcome === undefined) throw new Error(`There is no case ${id}`)
-  return { ...pinned, outcomes: { ...pinned.outcomes, [id]: { ...outcome, ...change } } }
+  return { ...report, outcomes: { ...report.outcomes, [id]: { ...outcome, ...change } } }
 }
 
 /** An upstream report in which one case has these errors, of any shape. */
@@ -38,14 +41,14 @@ const withErrors = (errors: ReadonlyArray<unknown>): EngineReport =>
 /** Runs the report on the given result files. `undefined` leaves a file out. */
 const report = (files: Readonly<Record<string, unknown>> = {}, env: Readonly<Record<string, string>> = {}) => {
   const directory = temporaryDirectory()
-  const contents = { "pinned.json": pinned, "upstream.json": pinned, "standards.json": standards, ...files }
+  const contents = { "native.json": native, "pinned.json": pinned, "upstream.json": pinned, "standards.json": standards, ...files }
   writeFiles(directory, Object.fromEntries(
     Object.entries(contents).flatMap(([name, value]) => value === undefined ? [] : [[`${name.replace(".json", "")}/${name}`, JSON.stringify(value)]])
   ))
   const out = join(directory, "report.json")
   const { status, stdout, stderr } = run(repositoryRoot, process.execPath, [
     "scripts/nightly/report.ts", "--results", directory, "--out", out
-  ], { ...succeeded, UPSTREAM_SHA: upstreamSha, NATIVE_SHA: nativeSha, ...env })
+  ], { ...succeeded, SEED: "7", UPSTREAM_SHA: upstreamSha, NATIVE_SHA: nativeSha, ...env })
   if (stderr !== "") throw new Error(stderr)
   const written = JSON.parse(readFileSync(out, "utf8")) as {
     readonly status: string
@@ -54,8 +57,18 @@ const report = (files: Readonly<Record<string, unknown>> = {}, env: Readonly<Rec
   return { status, stdout, written }
 }
 
+/** The lines of the summary about one generated case, after a change of its phase in some engines. */
+const linesAfter = (id: string, ...files: ReadonlyArray<string>) => {
+  const change = { phase: "validate", errors: [{ locations: [{ line: 1, column: 1 }] }], calls: [] } as const
+  const { data: _, complete: __, ...rejected } = { ...pinned.outcomes[id], ...change }
+  const { stdout, written } = report(Object.fromEntries(files.map((file) => [file, { ...pinned, outcomes: { ...pinned.outcomes, [id]: rejected } }])))
+  expect(written.status).toBe("different")
+  return stdout.split("\n").filter((line) => line.includes("generated.7."))
+}
+const executed = () => generated.map(({ id }) => id).find((id) => pinned.outcomes[id]?.phase === "execute") ?? "none"
+
 describe("nightly report", () => {
-  it("passes when every case agrees, and says that the native engine takes no part", () => {
+  it("passes when every case agrees, and says how to repeat the comparison", () => {
     const { status, stdout, written } = report()
 
     expect(status).toBe(0)
@@ -63,11 +76,80 @@ describe("nightly report", () => {
       status: "agreed",
       commits: { native: nativeSha, upstream: upstreamSha },
       versions: { pinned: "17.2.0", upstream: "17.2.0" },
+      seed: 7,
       cases: cases.length,
+      generated: generated.length,
+      refused: native.refused,
       differing: [],
-      replay: `git checkout ${nativeSha} && pnpm install --frozen-lockfile && UPSTREAM_SHA=${upstreamSha} pnpm run nightly`
+      replay: `git checkout ${nativeSha} && pnpm install --frozen-lockfile && SEED=7 UPSTREAM_SHA=${upstreamSha} pnpm run nightly`
     })
-    expect(stdout).toContain("The native engine does not take part")
+    expect(stdout).toContain("which cannot run 27 cases")
+  })
+
+  it.each<readonly [string, () => EngineReport, string, string]>([
+    ["differs from the specification", () => withOutcome(target, { data: null }, native), target, "data: expected"],
+    ["rejects a case for another reason", () => withOutcome("validation.leaf.selection", { reason: "Oops" }, native), "validation.leaf.selection", "reason: Oops"],
+    ["refuses a case that it should run", () => ({ ...native, refused: { ...native.refused, [target]: "Not today" } }), target, "refused: Not today"],
+    ["runs a case that it should refuse", () => {
+      const { "coercion.oneOf.literal": _, ...refused } = native.refused ?? {}
+      return { ...native, refused, outcomes: { ...native.outcomes, "coercion.oneOf.literal": { phase: "execute", data: {}, errors: [], calls: [] } } }
+    }, "coercion.oneOf.literal", "expected to be refused as \"The schema needs input objects\""],
+    ["refuses a case for another feature", () => ({ ...native, refused: { ...native.refused, "coercion.oneOf.literal": "The schema needs enums" } }), "coercion.oneOf.literal", "expected to be refused as \"The schema needs input objects\", got The schema needs enums"],
+    ["differs from GraphQL.js in a generated case", () => withOutcome("generated.7.0", { phase: "schema" }, native), "generated.7.0", "with pinned: phase: schema and"],
+    ["refuses a generated case", () => ({ ...native, refused: { ...native.refused, "generated.7.0": "Not today" } }), "generated.7.0", "refused: Not today"]
+  ])("fails when the library %s", (_name, change, id, problem) => {
+    const { status, stdout, written } = report({ "native.json": change() })
+    expect(status).toBe(1)
+    expect(written.status).toBe("different")
+    expect(written.differing.map((result) => result.id)).toContain(id)
+    expect(stdout).toContain(`the library differs: \`${problem}`)
+  })
+
+  it("fails when upstream changes a generated case, and blames no other engine", () => {
+    expect(linesAfter(executed(), "upstream.json")).toEqual([`- \`${executed()}\`: upstream changed \`phase: execute and validate\``])
+  })
+
+  it.each<readonly [string, (complete: Complete) => Complete | undefined, string]>([
+    ["nothing", () => undefined, "nothing says which errors"],
+    ["something impossible", (complete) => ({ ...complete, errors: [] }), "its errors are at []"]
+  ])("blames the pinned release alone when it says %s about what is possible", (_name, change, problem) => {
+    const [id = "none", outcome] = Object.entries(pinned.outcomes).find(([, { complete }]) => complete !== undefined && complete.errors.length > 0) ?? []
+    const { complete, ...rest } = outcome ?? { calls: [], errors: [], phase: "schema" }
+    const changed = complete && change(complete)
+    const { stdout } = report({ "pinned.json": { ...pinned, outcomes: { ...pinned.outcomes, [id]: { ...rest, ...(changed && { complete: changed }) } } } })
+    const lines = stdout.split("\n").filter((line) => line.includes("generated.7."))
+    expect(lines).toEqual([expect.stringContaining(`- \`${id}\`: pinned differs from the specification: \`complete: ${problem}`)])
+    expect(lines[0]).not.toMatch(/library|upstream/)
+  })
+
+  it("names only the difference in phase when the pinned release does not run a generated case", () => {
+    expect(linesAfter(executed(), "pinned.json")).toEqual([
+      `- \`${executed()}\`: the library differs: \`with pinned: phase: execute and validate\`; upstream changed \`phase: validate and execute\``
+    ])
+  })
+
+  it.each<readonly [name: string, file: string, problem: string]>([
+    ["the library", "native.json", "the library differs: `calls: ["],
+    ["the pinned release", "pinned.json", "pinned differs from the specification: `calls: ["],
+    ["upstream", "upstream.json", "upstream differs from the specification: `calls: ["]
+  ])("fails when %s leaves out a resolver that no error could cancel, and blames no other engine", (_name, file, problem) => {
+    // The null in `grid` cannot stop the root field `count`, which ran last in both engines.
+    const id = generated.map((input) => input.id).find((key) => [native, pinned].every(({ outcomes }) => {
+      const { calls = [], data = null, errors = [] } = outcomes[key] ?? {}
+      return data !== null && calls.at(-1) === "Query.count" && errors.some(({ path = [] }) => path.length === 3 && path[2] === 1)
+    })) ?? "none"
+    const from = file === "native.json" ? native : pinned
+    const { calls = [], origins = [] } = from.outcomes[id] ?? {}
+    const { stdout } = report({ [file]: withOutcome(id, { calls: calls.slice(0, -1), origins: origins.slice(0, -1) }, from) })
+    expect(stdout.split("\n").filter((line) => line.includes("generated.7."))).toEqual([expect.stringContaining(`\`${id}\`: ${problem}`)])
+    expect(stdout.split("differs").length + stdout.split("upstream changed").length).toBe(3)
+  })
+
+  it("lists at most 50 differences in the summary, and all of them in the report", () => {
+    const { stdout, written } = report({ "upstream.json": { ...pinned, outcomes: Object.fromEntries(Object.entries(pinned.outcomes).map(([id, outcome]) => [id, { ...outcome, phase: "schema" }])) } })
+    expect(written.differing.length).toBeGreaterThan(generated.length)
+    expect(stdout.split("\n").filter((line) => line.includes("upstream changed"))).toHaveLength(50)
+    expect(stdout).toContain(`${written.differing.length - 50} more differences are in the report`)
   })
 
   it("fails on a difference and names the case, its input and both sides", () => {
@@ -87,6 +169,10 @@ describe("nightly report", () => {
 
   it.each<readonly [string, () => Readonly<Record<string, unknown>>, string]>([
     ["a missing upstream result", () => ({ "upstream.json": undefined }), "upstream.json: ENOENT"],
+    ["a missing result of the library", () => ({ "native.json": undefined }), "native.json: ENOENT"],
+    ["the result of another engine", () => ({ "native.json": pinned }), "native.json: engine is not effect-graphql"],
+    ["a case that did not run with the library", () => ({ "native.json": { ...native, outcomes: {} } }), "did not run with the native engine"],
+    ["a case that the library neither ran nor refused", () => ({ "native.json": { ...native, refused: {} } }), "did not run with the native engine"],
     ["a missing baseline", () => ({ "pinned.json": undefined }), "pinned.json: ENOENT"],
     ["a missing standards result", () => ({ "standards.json": undefined }), "standards.json: ENOENT"],
     ["an empty standards result", () => ({ "standards.json": [] }), "standards.json: it does not list each specification once"],
@@ -94,6 +180,10 @@ describe("nightly report", () => {
     ["a standards result without a draft", () => ({ "standards.json": standards.map((item) => ({ ...item, draft: "" })) }), "it has no edition and draft for GraphQL"],
     ["a malformed error path", () => ({ "upstream.json": withErrors([{ path: null }]) }), "path is not a list"],
     ["a malformed error location", () => ({ "upstream.json": withErrors([{ locations: [{ line: 0, column: 1 }] }]) }), "has an invalid location"],
+    ["a malformed origin of a call", () => ({ "upstream.json": withOutcome(target, { origins: [[-1]] }) }), "origin has an invalid index"],
+    ["a malformed list of what is possible", () => ({ "pinned.json": withOutcome(target, { complete: { data: null, needsError: [], calls: [{ call: "Query.a", path: [-1] }], errors: [] } }) }), "complete call has an invalid path"],
+    ["a possible error that makes no field null", () => ({ "pinned.json": withOutcome(target, { complete: { data: null, needsError: [], calls: [], errors: [{ path: ["a"] } as never] } }) }), "complete error path is not a list"],
+    ["a list of what is possible without data", () => ({ "pinned.json": withOutcome(target, { complete: { calls: [], errors: [] } as never }) }), "complete has no data"],
     ["a case that did not run", () => ({ "upstream.json": { ...pinned, outcomes: {} } }), "did not run with the upstream engine"],
     ["a malformed result", () => ({ "upstream.json": { ...pinned, outcomes: { [target]: { phase: "later" } } } }), "has an unknown phase"]
   ])("fails on %s", (_name, files, failure) => {
@@ -109,6 +199,17 @@ describe("nightly report", () => {
     expect(status).toBe(1)
     expect(stdout).toContain("UPSTREAM_SHA is not a full commit SHA")
     expect(stdout).toContain("Replay: not possible")
+  })
+
+  it.each(["", "7;id", "-1", "1".repeat(16)])("fails when the seed is %j", (seed) => {
+    const { status, stdout, written } = report({}, { SEED: seed })
+    expect(status).toBe(1)
+    expect(written).toMatchObject({ status: "failed", seed: null, replay: null })
+    expect(stdout).toContain("SEED is not a number")
+  })
+
+  it("reads the ID of a workflow run as a seed", () => {
+    expect(parseSeed("20599999999")).toBe(20_599_999_999)
   })
 
   it.each(["failure", "cancelled", "skipped", ""])("fails when a job ended as %j", (result) => {
@@ -158,7 +259,7 @@ describe("nightly report", () => {
     const out = join(temporaryDirectory(), "out.json")
     const { status, stderr } = run(repositoryRoot, process.execPath, ["scripts/nightly/run-corpus.ts", "--out", out])
     expect(status).toBe(1)
-    expect(stderr).toContain("--reference is required")
+    expect(stderr).toContain("--engine is required")
     expect(existsSync(out)).toBe(false)
   })
 
@@ -198,6 +299,42 @@ describe("nightly report", () => {
     expect(stdout).toContain("Injected")
     expect(stdout).not.toMatch(/^# Injected/m)
     for (const line of stdout.split("\n")) expect((line.match(/`/g) ?? []).length % 2).toBe(0)
+  })
+})
+
+describe("harness only: engine processes", () => {
+  it("gives an engine its cases as a file, which cannot block, and removes it", () => {
+    const directory = temporaryDirectory()
+    writeFiles(directory, {
+      "engine.mjs": `
+        import { fstatSync, readFileSync, writeFileSync } from "node:fs"
+        writeFileSync(process.argv[2], process.env.TMPDIR)
+        console.log(JSON.stringify({ isFile: fstatSync(0).isFile(), cases: JSON.parse(readFileSync(0, "utf8")).length }))`
+    })
+    const temporary = join(directory, "tmp")
+    mkdirSync(temporary)
+    vi.stubEnv("TMPDIR", temporary)
+    onTestFinished(() => {
+      vi.unstubAllEnvs()
+    })
+    const used = join(directory, "used")
+    expect(runEngine(join(directory, "engine.mjs"), cases, [used])).toEqual({ isFile: true, cases: cases.length })
+    expect(readFileSync(used, "utf8")).toBe(temporary)
+    expect(readdirSync(temporary)).toEqual([])
+  })
+
+  it("stops an engine at the limit, also when it handles the signal to stop", () => {
+    const directory = temporaryDirectory()
+    // With a signal that it can handle, this engine writes a file and stops by itself.
+    writeFiles(directory, {
+      "engine.mjs": `
+        import { writeFileSync } from "node:fs"
+        process.on("SIGTERM", () => { writeFileSync(process.argv[2], ""); process.exit() })
+        setInterval(() => {}, 1_000)`
+    })
+    const handled = join(directory, "handled")
+    expect(() => runEngine(join(directory, "engine.mjs"), [], [handled], 2_000)).toThrow("ETIMEDOUT")
+    expect(existsSync(handled)).toBe(false)
   })
 })
 
@@ -278,6 +415,7 @@ describe("the nightly workflow", () => {
   const text = readFileSync(join(repositoryRoot, ".github/workflows/upstream-nightly.yml"), "utf8")
   const workflow = parse(text) as {
     readonly on: { readonly schedule: unknown }
+    readonly env: unknown
     readonly permissions: unknown
     readonly jobs: Readonly<Record<string, { readonly if?: string; readonly needs?: unknown; readonly permissions?: unknown; readonly steps: ReadonlyArray<{ readonly if?: string; readonly uses?: string; readonly run?: string; readonly with?: unknown; readonly env?: unknown }> }>>
   }
@@ -291,17 +429,22 @@ describe("the nightly workflow", () => {
     expect(workflow.jobs["report"]?.needs).toEqual(["baseline", "upstream", "standards"])
     const steps = workflow.jobs["report"]?.steps ?? []
     const downloads = steps.filter(({ uses }) => uses?.startsWith("actions/download-artifact@"))
-    expect(downloads.map((step) => step.with)).toEqual(["pinned", "upstream", "standards"].map((name) => ({
+    expect(downloads.map((step) => step.with)).toEqual(["native", "pinned", "upstream", "standards"].map((name) => ({
       name: `result-${name}`,
       path: `\${{ runner.temp }}/results/${name}`
     })))
     const command = steps.findIndex((step) => step.run?.startsWith("node scripts/nightly/report.ts"))
-    expect(steps.slice(steps.findIndex((step) => step === downloads[0])).map((step) => step.if)).toEqual(Array(5).fill("always()"))
+    expect(steps.slice(steps.findIndex((step) => step === downloads[0])).map((step) => step.if)).toEqual(Array(6).fill("always()"))
     expect(steps[command]?.env).toMatchObject({
       BASELINE_RESULT: "${{ needs.baseline.result }}",
       UPSTREAM_RESULT: "${{ needs.upstream.result }}",
       STANDARDS_RESULT: "${{ needs.standards.result }}"
     })
+  })
+
+  it("gives every job the same seed", () => {
+    expect(workflow.env).toEqual({ SEED: "${{ inputs.seed || github.run_id }}" })
+    expect(text.match(/SEED/g)).toHaveLength(1)
   })
 
   it("gives upstream code neither secrets nor write access", () => {

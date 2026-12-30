@@ -10,7 +10,8 @@ import { createRequire } from "node:module"
 import { dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 import type * as GraphQL from "graphql"
-import { type ConformanceCase, type EngineReport, type ErrorPosition, type Json, type Outcome, readResponse } from "../outcome.ts"
+import { type Complete, type EngineInput, type EngineReport, type ErrorPosition, type Json, type Outcome, readResponse } from "../outcome.ts"
+import { makeRecorder } from "../recorder.ts"
 
 const [, , directory] = process.argv
 const entry = realpathSync(
@@ -62,44 +63,137 @@ const buildSchema = (text: string): GraphQL.GraphQLSchema | string => {
   return problems.length > 0 ? problems.map(({ message }) => message).join("\n") : schema
 }
 
-const runCase = async (input: ConformanceCase): Promise<Outcome> => {
-  const calls: Array<string> = []
+const runCase = async (input: EngineInput): Promise<Outcome> => {
   const schema = buildSchema(input.schema)
-  if (typeof schema === "string") return { phase: "schema", reason: schema, errors: [], calls }
+  if (typeof schema === "string") return { phase: "schema", reason: schema, errors: [], calls: [] }
 
   let document: GraphQL.DocumentNode
   try {
     document = graphql.parse(input.document ?? "")
   } catch (error) {
     if (!(error instanceof graphql.GraphQLError)) throw error
-    return { phase: "parse", reason: error.message, errors: positions([error]), calls }
+    return { phase: "parse", reason: error.message, errors: positions([error]), calls: [] }
   }
   const invalid = graphql.validate(schema, document)
   if (invalid.length > 0) {
-    return { phase: "validate", reason: messages(invalid), errors: positions(invalid), calls }
+    return { phase: "validate", reason: messages(invalid), errors: positions(invalid), calls: [] }
   }
 
-  const result = await graphql.execute({
-    schema,
-    document,
-    rootValue: input.root,
-    variableValues: input.variables,
-    operationName: input.operationName,
-    fieldResolver: (parent: unknown, args, _context, info) => {
-      calls.push(`${info.parentType.name}.${info.fieldName}`)
-      const value = isObject(parent) ? parent[info.fieldName] : undefined
-      if (isObject(value) && typeof value["$error"] === "string") throw new Error(value["$error"])
-      return isObject(value) && value["$arguments"] === true ? JSON.stringify(sorted(args as Json)) : value
+  const execute = async (executed: GraphQL.DocumentNode) => {
+    const recorder = makeRecorder()
+    const paths: Array<Complete["calls"][number]["path"]> = []
+    const returned = new Map<string, Json>()
+    const result = await graphql.execute({
+      schema,
+      document: executed,
+      rootValue: input.root,
+      variableValues: input.variables,
+      operationName: input.operationName,
+      fieldResolver: (parent: unknown, args, _context, info) => {
+        const give = recorder.onCall(`${info.parentType.name}.${info.fieldName}`, parent)
+        paths.push(pathOf(info.path))
+        const value = isObject(parent) ? parent[info.fieldName] ?? null : null
+        if (isObject(value) && typeof value["$error"] === "string") throw new Error(value["$error"])
+        const given = isObject(value) && value["$arguments"] === true ? JSON.stringify(sorted(args as Json)) : value
+        returned.set(JSON.stringify(pathOf(info.path)), given)
+        return give(given)
+      }
+    })
+    return { ...recorder.take(), paths, returned, response: readResponse(input.id, result), reason: messages(result.errors ?? []) }
+  }
+  const { calls, origins, reason, response } = await execute(document)
+  if (!("data" in response)) return { ...response, phase: "request", reason, calls }
+  const outcome: Outcome = { ...response, phase: "execute", calls, origins }
+  // A newer version may drop this experiment, so only the pinned one says what is possible.
+  if (directory !== undefined || "expected" in input) return outcome
+  const all = await execute(withoutPropagation(document))
+  const { data = null } = all.response
+  const { needsError, placeOf } = nullPlaces(schema, document, input.operationName, all.returned)
+  return {
+    ...outcome,
+    complete: {
+      data,
+      needsError: needsError(data),
+      calls: all.calls.map((call, index) => ({ call, path: all.paths[index] ?? [] })),
+      errors: all.response.errors.map((error) => {
+        if (error.path === undefined) throw new Error("An execution error has no path")
+        return { ...error, nulls: placeOf(error.path) }
+      })
     }
-  })
-  const response = readResponse(input.id, result)
-  return "data" in response
-    ? { ...response, phase: "execute", calls }
-    : { ...response, phase: "request", reason: messages(result.errors ?? []), calls }
+  }
+}
+
+const pathOf = (path: GraphQL.GraphQLResolveInfo["path"] | undefined): ReadonlyArray<string | number> =>
+  path === undefined ? [] : [...pathOf(path.prev), path.key]
+
+/**
+ * Finds the nulls that need an error, and the place that an error makes null:
+ * its own, or the first one around it that can be null. It reads the types of the selected fields, without fragments.
+ */
+const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNode, operationName: string | undefined, returned: ReadonlyMap<string, Json>) => {
+  const types = new Map<string, GraphQL.GraphQLOutputType>()
+  const info = new graphql.TypeInfo(schema)
+  const keys: Array<string> = []
+  const operation = graphql.getOperationAST(document, operationName)
+  if (operation == null) throw new Error("There is no operation to run")
+  graphql.visit(operation, graphql.visitWithTypeInfo(info, {
+    Field: {
+      enter: ({ alias, name }) => {
+        keys.push((alias ?? name).value)
+        const type = info.getType()
+        if (type != null) types.set(JSON.stringify(keys), type)
+      },
+      leave: () => {
+        keys.pop()
+      }
+    }
+  }))
+  const typeAt = (path: ReadonlyArray<string | number>): GraphQL.GraphQLOutputType => {
+    if (typeof path.at(-1) === "string") {
+      const type = types.get(JSON.stringify(path.filter((step) => typeof step === "string")))
+      if (type !== undefined) return type
+    } else if (path.length > 0) {
+      const list = graphql.getNullableType(typeAt(path.slice(0, -1)))
+      if (graphql.isListType(list)) return list.ofType
+    }
+    throw new Error(`No field gives a value at ${JSON.stringify(path)}`)
+  }
+  const isForbidden = (path: ReadonlyArray<string | number>): boolean => path.length > 0 && graphql.isNonNullType(typeAt(path))
+  /** What the resolver returned for a place, or nothing when it did not run or threw an error. */
+  const returnedAt = (path: ReadonlyArray<string | number>): Json | undefined => {
+    const step = path.at(-1)
+    if (typeof step !== "number") return returned.get(JSON.stringify(path))
+    const list = returnedAt(path.slice(0, -1))
+    return Array.isArray(list) ? (list as ReadonlyArray<Json>)[step] : undefined
+  }
+  const needsError = (value: Json, path: ReadonlyArray<string | number> = []): ReadonlyArray<ReadonlyArray<string | number>> => {
+    if (value === null) return isForbidden(path) || returnedAt(path) !== null ? [path] : []
+    if (Array.isArray(value)) return value.flatMap((item: Json, index) => needsError(item, [...path, index]))
+    return isObject(value) ? Object.entries(value).flatMap(([key, item]) => needsError(item, [...path, key])) : []
+  }
+  const placeOf = (path: ReadonlyArray<string | number>): ReadonlyArray<string | number> => {
+    let place = path
+    while (isForbidden(place)) place = place.slice(0, -1)
+    return place
+  }
+  return { needsError, placeOf }
+}
+
+/** The same document, in which an error leaves the fields around it as they are. */
+const withoutPropagation = (document: GraphQL.DocumentNode): GraphQL.DocumentNode => {
+  const directive = { kind: graphql.Kind.DIRECTIVE, name: { kind: graphql.Kind.NAME, value: "experimental_disableErrorPropagation" } } as const
+  return {
+    ...document,
+    definitions: document.definitions.map((definition) =>
+      definition.kind === graphql.Kind.OPERATION_DEFINITION
+        ? { ...definition, directives: [...definition.directives ?? [], directive] }
+        : definition
+    )
+  }
 }
 
 const outcomes: Record<string, Outcome> = {}
-for (const input of JSON.parse(readFileSync(0, "utf8")) as ReadonlyArray<ConformanceCase>) {
+for (const input of JSON.parse(readFileSync(0, "utf8")) as ReadonlyArray<EngineInput>) {
   try {
     outcomes[input.id] = await runCase(input)
   } catch (error) {

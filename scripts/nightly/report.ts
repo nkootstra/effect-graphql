@@ -1,22 +1,23 @@
 /**
- * Compares the pinned and the upstream report. Missing or malformed input is a
+ * Compares the reports of the library, the pinned and the upstream GraphQL.js. Missing or malformed input is a
  * failure of its own and never counts as agreement.
  *
  * Usage: report.ts --results <directory> --out <file>
- * The directory holds pinned/pinned.json, upstream/upstream.json and
+ * The directory holds native/native.json, pinned/pinned.json, upstream/upstream.json and
  * standards/standards.json, so that no job can replace the result of another. UPSTREAM_SHA
- * and NATIVE_SHA name the commits that produced them, and BASELINE_RESULT,
- * UPSTREAM_RESULT and STANDARDS_RESULT are the results of the jobs that wrote them.
+ * and NATIVE_SHA name the commits that produced them, SEED decided their generated cases,
+ * and BASELINE_RESULT, UPSTREAM_RESULT and STANDARDS_RESULT are the results of the jobs
+ * that wrote them.
  */
 import { createHash } from "node:crypto"
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { env } from "node:process"
 import { parseArgs } from "node:util"
-import { loadCorpus } from "../../test/conformance/corpus.ts"
-import { loadExceptions, loadReasons, type ReferenceException } from "../../test/conformance/exceptions.ts"
-import type { ConformanceCase } from "../../test/conformance/outcome.ts"
-import { type CaseResult, compareReferences, parseEngineReport } from "./compare.ts"
+import { loadExceptions, loadReasons } from "../../test/conformance/exceptions.ts"
+import type { Coverage } from "../conformance/coverage.ts"
+import { nightlyCases, parseSeed } from "./cases.ts"
+import { type CaseResult, compareCorpus, compareGenerated, type Expectations, parseEngineReport } from "./compare.ts"
 import { parseStandards } from "./editions.ts"
 
 const { values } = parseArgs({ options: { results: { type: "string" }, out: { type: "string" } } })
@@ -24,14 +25,6 @@ const { results: directory, out } = values
 if (directory === undefined || out === undefined) throw new Error("--results and --out are required")
 
 const failures: Array<string> = []
-const read = <A>(name: string, parse: (text: string) => A): A | undefined => {
-  try {
-    return parse(readFileSync(join(directory, name, `${name}.json`), "utf8"))
-  } catch (error) {
-    failures.push(`${name}.json: ${error instanceof Error ? error.message : String(error)}`)
-    return undefined
-  }
-}
 const sha = (name: string): string => {
   const value = env[name] ?? ""
   if (/^[0-9a-f]{40}$/.test(value)) return value
@@ -39,18 +32,26 @@ const sha = (name: string): string => {
   return "unknown"
 }
 
-let cases: ReadonlyArray<ConformanceCase> = []
-let exceptions: ReadonlyArray<ReferenceException> = []
-let reasons: Readonly<Record<string, string>> = {}
-try {
-  cases = loadCorpus()
-  exceptions = loadExceptions()
-  reasons = loadReasons()
-} catch (error) {
-  failures.push(`corpus: ${error instanceof Error ? error.message : String(error)}`)
+const attempt = <A>(what: string, evaluate: () => A): A | undefined => {
+  try {
+    return evaluate()
+  } catch (error) {
+    failures.push(`${what}: ${error instanceof Error ? error.message : String(error)}`)
+    return undefined
+  }
 }
-const pinned = read("pinned", parseEngineReport)
-const upstream = read("upstream", parseEngineReport)
+const read = <A>(name: string, parse: (text: string) => A): A | undefined =>
+  attempt(`${name}.json`, () => parse(readFileSync(join(directory, name, `${name}.json`), "utf8")))
+const seed = attempt("seed", () => parseSeed(env["SEED"]))
+const { corpus, generated } = attempt("corpus", () => nightlyCases(seed ?? 0)) ?? { corpus: [], generated: [] }
+const expectations = attempt("expectations", (): Expectations => ({
+  exceptions: loadExceptions(),
+  reasons: { native: loadReasons("native"), reference: loadReasons() },
+  outside: (JSON.parse(readFileSync("test/conformance/coverage.json", "utf8")) as Coverage).outside
+}))
+const native = read("native", parseEngineReport("effect-graphql"))
+const pinned = read("pinned", parseEngineReport("graphql-js"))
+const upstream = read("upstream", parseEngineReport("graphql-js"))
 const standards = read("standards", parseStandards)
 /** The last phase that the upstream job started: resolve, checkout, install, build, adapter or upload. */
 const upstreamPhase = env["UPSTREAM_PHASE"] ?? "unknown"
@@ -60,41 +61,37 @@ for (const job of ["baseline", "upstream", "standards"]) {
 }
 const commits = { native: sha("NATIVE_SHA"), upstream: sha("UPSTREAM_SHA") }
 
-let lockfile: string | null = null
-try {
-  lockfile = createHash("sha256").update(readFileSync("pnpm-lock.yaml")).digest("hex")
-} catch (error) {
-  failures.push(`lockfile: ${error instanceof Error ? error.message : String(error)}`)
-}
+const lockfile = attempt("lockfile", () => createHash("sha256").update(readFileSync("pnpm-lock.yaml")).digest("hex")) ?? null
 
-let comparison: ReadonlyArray<CaseResult> = []
-if (pinned !== undefined && upstream !== undefined) {
-  try {
-    comparison = compareReferences(cases, pinned, upstream, exceptions, reasons)
-  } catch (error) {
-    failures.push(error instanceof Error ? error.message : String(error))
-  }
-}
-const differing = comparison.filter((result) => result.change.length + result.pinned.length + result.upstream.length > 0)
+const cases = [...corpus, ...generated]
+const comparison: ReadonlyArray<CaseResult> =
+  native === undefined || pinned === undefined || upstream === undefined || expectations === undefined || seed === undefined
+    ? []
+    : attempt("comparison", () => {
+      const reports = { native, pinned, upstream }
+      return [...compareCorpus(corpus, reports, expectations), ...compareGenerated(generated, reports)]
+    }) ?? []
+const differing = comparison.filter((result) => [result.native, result.pinned, result.upstream, result.change].some((found) => found.length > 0))
 const status = failures.length > 0 ? "failed" : differing.length > 0 ? "different" : "agreed"
 
 const report = {
   status,
   commits,
-  versions: { pinned: pinned?.version, upstream: upstream?.version },
+  versions: { native: native?.version, pinned: pinned?.version, upstream: upstream?.version },
   upstreamPhase,
-  engines: { native: "not run", pinned: pinned !== undefined, upstream: upstream !== undefined },
+  engines: { native: native !== undefined, pinned: pinned !== undefined, upstream: upstream !== undefined },
   lockfile,
   standards,
-  // The corpus is fixed. Generated inputs, and with them a seed, come with the native engine.
-  seed: null,
+  seed: seed ?? null,
   cases: comparison.length,
+  generated: comparison.length === 0 ? 0 : generated.length,
+  refused: native?.refused ?? {},
   differing: differing.map((result) => ({ ...result, input: cases.find(({ id }) => id === result.id) })),
   failures,
-  // Without both commits there is nothing exact to repeat.
-  replay: Object.values(commits).includes("unknown")
+  // Without both commits and the seed there is nothing exact to repeat.
+  replay: Object.values(commits).includes("unknown") || seed === undefined
     ? null
-    : `git checkout ${commits.native} && pnpm install --frozen-lockfile && UPSTREAM_SHA=${commits.upstream} pnpm run nightly`
+    : `git checkout ${commits.native} && pnpm install --frozen-lockfile && SEED=${seed} UPSTREAM_SHA=${commits.upstream} pnpm run nightly`
 }
 writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`)
 
@@ -105,21 +102,23 @@ const summary = [
   "",
   `- GraphQL.js upstream ${code(commits.upstream)}, version ${code(upstream?.version ?? "unknown")}`,
   `- GraphQL.js pinned ${code(pinned?.version ?? "unknown")}`,
-  `- This repository ${code(commits.native)}. The native engine does not take part in this comparison yet.`,
-  `- ${comparison.length} of ${cases.length} cases compared`,
+  `- This library ${code(commits.native)}, which cannot run ${Object.keys(report.refused).length} cases that need a feature it does not have`,
+  `- ${comparison.length} of ${cases.length} cases compared, of which ${report.generated} made with seed ${code(String(seed ?? "unknown"))}`,
   ...(standards ?? []).map(({ name, newest, adopted, draft }) =>
     `- ${name}: follows ${code(adopted)}, newest is ${code(newest)}, draft at ${code(draft)}`
   ),
-  `- Replay: ${report.replay === null ? "not possible, because a commit is unknown" : code(report.replay)}`,
+  `- Replay: ${report.replay === null ? "not possible, because a commit or the seed is unknown" : code(report.replay)}`,
   "",
   ...failures.map((failure) => `- Failure: ${code(failure)}`),
-  ...differing.map((result) =>
+  ...differing.slice(0, 50).map((result) =>
     `- ${code(result.id)}: ${[
+      ...result.native.map((text) => `the library differs: ${code(text)}`),
       ...result.change.map((text) => `upstream changed ${code(text)}`),
       ...result.pinned.map((text) => `pinned differs from the specification: ${code(text)}`),
       ...result.upstream.map((text) => `upstream differs from the specification: ${code(text)}`)
     ].join("; ")}`
   ),
+  ...differing.length > 50 ? [`- ${differing.length - 50} more differences are in the report`] : [],
   ""
 ].join("\n")
 console.log(summary)
