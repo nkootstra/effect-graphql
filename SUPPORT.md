@@ -24,7 +24,7 @@ Passing tests do not prove full compliance with the specification. A capability 
 
 What works today is a query over objects, lists and the five built-in scalars, with aliases, arguments, variables, defaults and more than one operation in a document. The library does not support fragments, directives, `__typename` or other introspection, input objects, enums, interfaces, unions and custom scalars yet. A document that uses one of them is refused, and nothing in it runs. The error names the feature, except for an enum value or an input object that is given to an argument of another type: that is an ordinary validation error. The [package README](packages/graphql/README.md#what-a-query-can-use) has the full list.
 
-The library has no HTTP support. [`examples/http`](examples/http/README.md) shows how an application can serve one route for `POST` requests itself. That code is not part of the package, and its documentation lists what it lacks.
+The library has no HTTP support. [`examples/http`](examples/http/README.md) shows how an application can serve one route for `POST` requests itself. That code is not part of the package, and its documentation lists what it lacks. CI runs the HTTP cases with it that need no missing feature. They say nothing about the library, so its row above stays "Not implemented".
 
 SDL import, federation, persisted operations, file uploads and a GraphQL client are not planned for the first release.
 

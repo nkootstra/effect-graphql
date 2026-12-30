@@ -78,7 +78,7 @@ export const startFixtureServer = (defect?: Defect): Promise<Endpoint> => {
     calls.push("query")
     return reply
   }
-  const answers: Readonly<Record<string, (variables: unknown) => Reply>> = {
+  const answers: Readonly<Record<string, (variables: unknown, operationName?: string) => Reply>> = {
     "{ health }": () => read({
       status: 200,
       body: { data: { health: "ok" }, ...(defect === "returns-empty-errors" ? { errors: [] } : {}) }
@@ -95,6 +95,15 @@ export const startFixtureServer = (defect?: Defect): Promise<Endpoint> => {
       body: { data: null, errors: [{ message: "required", path: ["required"] }] }
     }),
     [`{ echo(text: "é😀") }`]: () => read({ status: 200, body: { data: { echo: "é😀" } } }),
+    "query ($text: String!) { echo(text: $text) }": (variables) => {
+      const text = (variables as { readonly text?: unknown } | undefined)?.text
+      return typeof text === "string" ? read({ status: 200, body: { data: { echo: text } } }) : refuse(422, "Expected a String")
+    },
+    [`query A { health } query B { echo(text: "b") }`]: (_, name) =>
+      name === "B" ? read({ status: 200, body: { data: { echo: "b" } } }) : refuse(422, "Name an operation"),
+    "query A { health } query B { health }": () => refuse(422, "Name an operation"),
+    "query A { health }": (_, name) =>
+      name === undefined || name === "A" ? read({ status: 200, body: { data: { health: "ok" } } }) : refuse(422, "Unknown operation"),
     "mutation { touch }": touch,
     "query A { health } mutation B { touch }": touch,
     "mutation A { touch } mutation B { touch }": () => refuse(422, "Name an operation"),
@@ -138,7 +147,7 @@ export const startFixtureServer = (defect?: Defect): Promise<Endpoint> => {
     if (bytes.length > bodyLimit && defect !== "parses-before-checking-size") return refuse(413, "Body too large")
     const supported = request.headers["content-type"]?.startsWith("application/json") === true
     if (!supported && defect !== "runs-before-checking-content-type") return refuse(415, "Send application/json")
-    let envelope: { readonly query?: string; readonly variables?: unknown }
+    let envelope: { readonly query?: string; readonly operationName?: string; readonly variables?: unknown }
     try {
       envelope = JSON.parse(text) as typeof envelope
     } catch {
@@ -146,7 +155,7 @@ export const startFixtureServer = (defect?: Defect): Promise<Endpoint> => {
     }
     if (Array.isArray(envelope)) return defect === "runs-batches" ? touch() : refuse(422, "Send one request")
     if (Array.isArray(envelope.variables)) return refuse(422, "Variables must be an object")
-    const result = answers[envelope.query ?? ""]?.(envelope.variables) ?? refuse(422, "Unknown query")
+    const result = answers[envelope.query ?? ""]?.(envelope.variables, envelope.operationName) ?? refuse(422, "Unknown query")
     return supported ? result : refuse(415, "Send application/json")
   }
 

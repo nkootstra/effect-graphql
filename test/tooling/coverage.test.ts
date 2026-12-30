@@ -23,6 +23,7 @@ const coverage: Coverage = {
     { id: "http/POST", section: "4.4", capability: "http", applies: true, cases: ["http.post"] }
   ],
   outside: [],
+  outsideExample: [],
   retired: []
 }
 const known = { corpus: ["language.names"], http: ["http.post"] }
@@ -30,6 +31,7 @@ const results: ReadonlyArray<TestResult> = [
   { group: groups.reference, title: "language.names", status: "passed" },
   { group: groups.native, title: "language.names", status: "passed" },
   { group: groups.http, title: "http.post", status: "passed" },
+  { group: groups.example, title: "http.post", status: "passed" },
   ...controls.map((control) => ({ ...control, status: "passed" }))
 ]
 const refused = [{ case: "language.names", needs: "names" }]
@@ -59,6 +61,12 @@ describe("coverage reconciliation", () => {
     ["a refused case that does not exist", [{ ...coverage, outside: [{ case: "language.other", needs: "x" }] }, known, results], "case language.other is listed as outside but does not exist"],
     ["a refused case without a reason", [{ ...withStatus("unimplemented"), outside: [{ case: "language.names", needs: " " }] }, known, withRefusal], "case language.names is listed as outside without a reason"],
     ["a case that is refused twice", [{ ...withStatus("unimplemented"), outside: [...refused, ...refused] }, known, withRefusal], "case language.names is listed as outside twice"],
+    ["an HTTP case that did not run with the example", [coverage, known, results.filter(({ group }) => group !== groups.example)], `http.post ran 0 times in "${groups.example}"`],
+    ["a case outside the example that was not checked", [{ ...coverage, outsideExample: [{ case: "http.post", needs: "x" }] }, known, results], `http.post ran 0 times in "${groups.outsideExample}"`],
+    ["a case outside the example that does not exist", [{ ...coverage, outsideExample: [{ case: "http.other", needs: "x" }] }, known, results], "case http.other is listed as outside the example but does not exist"],
+    ["a case outside the example without a reason", [{ ...coverage, outsideExample: [{ case: "http.post", needs: " " }] }, known, results], "case http.post is listed as outside the example without a reason"],
+    ["a case that is outside the example twice", [{ ...coverage, outsideExample: [{ case: "http.post", needs: "x" }, { case: "http.post", needs: "x" }] }, known, results], "case http.post is listed as outside the example twice"],
+    ["partial support for HTTP because the example passes its cases", [{ ...coverage, capabilities: coverage.capabilities.map((item) => ({ ...item, status: "partial" as const })) }, known, results], "capability http is marked as partial, but the library passes none of its cases"],
     ["partial support without a case that passes", [{ ...coverage, outside: refused }, known, withRefusal], "capability language is marked as partial, but the library passes none of its cases"],
     ["a passing case of an unimplemented capability", [withStatus("unimplemented"), known, results], "capability language is marked as unimplemented, but the library passes some of its cases"],
     ["results without one negative control", [coverage, known, results.filter(({ title }) => title !== "rejects a dropped alias")], "rejects a dropped alias ran 0 times"],
@@ -161,6 +169,18 @@ describe("coverage compared with the base", () => {
       expect(compareWithBase(withStatus(after), withStatus(before))).toEqual([])
     }
   )
+
+  it("rejects a case that the example no longer passes", () => {
+    const current = { ...coverage, outsideExample: [{ case: "http.post", needs: "x" }] }
+    expect(compareWithBase(coverage, current)).toEqual([
+      "case http.post passed with the example before, and is now listed as outside it"
+    ])
+    expect(compareWithBase(current, current)).toEqual([])
+    // A new case may start outside, and so may every case when the base has no list yet.
+    const { outsideExample: _, ...before } = coverage
+    expect(compareWithBase(before, current)).toEqual([])
+    expect(compareWithBase({ ...coverage, rules: coverage.rules.slice(0, 1) }, current)).toEqual([])
+  })
 
   it("rejects a case that the library no longer passes", () => {
     const base = withStatus("unimplemented")

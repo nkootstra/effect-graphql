@@ -239,6 +239,63 @@ export const httpCases: ReadonlyArray<HttpCase> = [
     body: post("query ($if: Boolean!) { health @skip(if: $if) }", { variables: { if: "no" } }),
     expected: { status: 422, headers: graphqlResponse, errors: "request", mutations: 0 }
   },
+  {
+    id: "http.post.variables",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: post("query ($text: String!) { echo(text: $text) }", { variables: { text: "hi" } }),
+    expected: { status: 200, headers: graphqlResponse, data: { echo: "hi" }, mutations: 0 }
+  },
+  {
+    id: "http.post.operationName",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: post(`query A { health } query B { echo(text: "b") }`, { operationName: "B" }),
+    expected: { status: 200, headers: graphqlResponse, data: { echo: "b" }, mutations: 0 }
+  },
+  {
+    id: "http.request.missingQuery",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: JSON.stringify({ operationName: "A" }),
+    expected: { status: 422, headers: graphqlResponse, errors: "request", mutations: 0 }
+  },
+  {
+    // Any appropriate 4xx status is allowed. 415 is what another unsupported type gets.
+    id: "http.contentType.missing",
+    level: "policy",
+    method: "POST",
+    headers: { accept },
+    body: post("{ health }"),
+    expected: { status: 415, headers: graphqlResponse, errors: "request", mutations: 0 }
+  },
+  {
+    id: "http.status.ambiguousQuery",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: post("query A { health } query B { health }"),
+    expected: { status: 422, headers: graphqlResponse, errors: "request", mutations: 0 }
+  },
+  {
+    id: "http.status.unknownOperation",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: post("query A { health }", { operationName: "B" }),
+    expected: { status: 422, headers: graphqlResponse, errors: "request", mutations: 0 }
+  },
+  {
+    id: "http.status.variableType",
+    level: "should",
+    method: "POST",
+    headers: json,
+    body: post("query ($text: String!) { echo(text: $text) }", { variables: { text: 1 } }),
+    expected: { status: 422, headers: graphqlResponse, errors: "request", mutations: 0 }
+  },
   negotiation("legacy", "should", "application/json", legacyResponse),
   negotiation("priority", "must", "application/json;q=0.5, application/graphql-response+json;q=0.9", graphqlResponse),
   negotiation("legacyPreferred", "should", "application/json;q=0.9, application/graphql-response+json;q=0.5", legacyResponse),
