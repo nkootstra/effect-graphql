@@ -1,5 +1,8 @@
 {
   "coercion.boolean.variable.fromInt": "\"\\$on\" has invalid value: Boolean cannot",
+  "coercion.enum.fromString": "\"Role\" cannot represent non-enum value: \"ADMIN\"",
+  "coercion.enum.unknownValue": "\"OWNER\" does not exist in \"Role\"",
+  "coercion.enum.variable.unknownValue": "\"\\$role\" has invalid value: .*\"OWNER\" does not exist",
   "coercion.id.fromFloat": "ID cannot represent .*4\\.0",
   "coercion.int.outOfRange": "Int cannot represent non 32-bit",
   "coercion.int.variable.fraction": "\"\\$n\" has invalid value: Int cannot",
@@ -35,6 +38,7 @@
   "validation.merge.differentArguments": "\"echo\" conflict because they have differing arguments",
   "validation.merge.differentFields": "\"x\" conflict because \"a\" and \"b\" are different",
   "validation.merge.nestedConflict": "\"x\" conflict because \"id\" and \"name\" are different",
+  "validation.object.duplicateField": "only one input field named \"a\"",
   "validation.oneOf.nullMember": "OneOf Input Object type \"Pick\".*must be non-null",
   "validation.oneOf.nullableVariable": "\"\\$id\" .*must be non-nullable",
   "validation.oneOf.twoMembers": "OneOf Input Object type \"Pick\", exactly one field",

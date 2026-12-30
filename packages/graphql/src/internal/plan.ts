@@ -1,14 +1,12 @@
-import { Effect, Result } from "effect"
-import { decodeInput, describeProblem } from "./coercion.ts"
+import { Effect } from "effect"
+import { Bound, decodeInput, describeProblem, Written } from "./coercion.ts"
 import type { InputDefinition } from "./definition.ts"
 import type { FieldNode, OperationNode, ValueNode } from "./language/ast.ts"
 import type { Problem } from "./language/source.ts"
+import { noVariables, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
 import type { ArgumentProblem, Location, Selection } from "./operation.ts"
 import { namedType, type ObjectPlan, type Registry } from "./registry.ts"
 import { fieldsOf, groupBy, responseKeyOf, variableType } from "./validation.ts"
-
-/** The decoded values of the variables of one request. A variable without a value has no entry. */
-type VariableValues = ReadonlyMap<string, unknown>
 
 interface VariablePlan {
   readonly name: string
@@ -38,7 +36,7 @@ export const planOperation = <R>(
   const query = types.get("Query")
   const bind = query?.kind === "Object" ? planSelections(fieldsOf(operation.selectionSet), query, types, locate) : () => []
   if (variables.length > 0) return { variables, locate, bind }
-  const selections = bind(new Map<string, unknown>())
+  const selections = bind(noVariables)
   return { variables, locate, bind: () => selections }
 }
 
@@ -67,7 +65,9 @@ const planSelections = <R>(
         // An argument with a variable that has no value counts as left out.
         if (argument === undefined || (value.kind === "Variable" && !values.has(value.name))) continue
         // Reads the literal for each use, so that a resolver that changes its arguments changes no other use.
-        given.set(name, Effect.suspend(() => Effect.fromResult(readLiteral(value, argument.type, values, locate))))
+        given.set(name, Effect.suspend(() => decodeInput(argument.type, inputOf(value, argument.type, values))).pipe(
+          Effect.mapError(({ offset, ...problem }) => offset === undefined ? problem : { ...problem, location: locate(offset) })
+        ))
       }
       return { responseKey, field, args: given, locations, ...(bindChildren === undefined ? {} : { selections: bindChildren(values) }) }
     }
@@ -75,65 +75,38 @@ const planSelections = <R>(
   return (values) => plans.map((plan) => plan(values))
 }
 
-/**
- * The decoded value of a literal that validation accepts. Only a variable can
- * still make it wrong: one with a default may be used where null is forbidden,
- * and the request can give it the value null.
- */
-const readLiteral = (
-  literal: ValueNode,
-  type: InputDefinition,
-  values: VariableValues,
-  locate: OperationPlan["locate"]
-): Result.Result<unknown, ArgumentProblem> => {
-  const value = literal.kind === "Variable" ? values.get(literal.name) ?? null : undefined
-  if (value === null || literal.kind === "Null") {
-    return type.kind === "NonNull" ? Result.fail({ path: [], message: "is required", location: locate(literal.offset) }) : Result.succeed(null)
-  }
-  // The type of the variable fits this place, so its value does too.
-  if (value !== undefined) return Result.succeed(value)
-
+/** The input that a literal stands for, in parts that `decodeInput` reads. */
+const inputOf = (literal: ValueNode, type: InputDefinition, values: VariableValues): unknown => {
+  if (literal.kind === "Variable") return new Bound(values.get(literal.name)?.decoded ?? null, literal.offset)
+  if (literal.kind === "Null") return null
   const nullable = type.kind === "NonNull" ? type.inner : type
-  if (literal.kind !== "List" || nullable.kind !== "List") return Result.succeed(readItem(literal, type))
-  const items: Array<unknown> = []
-  for (const [index, item] of literal.items.entries()) {
-    const read = readLiteral(item, nullable.item, values, locate)
-    if (Result.isFailure(read)) return Result.fail({ ...read.failure, path: [index, ...read.failure.path] })
-    items.push(read.success)
-  }
-  return Result.succeed(items)
-}
+  if (literal.kind === "List" && nullable.kind === "List") return literal.items.map((item) => inputOf(item, nullable.item, values))
 
-/** Reads a literal without brackets, and puts it in as many lists as the type has. */
-const readItem = (literal: ValueNode, type: InputDefinition): unknown => {
-  let lists = 0
-  let current = type
-  while (current.kind !== "Scalar") {
-    if (current.kind === "List") lists++
-    current = current.kind === "List" ? current.item : current.inner
+  let input: unknown = new Written(writtenIn(literal, values))
+  // One item may be written without the brackets of any number of lists.
+  for (let current = type; current.kind === "List" || current.kind === "NonNull"; current = current.kind === "List" ? current.item : current.inner) {
+    if (current.kind === "List") input = [input]
   }
-  let value = current.decodeLiteral(literal)
-  for (; lists > 0; lists--) value = [value]
-  return value
+  return input
 }
 
 /** Decodes the variables that the operation declares, and reports every one that does not fit. Others are ignored. */
 export const decodeVariables = Effect.fnUntraced(function*(
-  { locate, variables }: OperationPlan,
+  { variables }: OperationPlan,
   given: Readonly<Record<string, unknown>>
 ) {
   const problems: Array<Problem> = []
-  const values = new Map<string, unknown>()
+  const values = new Map<string, VariableValue>()
   for (const { defaultValue, name, offset, type } of variables) {
     const input = Object.hasOwn(given, name) ? given[name] : undefined
-    if (input === undefined && defaultValue !== undefined) values.set(name, Result.getOrNull(readLiteral(defaultValue, type, new Map<string, unknown>(), locate)))
-    else if (input !== undefined || type.kind === "NonNull") {
-      yield* Effect.match(decodeInput(type, input), {
+    const isDefault = input === undefined && defaultValue !== undefined
+    if (isDefault || input !== undefined || type.kind === "NonNull") {
+      yield* Effect.match(decodeInput(type, isDefault ? inputOf(defaultValue, type, noVariables) : input), {
         onFailure: (problem) => {
           problems.push({ message: `Variable ${describeProblem(`$${name}`, problem)}`, offset })
         },
-        onSuccess: (value) => {
-          values.set(name, value)
+        onSuccess: (decoded) => {
+          values.set(name, { decoded, source: isDefault ? writtenIn(defaultValue) : { kind: "Variable", value: input } })
         }
       })
     }

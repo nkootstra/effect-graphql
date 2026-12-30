@@ -6,8 +6,10 @@ import {
   type decodesTo,
   type DefaultDefinition,
   definition,
+  type EnumDefinition,
   type FieldDeclarations,
   type InputDefinition,
+  type Literal,
   type needs,
   type NullableDefinition,
   type NullableInputDefinition,
@@ -15,7 +17,10 @@ import {
   type OutputDefinition,
   type ScalarDefinition
 } from "./internal/definition.ts"
+import { enumDefinition } from "./internal/enums.ts"
 import * as scalars from "./internal/scalars.ts"
+
+export type { Literal }
 
 /** A type that completes values of `A`. `R` is the union of the services that the fields below it need. */
 export interface OutputType<in A, out R = never> {
@@ -64,29 +69,70 @@ export interface ScalarType<in out A> extends NullableInputOutputType<A> {
   readonly [definition]: ScalarDefinition
 }
 
+/** One of a fixed set of values. Clients see their names, and resolvers see values of `A`. */
+export interface EnumType<in out A> extends NullableInputOutputType<A> {
+  readonly [definition]: EnumDefinition
+}
+
 /** An object type that selects from domain values of `A`. */
 export interface ObjectType<in A, out R = never> extends NullableType<A, R> {
   readonly [definition]: ObjectDefinition<R>
 }
 
-const scalar = <A>(built: scalars.TypedScalar<A>): ScalarType<A> => ({ [definition]: built })
+const scalarType = <A>(built: scalars.TypedScalar<A>): ScalarType<A> => ({ [definition]: built })
 
 /** The built-in `String` type. */
-const StringScalar = scalar(scalars.String)
+const StringScalar = scalarType(scalars.String)
 
 /** The built-in `ID` type. An argument may be a string or an integer, and decodes to a string. */
-const IDScalar = scalar(scalars.ID)
+const IDScalar = scalarType(scalars.ID)
 
 /** The built-in `Int` type: a whole number of 32 bits, including the sign. */
-const IntScalar = scalar(scalars.Int)
+const IntScalar = scalarType(scalars.Int)
 
 /** The built-in `Float` type. It has no `NaN` and no infinity. An argument may be written as an integer. */
-const FloatScalar = scalar(scalars.Float)
+const FloatScalar = scalarType(scalars.Float)
 
 /** The built-in `Boolean` type. */
-const BooleanScalar = scalar(scalars.Boolean)
+const BooleanScalar = scalarType(scalars.Boolean)
 
 export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScalar as Int, StringScalar as String }
+
+/** How a custom scalar converts its values. */
+export interface ScalarOptions<A, E extends Schema.Json> {
+  /**
+   * Decodes what a client sends as JSON, and encodes what a resolver returns.
+   * It may not need services, because a schema is checked before there is a
+   * request that could provide them.
+   */
+  readonly codec: Schema.Codec<A, E>
+  /**
+   * What the codec decodes for a value that is written in a document, or
+   * undefined when it does not fit. Without this function, that is the JSON
+   * that the value looks like, and an enum value or an integer that a
+   * JavaScript number would round does not fit.
+   */
+  readonly literal?: (literal: Literal) => NoInfer<E> | undefined
+}
+
+/**
+ * A scalar of your own. Resolvers and arguments have values of `A`, and clients
+ * see what `codec` encodes. A value that the codec refuses is an error of the
+ * request when a client sent it, and a masked error of the field when a
+ * resolver returned it.
+ */
+export const scalar = <A, E extends Schema.Json>(name: string, options: ScalarOptions<A, E>): ScalarType<A> =>
+  scalarType(scalars.customScalar(name, options.codec, options.literal))
+
+/**
+ * An enum. Its keys are the names that clients see, and its values are what
+ * resolvers return and receive. Two names cannot have the same value.
+ */
+const enumType = <const V extends Readonly<Record<string, string | number | boolean>>>(name: string, values: V): EnumType<V[keyof V]> => ({
+  [definition]: enumDefinition(name, values)
+})
+
+export { enumType as enum }
 
 // Code without types can leave out a type. These functions accept that, so that
 // `compile` can report it with its place.

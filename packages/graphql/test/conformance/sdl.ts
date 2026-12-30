@@ -7,10 +7,8 @@ export class OutsideSubset extends Error {}
 
 const outside: ReadonlyMap<string, string> = new Map([
   ["input", "input objects"],
-  ["enum", "enums"],
   ["interface", "interfaces"],
   ["union", "unions"],
-  ["scalar", "custom scalars"],
   ["directive", "directive definitions"]
 ])
 
@@ -27,8 +25,13 @@ interface FieldText {
   readonly type: TypeReference
 }
 
-/** Reads the object types of a schema definition. It knows nothing else, and refuses the rest by name. */
-const readTypes = (text: string): ReadonlyMap<string, ReadonlyMap<string, FieldText>> => {
+type TypeText =
+  | { readonly kind: "Object"; readonly fields: ReadonlyMap<string, FieldText> }
+  | { readonly kind: "Enum"; readonly values: ReadonlyArray<string> }
+  | { readonly kind: "Scalar" }
+
+/** Reads the types of a schema definition that the library can declare, and refuses the rest by name. */
+const readTypes = (text: string): ReadonlyMap<string, TypeText> => {
   const tokens = text.match(/"[^"]*"|-?\d+(?:\.\d+)?|\w+|[^\s,]/g) ?? []
   let position = 0
   const take = (expected?: string): string => {
@@ -56,11 +59,17 @@ const readTypes = (text: string): ReadonlyMap<string, ReadonlyMap<string, FieldT
   const readArgument = (): ArgumentText => {
     take(":")
     const type = readType()
-    if (!skip("=")) return { type }
-    if (tokens[position] !== "[") return { type, defaultValue: { value: JSON.parse(take()) as Json } }
-    const items: Array<Json> = []
-    for (take("["); !skip("]");) items.push(JSON.parse(take()) as Json)
-    return { type, defaultValue: { value: items } }
+    return skip("=") ? { type, defaultValue: { value: readValue() } } : { type }
+  }
+  const readValue = (): Json => {
+    if (skip("[")) {
+      const items: Array<Json> = []
+      while (!skip("]")) items.push(readValue())
+      return items
+    }
+    const token = take()
+    // The value of an enum is its name here.
+    return /^[A-Z_]/i.test(token) && !["true", "false", "null"].includes(token) ? token : JSON.parse(token) as Json
   }
   const readField = (): FieldText => {
     const args = skip("(") ? entries(")", readArgument) : new Map<string, ArgumentText>()
@@ -68,13 +77,24 @@ const readTypes = (text: string): ReadonlyMap<string, ReadonlyMap<string, FieldT
     return { args, type: readType() }
   }
 
-  const types = new Map<string, ReadonlyMap<string, FieldText>>()
+  const types = new Map<string, TypeText>()
   while (position < tokens.length) {
+    if (skip("scalar")) {
+      types.set(take(), { kind: "Scalar" })
+      if (tokens[position] === "@") take()
+      continue
+    }
+    if (skip("enum")) {
+      const name = take()
+      take("{")
+      types.set(name, { kind: "Enum", values: [...entries("}", () => undefined).keys()] })
+      continue
+    }
     take("type")
     const name = take()
     if (name === "Mutation" || name === "Subscription") throw new OutsideSubset(`${name.toLowerCase()}s`)
     take("{")
-    types.set(name, entries("}", readField))
+    types.set(name, { kind: "Object", fields: entries("}", readField) })
   }
   return types
 }
@@ -99,13 +119,13 @@ const scalars = { Int: Gql.Int, Float: Gql.Float, String: Gql.String, Boolean: G
  */
 export const declareSchema = (text: string, root: Json, onCall: (field: string, parent: unknown) => (value: Json) => unknown): Gql.SchemaDefinition<never> => {
   const types = readTypes(text)
-  const objects = new Map<string, Gql.ObjectType<never>>()
+  const declared = new Map<string, Gql.ObjectType<never> | Gql.InputOutputType<never>>()
 
   const typeOf = (reference: TypeReference): Gql.InputOutputType<never> => {
     if (reference.kind === "List") return Gql.list(typeOf(reference.inner)) as unknown as Gql.InputOutputType<never>
     if (reference.kind === "NonNull") return Gql.nonNull(typeOf(reference.inner) as unknown as Gql.NullableInputOutputType<never>)
     if (Object.hasOwn(scalars, reference.name)) return scalars[reference.name as keyof typeof scalars] as unknown as Gql.InputOutputType<never>
-    const type = objects.get(reference.name)
+    const type = declared.get(reference.name)
     if (type === undefined) throw new Error(`The schema has no type ${reference.name}`)
     return type as unknown as Gql.InputOutputType<never>
   }
@@ -130,9 +150,12 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
       })
     ]))
 
-  for (const [name, fields] of types) {
+  for (const [name, type] of types) {
     if (name === "Query") continue
-    objects.set(name, Gql.object(name, Schema.Unknown, () => fieldsOf(name, fields, (parent) => parent)) as Gql.ObjectType<never>)
+    if (type.kind === "Scalar") declared.set(name, Gql.scalar(name, { codec: Schema.Json }) as unknown as Gql.InputOutputType<never>)
+    else if (type.kind === "Enum") declared.set(name, Gql.enum(name, Object.fromEntries(type.values.map((value) => [value, value]))) as unknown as Gql.InputOutputType<never>)
+    else declared.set(name, Gql.object(name, Schema.Unknown, () => fieldsOf(name, type.fields, (parent) => parent)) as Gql.ObjectType<never>)
   }
-  return Gql.schema({ query: fieldsOf("Query", types.get("Query") ?? new Map(), () => root) })
+  const query = types.get("Query")
+  return Gql.schema({ query: fieldsOf("Query", query?.kind === "Object" ? query.fields : new Map(), () => root) })
 }

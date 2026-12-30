@@ -1,16 +1,19 @@
 import type { EngineInput, Json } from "./outcome.ts"
 
 const schema = `
+enum Role { ADMIN GUEST }
+scalar Any
 type Query { user(id: ID, first: Int! = 2): User! users(first: Int, tags: [String!]): [User!] team: [User]! grid: [[Int!]]
-  echo(n: Int, x: Float, on: Boolean, text: String = "none", id: ID, ns: [Int], rows: [[Int!]]): String count: Int! broken: String }
-type User { id: ID! name: String score: Float! active: Boolean tags: [String!]! friends(first: Int = 1): [User!] best: User lead: User! }
+  echo(n: Int, x: Float, on: Boolean, text: String = "none", id: ID, ns: [Int], rows: [[Int!]],
+  role: Role, roles: [Role!], any: Any): String any: Any role: Role count: Int! broken: String }
+type User { id: ID! name: String score: Float! active: Boolean tags: [String!]! roles: [Role] friends(first: Int = 1): [User!] best: User lead: User! }
 `
 interface Field {
   readonly name: string
   readonly args?: Readonly<Record<string, string>>
   readonly children?: true
 }
-const echoArgs = { n: "Int", x: "Float", on: "Boolean", text: "String", id: "ID", ns: "[Int]", rows: "[[Int!]]" }
+const echoArgs = { n: "Int", x: "Float", on: "Boolean", text: "String", id: "ID", ns: "[Int]", rows: "[[Int!]]", role: "Role", roles: "[Role!]", any: "Any" }
 const query: ReadonlyArray<Field> = [
   { name: "user", args: { id: "ID", first: "Int!" }, children: true },
   { name: "users", args: { first: "Int", tags: "[String!]" }, children: true },
@@ -18,11 +21,13 @@ const query: ReadonlyArray<Field> = [
   { name: "grid" },
   { name: "echo", args: echoArgs },
   { name: "echo", args: echoArgs },
+  { name: "any" },
+  { name: "role" },
   { name: "count" },
   { name: "broken" }
 ]
 const user: ReadonlyArray<Field> = [
-  { name: "id" }, { name: "name" }, { name: "score" }, { name: "active" }, { name: "tags" },
+  { name: "id" }, { name: "name" }, { name: "score" }, { name: "active" }, { name: "tags" }, { name: "roles" },
   { name: "friends", args: { first: "Int" }, children: true }, { name: "best", children: true }, { name: "lead", children: true }
 ]
 
@@ -55,6 +60,7 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
       score: value(pick([0, 1.5, -2e10])),
       active: value(chance(0.5)),
       tags: value(times(3, () => value("tag"))),
+      roles: value(times(2, () => value(pick(["ADMIN", "GUEST"])))),
       friends: value(times(2, () => makeUser(depth - 1))),
       best: value(makeUser(depth - 1)),
       lead: value(makeUser(depth - 1))
@@ -66,11 +72,18 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
     Float: () => pick([["1.5", 1.5], ["2", 2], ["-1.0e2", -100]]),
     Boolean: () => pick([["true", true], ["false", false]]),
     String: () => pick([[`"a"`, "a"], [`"\\u{1F600}\\n"`, "\u{1F600}\n"], [`"""\n  a\n    b\n"""`, "a\n  b"]]),
-    ID: () => pick([[`"a"`, "a"], ["12", 12]])
+    ID: () => pick([[`"a"`, "a"], ["12", 12]]),
+    Role: () => chance(0.05) ? pick([["OWNER", "OWNER"], [`"ADMIN"`, 1]]) : pick([["ADMIN", "ADMIN"], ["GUEST", "GUEST"]]),
+    Any: () => {
+      const [literal, value] = makeValue(pick(["Int", "[String]", "[[Float]]", "Any"]), () => undefined)
+      // How a custom scalar reads a number that is too large is its own choice.
+      if (literal.includes("1e999")) return ["{}", {}]
+      return chance(0.5) ? [literal, value] : [`{a: ${literal}, b: {}}`, { a: value, b: {} }]
+    }
   }
   /** A value of the type, sometimes of another one, as a literal and as the JSON of a variable. */
   const makeValue = (type: string, use: (type: string) => string | undefined): readonly [literal: string, value: Json] => {
-    if (chance(0.02)) return pick([["1.5", 1.5], ["1.0", 1], ["1e999", null], [`"x"`, "x"], ["[true]", [true]], ["3000000000", 3000000000], ["null", null]])
+    if (chance(0.02) && type !== "Any") return pick([["1.5", 1.5], ["1.0", 1], ["1e999", null], [`"x"`, "x"], ["[true]", [true]], ["3000000000", 3000000000], ["null", null]])
     const nullable = type.replace(/!$/, "")
     if (nullable === type && chance(0.1)) return ["null", null]
     if (!nullable.startsWith("[") || chance(0.15)) return literalOf[nullable.replace(/[[\]!]/g, "")]?.() ?? ["null", null]
@@ -137,6 +150,8 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
         grid: times(3, () => pick<Json>([[1, 2], [], [3, null], null, [4, "x"]])),
         echo: { $arguments: true },
         count: chance(0.03) ? null : 3,
+        any: pick<Json>([1.5, "a", null, { a: [1, null, { b: false }] }]),
+        role: pick(["ADMIN", "GUEST", "OWNER", 1]),
         broken: failure
       },
       document: chance(0.25) ? damage(text) : text,

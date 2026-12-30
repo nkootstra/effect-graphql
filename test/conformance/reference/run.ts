@@ -168,6 +168,8 @@ const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNod
   }
   const needsError = (value: Json, path: ReadonlyArray<string | number> = []): ReadonlyArray<ReadonlyArray<string | number>> => {
     if (value === null) return isForbidden(path) || returnedAt(path) !== null ? [path] : []
+    // What is inside a custom scalar has no type of its own.
+    if (path.length > 0 && graphql.isLeafType(graphql.getNullableType(typeAt(path)))) return []
     if (Array.isArray(value)) return value.flatMap((item: Json, index) => needsError(item, [...path, index]))
     return isObject(value) ? Object.entries(value).flatMap(([key, item]) => needsError(item, [...path, key])) : []
   }

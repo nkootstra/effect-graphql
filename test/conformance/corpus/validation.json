@@ -575,5 +575,28 @@
       ],
       "calls": []
     }
+  },
+  {
+    "id": "validation.object.duplicateField",
+    "schema": "scalar Any type Query { echo(any: Any, n: Int): String any: Any }",
+    "document": "{ echo(any: {a: 1, a: 1}) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 14
+            },
+            {
+              "line": 1,
+              "column": 20
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
   }
 ]

@@ -1,5 +1,5 @@
-import { Schema, SchemaTransformation, String as Text } from "effect"
-import type { decodesTo, ScalarDefinition } from "./definition.ts"
+import { Cause, Effect, Schema, SchemaTransformation, String as Text } from "effect"
+import type { decodesTo, Literal, ScalarDefinition } from "./definition.ts"
 import type { ValueNode } from "./language/ast.ts"
 
 /** Remembers the type of the values that the codec decodes to. */
@@ -7,16 +7,26 @@ export interface TypedScalar<out A> extends ScalarDefinition {
   readonly [decodesTo]?: A
 }
 
-const scalar = <A>(
+/**
+ * The members of a type that reads a literal as the value that a client could
+ * also send in a variable. `inputOf` gives undefined for a literal that does not
+ * fit, and `decode` accepts everything else that it gives.
+ */
+export const readsLiterals = (inputOf: (literal: Literal | ValueNode) => unknown, decode: ScalarDefinition["decode"]) => ({
+  decode,
+  decodeLiteral: (literal: Literal) => decode(inputOf(literal)),
+  acceptsLiteral: (literal: ValueNode) => inputOf(literal) !== undefined
+})
+
+const builtIn = <A>(
   name: string,
   codec: Schema.Codec<A, string | number | boolean>,
-  decodeLiteral: ScalarDefinition["decodeLiteral"]
+  inputOf: (literal: Literal | ValueNode) => unknown
 ): TypedScalar<A> => ({
   kind: "Scalar",
   name,
   encode: Schema.encodeUnknownEffect(codec),
-  decode: Schema.decodeUnknownEffect(codec),
-  decodeLiteral
+  ...readsLiterals(inputOf, Schema.decodeUnknownEffect(codec))
 })
 
 /** GraphQL text is valid Unicode, so half of a surrogate pair is refused. */
@@ -25,10 +35,11 @@ const Int32 = Schema.Int.check(Schema.isBetween({ minimum: -(2 ** 31), maximum: 
 
 const isInt32 = Schema.is(Int32)
 const isFinite = Schema.is(Schema.Finite)
+const isJson = Schema.is(Schema.Json)
 
-const StringScalar = scalar("String", UnicodeString, (literal) => literal.kind === "String" ? literal.text : undefined)
+const StringScalar = builtIn("String", UnicodeString, (literal) => literal.kind === "String" ? literal.text : undefined)
 
-const IDScalar = scalar(
+const IDScalar = builtIn(
   "ID",
   Schema.Union([UnicodeString, Schema.Int]).pipe(
     Schema.decodeTo(UnicodeString, SchemaTransformation.transform({ decode: (id) => `${id}`, encode: (id) => id }))
@@ -37,7 +48,7 @@ const IDScalar = scalar(
   (literal) => literal.kind === "String" || literal.kind === "Int" ? literal.text : undefined
 )
 
-const numberOf = (literal: ValueNode, accepts: (value: number) => boolean): number | undefined => {
+const numberOf = (literal: Literal | ValueNode, accepts: (value: number) => boolean): number | undefined => {
   if (literal.kind !== "Int" && literal.kind !== "Float") return undefined
   const value = Number(literal.text)
   // Reading rounds to the nearest double, which most decimals need, 0.1 among them. A number that
@@ -46,9 +57,9 @@ const numberOf = (literal: ValueNode, accepts: (value: number) => boolean): numb
   return accepts(value) && !isLost ? value : undefined
 }
 
-const IntScalar = scalar("Int", Int32, (literal) => literal.kind === "Int" ? numberOf(literal, isInt32) : undefined)
-const FloatScalar = scalar("Float", Schema.Finite, (literal) => numberOf(literal, isFinite))
-const BooleanScalar = scalar("Boolean", Schema.Boolean, (literal) => literal.kind === "Boolean" ? literal.value : undefined)
+const IntScalar = builtIn("Int", Int32, (literal) => literal.kind === "Int" ? numberOf(literal, isInt32) : undefined)
+const FloatScalar = builtIn("Float", Schema.Finite, (literal) => numberOf(literal, isFinite))
+const BooleanScalar = builtIn("Boolean", Schema.Boolean, (literal) => literal.kind === "Boolean" ? literal.value : undefined)
 
 /** The scalars that every schema has, also when none of its fields uses them. */
 export const builtInScalars: ReadonlyMap<string, ScalarDefinition> = new Map(
@@ -56,3 +67,79 @@ export const builtInScalars: ReadonlyMap<string, ScalarDefinition> = new Map(
 )
 
 export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScalar as Int, StringScalar as String }
+
+/** The JSON that a literal looks like. An enum value looks like none, and neither does an integer that a JavaScript number would round. */
+const jsonOf = (literal: Literal): Schema.Json | undefined => {
+  switch (literal.kind) {
+    case "Null":
+      return null
+    case "Boolean":
+      return literal.value
+    case "String":
+      return literal.text
+    case "Int":
+      return numberOf(literal, Number.isSafeInteger)
+    case "Float":
+      return numberOf(literal, isFinite)
+    case "Enum":
+      return undefined
+    case "Variable":
+      return isJson(literal.value) ? literal.value : undefined
+    case "List": {
+      const items: Array<Schema.Json> = []
+      for (const item of literal.items) {
+        const json = jsonOf(item)
+        if (json === undefined) return undefined
+        items.push(json)
+      }
+      return items
+    }
+    case "Object": {
+      const fields: Array<readonly [string, Schema.Json]> = []
+      for (const { name, value } of literal.fields) {
+        const json = jsonOf(value)
+        if (json === undefined) return undefined
+        fields.push([name, json])
+      }
+      return Object.fromEntries(fields)
+    }
+  }
+}
+
+/**
+ * A scalar that the application defines. Its code can fail in any way, and none
+ * may end the request: each means that the value does not fit. An interruption
+ * in the cause starts in that code, because Effect does not run handlers of an
+ * interrupted fiber.
+ */
+export const customScalar = <A, E extends Schema.Json>(
+  name: string,
+  codec: Schema.Codec<A, E>,
+  inputOf: (literal: Literal) => Schema.Json | undefined = jsonOf
+): TypedScalar<A> => {
+  // The client only learns that the value is wrong, so the log is the place to find a mistake in the codec.
+  const refuse = (cause: Cause.Cause<unknown>) =>
+    Effect.andThen(
+      cause.reasons.every(Cause.isFailReason) ? Effect.void : Effect.logError(`The scalar ${name} failed to read a value`, cause),
+      Effect.fail(cause)
+    )
+  const encode = Schema.encodeUnknownEffect(codec)
+  const decode = (input: unknown) =>
+    Effect.filterOrFail(Schema.decodeUnknownEffect(codec)(input), (value) => value !== null && value !== undefined, () => "The codec returned no value")
+  return {
+    kind: "Scalar",
+    name,
+    encode: (value) =>
+      Effect.suspend(() => encode(value)).pipe(
+        // Whether there is a value is not up to a scalar. The same holds for `decode`.
+        Effect.filterOrFail((json): json is E => json !== null && isJson(json), () => "The codec did not return JSON"),
+        Effect.catchCause((cause) => Effect.fail(cause))
+      ),
+    decode: (input) => Effect.catchCause(Effect.suspend(() => decode(input)), refuse),
+    decodeLiteral: (literal) =>
+      Effect.suspend((): Effect.Effect<unknown, unknown> => {
+        const input = inputOf(literal)
+        return input === undefined ? Effect.fail("The literal does not fit") : decode(input)
+      }).pipe(Effect.catchCause(refuse))
+  }
+}

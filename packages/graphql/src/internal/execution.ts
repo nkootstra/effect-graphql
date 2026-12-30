@@ -140,8 +140,10 @@ export const execute = Effect.fnUntraced(function*<R>(
           const value = yield* Effect.catch(given, (problem) =>
             fail(position, `Argument ${describeProblem(name, problem)}`, problem.location && [problem.location]))
           decoded.push([name, value])
-        } else if (defaultInput !== undefined) decoded.push([name, yield* Effect.orDie(decodeInput(type, defaultInput.value))])
-        else if (type.kind === "NonNull") return yield* fail(position, `Argument "${name}" is required`)
+        } else if (defaultInput !== undefined) {
+          // Compilation decoded it once, but a codec of the application may change its mind.
+          decoded.push([name, yield* Effect.catch(decodeInput(type, defaultInput.value), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`))])
+        } else if (type.kind === "NonNull") return yield* fail(position, `Argument "${name}" is required`)
       }
       return argumentsOf(field.args.keys(), decoded)
     })
@@ -160,6 +162,7 @@ export const execute = Effect.fnUntraced(function*<R>(
   ): Effect.Effect<ResponseValue, Propagated, R> => {
     switch (type.kind) {
       case "Scalar":
+      case "Enum":
         return Effect.catch(type.encode(value), (issue) =>
           Effect.logError(`A resolver returned a value that is not a valid ${type.name}`, issue).pipe(
             Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))

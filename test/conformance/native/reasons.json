@@ -1,5 +1,8 @@
 {
   "coercion.boolean.variable.fromInt": "\"\\$on\" is not a valid Boolean",
+  "coercion.enum.fromString": "not a valid value of type \"Role\"",
+  "coercion.enum.unknownValue": "not a valid value of type \"Role\"",
+  "coercion.enum.variable.unknownValue": "\"\\$role\" is not a valid Role",
   "coercion.float.underflow": "not a valid value of type \"Float\"",
   "coercion.id.fromFloat": "not a valid value of type \"ID\"",
   "coercion.int.outOfRange": "not a valid value of type \"Int\"",
@@ -29,6 +32,7 @@
   "validation.merge.differentArguments": "\"echo\" have different arguments",
   "validation.merge.differentFields": "\"x\" are different fields",
   "validation.merge.nestedConflict": "\"x\" are different fields",
+  "validation.object.duplicateField": "more than one field \"a\"",
   "validation.operation.anonymousWithOther": "without a name must be the only",
   "validation.operation.duplicateName": "more than one operation with the name \"A\"",
   "validation.value.nullForNonNull": "\"Int!\" cannot be null",

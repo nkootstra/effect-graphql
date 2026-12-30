@@ -803,5 +803,97 @@
         "Query.b"
       ]
     }
+  },
+  {
+    "id": "execution.enum.output",
+    "schema": "enum Role { ADMIN GUEST } type Query { echo(role: Role, roles: [Role] = [GUEST]): String role: Role roles: [Role] }",
+    "root": {
+      "role": "ADMIN",
+      "roles": [
+        "GUEST",
+        null
+      ]
+    },
+    "document": "{ role roles }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "role": "ADMIN",
+        "roles": [
+          "GUEST",
+          null
+        ]
+      },
+      "errors": [],
+      "calls": [
+        "Query.role",
+        "Query.roles"
+      ]
+    }
+  },
+  {
+    "id": "execution.enum.wrongValue",
+    "schema": "enum Role { ADMIN GUEST } type Query { echo(role: Role, roles: [Role] = [GUEST]): String role: Role roles: [Role] }",
+    "root": {
+      "roles": [
+        "GUEST",
+        "OWNER"
+      ]
+    },
+    "document": "{ roles }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "roles": [
+          "GUEST",
+          null
+        ]
+      },
+      "errors": [
+        {
+          "path": [
+            "roles",
+            1
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.roles"
+      ]
+    }
+  },
+  {
+    "id": "execution.scalar.custom",
+    "schema": "scalar Any type Query { echo(any: Any, n: Int): String any: Any }",
+    "root": {
+      "any": {
+        "a": [
+          1,
+          null
+        ]
+      }
+    },
+    "document": "{ any }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "any": {
+          "a": [
+            1,
+            null
+          ]
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.any"
+      ]
+    }
   }
 ]

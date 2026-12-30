@@ -25,15 +25,18 @@ export type {
 } from "./Execution.ts"
 export { compile, InvalidSchemaError, schema } from "./Schema.ts"
 export type { CompiledSchema, CompileOptions, SchemaDefinition } from "./Schema.ts"
-export { Boolean, Float, ID, Int, list, nonNull, object, String, withDefault } from "./Type.ts"
+export { Boolean, enum, Float, ID, Int, list, nonNull, object, scalar, String, withDefault } from "./Type.ts"
 export type {
   ArgumentType,
   DefaultedType,
+  EnumType,
   InputType,
   InputOutputType,
+  Literal,
   NullableInputOutputType,
   NullableType,
   ObjectType,
   OutputType,
+  ScalarOptions,
   ScalarType
 } from "./Type.ts"

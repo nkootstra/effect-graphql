@@ -1,8 +1,10 @@
+import { Effect } from "effect"
 import { typeName } from "./coercion.ts"
-import type { InputDefinition } from "./definition.ts"
+import type { InputDefinition, LeafDefinition } from "./definition.ts"
 import type { DocumentNode, FieldNode, OperationNode, SelectionNode, SelectionSetNode, TypeNode, ValueNode, VariableDefinitionNode } from "./language/ast.ts"
 import { type ArgumentPlan, type FieldPlan, namedType, type ObjectPlan, type Registry } from "./registry.ts"
 import { builtInScalars } from "./scalars.ts"
+import { writtenIn } from "./literal.ts"
 
 /** A rule that a document breaks, at each place in the document that takes part in it. */
 export interface Violation {
@@ -13,8 +15,16 @@ export interface Violation {
 export interface Violations {
   /** Whether the document uses a part of GraphQL that this library does not have. It may be valid then. */
   readonly unsupported: boolean
-  /** Empty when the document may be executed. */
+  /** Empty when the document may be executed, if `literals` fit. */
   readonly violations: ReadonlyArray<Violation>
+  /** The values that only code of the application can judge. */
+  readonly literals: ReadonlyArray<LiteralCheck>
+}
+
+/** A value of a custom scalar, with what to report when its type refuses it. */
+export interface LiteralCheck extends Violation {
+  readonly type: LeafDefinition
+  readonly value: ValueNode
 }
 
 /** The offsets are a list and not arguments, because a document can repeat something more often than a call can have arguments. */
@@ -47,7 +57,7 @@ export const variableType = <R>(node: TypeNode, types: Registry<R>): InputDefini
     return item && { kind: "List", item }
   }
   const type = types.get(node.name) ?? builtInScalars.get(node.name)
-  return type?.kind === "Scalar" ? type : undefined
+  return type === undefined || type.kind === "Object" ? undefined : type
 }
 
 /**
@@ -58,20 +68,21 @@ export const variableType = <R>(node: TypeNode, types: Registry<R>): InputDefini
  */
 export const validate = <R>(document: DocumentNode, types: Registry<R>, maximum: number): Violations => {
   const violations: Array<Violation> = []
+  const literals: Array<LiteralCheck> = []
   let isFull = false
   const report: Report = (message, offsets) => {
     if (isFull) return
     isFull = !(violations.length < maximum)
-    violations.push(isFull ? { message: `The document has more than ${maximum} errors`, offsets: [] } : { message, offsets })
+    violations.push(isFull ? tooMany(maximum) : { message, offsets })
   }
 
   // Such a document is invalid, whatever else it uses.
   if (document.typeSystemDefinition !== undefined) {
     report("A request cannot define types", [document.typeSystemDefinition.offset])
-    return { unsupported: false, violations }
+    return { unsupported: false, violations, literals }
   }
   reportUnsupported(document, report)
-  if (violations.length > 0) return { unsupported: true, violations }
+  if (violations.length > 0) return { unsupported: true, violations, literals }
 
   for (const [name, operations] of groupBy(document.operations, (operation) => operation.name?.text ?? "")) {
     if (name === "") {
@@ -81,9 +92,22 @@ export const validate = <R>(document: DocumentNode, types: Registry<R>, maximum:
       report(`There is more than one operation with the name ${quote(name)}`, operations.map((operation) => operation.name?.offset ?? operation.offset))
     }
   }
-  for (const operation of document.operations) validateOperation(operation, types, report)
-  return { unsupported: false, violations }
+  for (const operation of document.operations) validateOperation(operation, types, { report, check: (literal) => literals.push(literal) })
+  return { unsupported: false, violations, literals }
 }
+
+const tooMany = (maximum: number): Violation => ({ message: `The document has more than ${maximum} errors`, offsets: [] })
+
+/** Adds the values of custom scalars that their types refuse. It stops as soon as there are more than `maximum` violations. */
+export const validateLiterals = Effect.fnUntraced(function*({ literals, violations }: Violations, maximum: number) {
+  const all = [...violations]
+  for (const { message, offsets, type, value } of literals) {
+    if (all.length > maximum) break
+    const fits = yield* Effect.match(type.decodeLiteral(writtenIn(value)), { onFailure: () => false, onSuccess: () => true })
+    if (!fits) all.push(all.length < maximum ? { message, offsets } : tooMany(maximum))
+  }
+  return all
+})
 
 const reportUnsupported = ({ fragments, operations }: DocumentNode, report: Report) => {
   const refuse = (feature: string, { offset }: { readonly offset: number }) => report(`${feature} are not supported yet`, [offset])
@@ -103,12 +127,19 @@ const reportUnsupported = ({ fragments, operations }: DocumentNode, report: Repo
   for (const fragment of fragments) refuse("Fragments", fragment)
 }
 
-const validateOperation = <R>(operation: OperationNode, types: Registry<R>, report: Report) => {
+/** Takes what validation finds. */
+interface Findings {
+  readonly report: Report
+  readonly check: (literal: LiteralCheck) => void
+}
+
+const validateOperation = <R>(operation: OperationNode, types: Registry<R>, findings: Findings) => {
+  const { report } = findings
   const query = types.get("Query")
   if (query?.kind !== "Object") return report("The schema has no query type", [operation.offset])
 
-  const variables = validateVariables(operation, types, report)
-  validateSelections(operation.selectionSet, query, types, variables, report)
+  const variables = validateVariables(operation, types, findings)
+  validateSelections(operation.selectionSet, query, types, variables, findings)
   validateMerging(fieldsOf(operation.selectionSet), report)
 }
 
@@ -119,27 +150,34 @@ interface Variable {
 }
 type Variables = ReadonlyMap<string, Variable>
 
-const validateVariables = <R>(operation: OperationNode, types: Registry<R>, report: Report): Variables => {
+const validateVariables = <R>(operation: OperationNode, types: Registry<R>, findings: Findings): Variables => {
+  const { report } = findings
   const variables = new Map<string, Variable>()
+  const used = new Set<string>()
+  // Reads every value, also those of fields and arguments that do not exist.
+  const visitValue = (value: ValueNode) => {
+    if (value.kind === "List") value.items.forEach(visitValue)
+    if (value.kind === "Object") {
+      for (const [name, fields] of groupBy(value.fields, (field) => field.name)) {
+        if (fields.length > 1) report(`An input object has more than one field ${quote(name)}`, fields.map(({ offset }) => offset))
+      }
+      value.fields.forEach((field) => visitValue(field.value))
+    }
+    if (value.kind !== "Variable") return
+    used.add(value.name)
+    if (!variables.has(value.name)) report(`The operation does not define the variable ${quote(`$${value.name}`)}`, [value.offset])
+  }
   for (const [name, nodes] of groupBy(operation.variables, (variable) => variable.name)) {
     if (nodes.length > 1) report(`There is more than one variable with the name ${quote(`$${name}`)}`, nodes.map(({ offset }) => offset))
     for (const node of nodes) {
       const type = variableType(node.type, types)
       if (type === undefined) reportVariableType(node, types, report)
-      else if (node.defaultValue !== undefined) validateValue(node.defaultValue, type, undefined, report)
+      else if (node.defaultValue !== undefined) validateValue(node.defaultValue, type, undefined, findings)
+      if (node.defaultValue !== undefined) visitValue(node.defaultValue)
       if (node === nodes[0]) variables.set(name, { node, type })
     }
   }
 
-  const used = new Set<string>()
-  // Reads every argument, also those of fields and arguments that do not exist.
-  const visitValue = (value: ValueNode) => {
-    if (value.kind === "List") value.items.forEach(visitValue)
-    if (value.kind === "Object") value.fields.forEach((field) => visitValue(field.value))
-    if (value.kind !== "Variable") return
-    used.add(value.name)
-    if (!variables.has(value.name)) report(`The operation does not define the variable ${quote(`$${value.name}`)}`, [value.offset])
-  }
   const visitSelections = (selectionSet: SelectionSetNode) => {
     for (const field of fieldsOf(selectionSet)) {
       for (const { value } of field.arguments) visitValue(value)
@@ -172,8 +210,9 @@ const validateSelections = <R>(
   parent: ObjectPlan<R>,
   types: Registry<R>,
   variables: Variables,
-  report: Report
+  findings: Findings
 ) => {
+  const { report } = findings
   for (const node of fieldsOf(selectionSet)) {
     const field = parent.fields.get(node.name)
     if (field === undefined) {
@@ -181,7 +220,7 @@ const validateSelections = <R>(
       continue
     }
     const place = quote(`${parent.name}.${node.name}`)
-    validateArguments(node, field, place, variables, report)
+    validateArguments(node, field, place, variables, findings)
 
     const named = namedType(field.output)
     const type = named && types.get(named.name)
@@ -189,18 +228,19 @@ const validateSelections = <R>(
       if (node.selectionSet !== undefined) report(`${place} has no fields to select, because its type is ${quote(typeName(field.output))}`, [node.selectionSet.offset])
     } else if (node.selectionSet === undefined) {
       report(`${place} needs a selection of the fields of ${quote(type.name)}`, [node.offset])
-    } else validateSelections(node.selectionSet, type, types, variables, report)
+    } else validateSelections(node.selectionSet, type, types, variables, findings)
   }
 }
 
-const validateArguments = <R>(node: FieldNode, field: FieldPlan<R>, place: string, variables: Variables, report: Report) => {
+const validateArguments = <R>(node: FieldNode, field: FieldPlan<R>, place: string, variables: Variables, findings: Findings) => {
+  const { report } = findings
   const given = groupBy(node.arguments, ({ name }) => name)
   for (const [name, nodes] of given) {
     if (nodes.length > 1) report(`${place} has more than one argument ${quote(name)}`, nodes.map(({ offset }) => offset))
     const argument = field.args.get(name)
     for (const { offset, value } of nodes) {
       if (argument === undefined) report(`${place} has no argument ${quote(name)}`, [offset])
-      else validateValue(value, argument.type, { variables, argument }, report)
+      else validateValue(value, argument.type, { variables, argument }, findings)
     }
   }
   for (const [name, { defaultInput, type }] of field.args) {
@@ -217,7 +257,8 @@ interface VariableScope {
 }
 
 /** The default of a variable has no `scope`, and the grammar allows no variable in it. */
-const validateValue = (value: ValueNode, type: InputDefinition, scope: VariableScope | undefined, report: Report): void => {
+const validateValue = (value: ValueNode, type: InputDefinition, scope: VariableScope | undefined, findings: Findings): void => {
+  const { check, report } = findings
   if (value.kind === "Variable") {
     const variable = scope?.variables.get(value.name)
     if (variable?.type === undefined || isUsageAllowed(variable, type, scope?.argument?.defaultInput !== undefined)) return
@@ -232,15 +273,23 @@ const validateValue = (value: ValueNode, type: InputDefinition, scope: VariableS
   }
   const nullable = type.kind === "NonNull" ? type.inner : type
   if (value.kind === "List" && nullable.kind === "List") {
-    for (const item of value.items) validateValue(item, nullable.item, scope && { variables: scope.variables }, report)
+    for (const item of value.items) validateValue(item, nullable.item, scope && { variables: scope.variables }, findings)
     return
   }
   // One item may be written without the brackets of any number of lists.
-  const scalar = namedType(nullable)
-  if (scalar?.kind === "Scalar" && scalar.decodeLiteral(value) === undefined) {
-    report(`This is not a valid value of type ${quote(typeName(type))}`, [value.offset])
-  }
+  const leaf = namedType(nullable)
+  if (leaf === undefined || leaf.kind === "Object") return
+  const violation = { message: `This is not a valid value of type ${quote(typeName(type))}`, offsets: [value.offset] }
+  if (leaf.acceptsLiteral === undefined) {
+    // A value with a variable in it is only complete when the operation runs.
+    if (!hasVariable(value)) check({ ...violation, type: leaf, value })
+  } else if (!leaf.acceptsLiteral(value)) report(violation.message, violation.offsets)
 }
+
+const hasVariable = (value: ValueNode): boolean =>
+  value.kind === "Variable"
+  || (value.kind === "List" && value.items.some(hasVariable))
+  || (value.kind === "Object" && value.fields.some((field) => hasVariable(field.value)))
 
 /** A variable that may be null fits a place that may not, when one of the two has a default. */
 const isUsageAllowed = ({ node: { defaultValue }, type }: Variable, location: InputDefinition, hasDefault: boolean): boolean => {
@@ -253,7 +302,7 @@ const isCompatible = (type: InputDefinition, location: InputDefinition): boolean
   if (location.kind === "NonNull") return type.kind === "NonNull" && isCompatible(type.inner, location.inner)
   if (type.kind === "NonNull") return isCompatible(type.inner, location)
   if (location.kind === "List") return type.kind === "List" && isCompatible(type.item, location.item)
-  return type.kind === "Scalar" && type.name === location.name
+  return type.kind !== "List" && type.name === location.name
 }
 
 /**

@@ -257,6 +257,49 @@ accept<Gql.FieldOptions<unknown, Identified, string, never, never, never>>({ arg
 accept<Gql.FieldOptions<unknown, Identified, string, never, never, never>>({ output: Gql.nonNull(Gql.String), resolve: trims })
 
 // ---------------------------------------------------------------------------
+// Enums and custom scalars
+// ---------------------------------------------------------------------------
+
+const Role = Gql.enum("Role", { ADMIN: "admin", GUEST: 0, OFF: false })
+is<Gql.EnumType<"admin" | 0 | false>>()(Role, true)
+Gql.field({ output: Role, resolve: () => Effect.succeed("admin" as const) })
+// @ts-expect-error Resolvers return the value, and not its name.
+Gql.field({ output: Role, resolve: () => Effect.succeed("ADMIN" as const) })
+Gql.object("A", Schema.Struct({ role: Schema.Literals(["admin", 0]) }), { a: Gql.property("role", Gql.nonNull(Role)) })
+// @ts-expect-error The enum has no value for every role of the domain.
+Gql.object("A", Schema.Struct({ role: Schema.Literals(["admin", "owner"]) }), { a: Gql.property("role", Gql.nonNull(Role)) })
+accept(Gql.enum("E", { A: 1 }))
+// @ts-expect-error A value is a string, a number or a boolean.
+accept(Gql.enum("E", { A: null }))
+
+const Time = Gql.scalar("Time", { codec: Schema.DateTimeUtcFromString })
+type Utc = typeof Schema.DateTimeUtcFromString.Type
+is<Gql.ScalarType<Utc>>()(Time, true)
+Gql.field({
+  args: { at: Gql.nonNull(Time), role: Role, roles: Gql.withDefault(Gql.nonNull(Gql.list(Gql.nonNull(Role))), ["admin", 0]) },
+  output: Time,
+  resolve: (_, args) => {
+    is<{ readonly at: Utc; readonly role?: "admin" | 0 | false | null; readonly roles: ReadonlyArray<"admin" | 0 | false> }>()(args, true)
+    return Effect.succeed(args.at)
+  }
+})
+// @ts-expect-error A resolver returns what the codec decodes to, and not what clients see.
+Gql.field({ output: Time, resolve: () => Effect.succeed("2026-01-01T00:00:00Z") })
+// @ts-expect-error The default is not a value of the enum.
+Gql.withDefault(Role, "ADMIN")
+
+accept(Gql.scalar("Big", { codec: Schema.BigIntFromString, literal: (literal) => literal.kind === "Int" ? literal.text : undefined }))
+// @ts-expect-error The codec decodes a string.
+accept(Gql.scalar("Big", { codec: Schema.BigIntFromString, literal: (literal) => literal.kind === "Int" ? 1 : undefined }))
+// @ts-expect-error The codec does not encode to JSON.
+accept(Gql.scalar("Big", { codec: Schema.BigInt }))
+declare const freeCodec: Schema.Codec<string>
+declare const auditedCodec: Schema.Codec<string, string, Audit>
+accept(Gql.scalar("Text", { codec: freeCodec }))
+// @ts-expect-error A codec may not need services.
+accept(Gql.scalar("Text", { codec: auditedCodec }))
+
+// ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
 
