@@ -34,14 +34,14 @@ describe("compile", () => {
       }))
       const Pet: Gql.ObjectType<Domain> = Gql.object("Pet", Domain, () => ({ id, owner: returns(Person) }))
 
-      const types = (yield* Gql.compile(Gql.schema({ query: { person: returns(Person) } })))[definition]
+      const types = (yield* Gql.compile(Gql.schema({ query: { person: returns(Person) } })))[definition].types
       expect([...types.keys()].toSorted()).toEqual(["ID", "Person", "Pet", "Query", "String"])
     }))
 
   it.effect("ignores later changes to the declaration", () =>
     Effect.gen(function*() {
       const query: Record<string, Gql.Field<unknown>> = { first: returns(Gql.object("A", Domain, { id })) }
-      const types = (yield* Gql.compile(Gql.schema({ query })))[definition]
+      const types = (yield* Gql.compile(Gql.schema({ query })))[definition].types
       query["second"] = returns(Gql.object("B", Domain, { id }))
       const compiled = types.get("Query")
       expect(compiled?.kind === "Object" && [...compiled.fields.keys()]).toEqual(["first"])
@@ -112,7 +112,7 @@ describe("compile", () => {
   it.effect("finds the types and the kinds inside the lists of arguments", () =>
     Effect.gen(function*() {
       const compiled = yield* Gql.compile(Gql.schema({ query: { a: accepting({ ids: Gql.nonNull(Gql.list(Gql.nonNull(Gql.list(Gql.Int)))) }) } }))
-      expect([...compiled[definition].keys()].toSorted()).toEqual(["Int", "Query", "String"])
+      expect([...compiled[definition].types.keys()].toSorted()).toEqual(["Int", "Query", "String"])
 
       // The types refuse these, so they only get here through a record or a type that hides them.
       const objects = Gql.list(Gql.object("A", Domain, { id })) as unknown as Gql.InputType<unknown>
@@ -167,7 +167,7 @@ describe("compile", () => {
   it.effect("keeps the default that was declared, also when the application changes it later", () =>
     Effect.gen(function*() {
       const value = [1]
-      const types = (yield* Gql.compile(Gql.schema({ query: { a: accepting({ x: Gql.withDefault(Gql.list(Gql.Int), value) }) } })))[definition]
+      const types = (yield* Gql.compile(Gql.schema({ query: { a: accepting({ x: Gql.withDefault(Gql.list(Gql.Int), value) }) } })))[definition].types
       value.push(2)
       const query = types.get("Query")
       expect(query?.kind === "Object" && query.fields.get("a")?.args.get("x")?.defaultInput).toEqual({ value: [1], size: 2 })
@@ -178,7 +178,7 @@ describe("compile", () => {
       let type: Gql.OutputType<null> = Gql.String
       for (let depth = 0; depth < 50_000; depth++) type = Gql.list(type)
       const compiled = yield* Gql.compile(Gql.schema({ query: { a: Gql.field({ output: type, resolve: () => Effect.succeed(null) }) } }))
-      expect([...compiled[definition].keys()]).toEqual(["Query", "String"])
+      expect([...compiled[definition].types.keys()]).toEqual(["Query", "String"])
     }))
 
   it.effect("rejects a type that is created again for each reference to itself", () =>

@@ -17,6 +17,7 @@ import {
   groups,
   reconcile,
   type Status,
+  missingLimits,
   supportPageMatches,
   type TestResult
 } from "./conformance/coverage.ts"
@@ -77,7 +78,9 @@ if (base !== "" && !/^0+$/.test(base)) {
   if (before === undefined) console.log(`${base} has no coverage list to compare with`)
   else problems.push(...compareWithBase(before, coverage))
 }
-if (!supportPageMatches(readFileSync(join(root, "SUPPORT.md"), "utf8"), coverage)) {
+const page = readFileSync(join(root, "SUPPORT.md"), "utf8")
+for (const id of missingLimits(page, coverage)) problems.push(`SUPPORT.md does not repeat the limit of rule ${id}`)
+if (!supportPageMatches(page, coverage)) {
   problems.push(`the capability table in SUPPORT.md is out of date, expected:\n${capabilityTable(coverage)}`)
 }
 

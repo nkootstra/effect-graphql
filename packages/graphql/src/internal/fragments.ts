@@ -1,4 +1,4 @@
-import type { DocumentNode, FieldNode, FragmentNode, FragmentSpreadNode, NameNode, OperationNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
+import type { DocumentNode, FieldNode, FragmentNode, FragmentSpreadNode, NameNode, OperationNode, SelectionNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
 
 /** The fragments of a document by name. */
 export type Fragments = ReadonlyMap<string, FragmentNode>
@@ -152,7 +152,7 @@ export const fieldsOf = <Type>(
   selectionSets: ReadonlyArray<On<Type, SelectionSetNode>>,
   fragments: Fragments,
   within: (parent: Type, condition: NameNode | undefined) => Type | undefined,
-  reads: () => boolean = () => true
+  reads: (selection: SelectionNode) => boolean
 ): ReadonlyArray<On<Type, FieldNode>> => {
   const fields: Array<On<Type, FieldNode>> = []
   const seen = new Set<string>()
@@ -162,7 +162,7 @@ export const fieldsOf = <Type>(
   }
   const collect = ({ node: { selections }, parent }: On<Type, SelectionSetNode>) => {
     for (const selection of selections) {
-      if (!reads()) continue
+      if (!reads(selection)) continue
       if (selection.kind === "Field") fields.push({ parent, node: selection })
       else if (selection.kind === "InlineFragment") enter(parent, selection.typeCondition, selection.selectionSet)
       else if (!seen.has(selection.name)) {

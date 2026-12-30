@@ -83,7 +83,7 @@ describe("nightly report", () => {
       differing: [],
       replay: `git checkout ${nativeSha} && pnpm install --frozen-lockfile && SEED=7 UPSTREAM_SHA=${upstreamSha} pnpm run nightly`
     })
-    expect(stdout).toContain("which cannot run 13 cases")
+    expect(stdout).toContain("which cannot run 6 cases")
   })
 
   it.each<readonly [string, () => EngineReport, string, string]>([
@@ -133,10 +133,10 @@ describe("nightly report", () => {
     ["the pinned release", "pinned.json", "pinned differs from the specification: `calls: ["],
     ["upstream", "upstream.json", "upstream differs from the specification: `calls: ["]
   ])("fails when %s leaves out a resolver that no error could cancel, and blames no other engine", (_name, file, problem) => {
-    // The null in `grid` cannot stop the root field `count`, which ran last in both engines.
+    // An error that leaves `data` cannot stop a field of the root, which ran last in both engines.
     const id = generated.map((input) => input.id).find((key) => [native, pinned].every(({ outcomes }) => {
       const { calls = [], data = null, errors = [] } = outcomes[key] ?? {}
-      return data !== null && calls.at(-1) === "Query.count" && errors.some(({ path = [] }) => path.length === 3 && path[2] === 1)
+      return data !== null && calls.at(-1)?.startsWith("Query.") === true && errors.some(({ path = [] }) => path.length === 3)
     })) ?? "none"
     const from = file === "native.json" ? native : pinned
     const { calls = [], origins = [] } = from.outcomes[id] ?? {}

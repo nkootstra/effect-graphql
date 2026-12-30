@@ -31,6 +31,8 @@ export interface Selection {
   /** Runs the work for an object of a type. It waits when the unfinished objects at its depth use too many selections. */
   readonly using?: <A, E, R>(type: string, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly locations?: ReadonlyArray<Location>
+  /** Why the object that this is selected from has no value: a condition of its selections is null. It is then its only selection. */
+  readonly refused?: { readonly message: string; readonly location: Location }
 }
 
 /** A query with its response keys merged, in the order in which they appear in the response. */

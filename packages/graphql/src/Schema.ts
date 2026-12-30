@@ -1,8 +1,9 @@
 import { Effect, Schema } from "effect"
 import type { Field, RecordServices } from "./Field.ts"
+import { type Annotations, annotationsOf, type DirectiveType } from "./Directive.ts"
 import { definition, type QueryDefinition, settings } from "./internal/definition.ts"
 import { checkOptions, type CompileOptions, type Settings } from "./internal/settings.ts"
-import { makeRegistry, type Registry } from "./internal/registry.ts"
+import { makeRegistry, type SchemaPlan } from "./internal/registry.ts"
 import { declareFields, type ObjectType, type ServicesOf } from "./Type.ts"
 
 export type { CompileOptions }
@@ -14,7 +15,7 @@ export interface SchemaDefinition<out R> {
 
 /** A valid schema, ready to use for any number of requests. It holds no request and no services. */
 export interface CompiledSchema<out R> {
-  readonly [definition]: Registry<R>
+  readonly [definition]: SchemaPlan<R>
   readonly [settings]: Settings
 }
 
@@ -25,15 +26,22 @@ export interface CompiledSchema<out R> {
  * says why, under "Write records in the call".
  *
  * `types` is for object types that no field refers to, because only an
- * interface leads to them.
+ * interface leads to them. `directives` is for those that clients can use. A
+ * directive that the schema applies itself is found without it.
  */
 export const schema = <F extends Readonly<Record<string, Field<unknown, unknown>>>, T extends ReadonlyArray<ObjectType<never, unknown>> = []>(
-  options: { readonly query: F; readonly types?: T }
+  options: Annotations<"SCHEMA"> & {
+    readonly query: F
+    readonly types?: T
+    readonly directives?: ReadonlyArray<DirectiveType<never>>
+  }
 ): SchemaDefinition<RecordServices<F> | ServicesOf<T[number]>> => ({
   [definition]: {
     kind: "Schema",
     query: { kind: "Object", name: "Query", interfaces: [], fields: () => declareFields(options.query) },
-    types: ((options.types ?? []) as ReadonlyArray<ObjectType<never, ServicesOf<T[number]>>>).map((type) => type?.[definition])
+    types: ((options.types ?? []) as ReadonlyArray<ObjectType<never, ServicesOf<T[number]>>>).map((type) => type?.[definition]),
+    directives: (options.directives ?? []).map((directive) => directive?.[definition]),
+    ...annotationsOf(options)
   }
 })
 
@@ -64,5 +72,5 @@ export const compile = Effect.fn("GraphQL.compile")(function*<R>(
   const registry = yield* makeRegistry(declaration[definition], largestDefault)
   const diagnostics = [...registry.diagnostics, ...checked.diagnostics]
   if (diagnostics.length > 0) return yield* new InvalidSchemaError({ diagnostics })
-  return { [definition]: registry.types, [settings]: checked.settings }
+  return { [definition]: registry.plan, [settings]: checked.settings }
 })

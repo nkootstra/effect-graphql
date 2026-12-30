@@ -86,7 +86,7 @@ describe("rejected cases", () => {
 
 describe("generated cases", () => {
   // Fixed, so that this test gives the same answer each time. The nightly run uses another seed each night.
-  const generated = generateCases(1, 1_500)
+  const generated = generateCases(1, 2_000)
   const [library, reference] = [runNative(generated), runReference(generated)]
 
   it("give the same result with the library and GraphQL.js", () => {

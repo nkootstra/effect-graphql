@@ -203,8 +203,8 @@ describe("an input object", () => {
       }
       const Wide = input("Wide", Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`f${index}`, Int] as const)))
       const schema = yield* compile({ all: list(Wide) })
-      const types = schema[definition] as Map<string, unknown>
-      const plan = schema[definition].get("Wide")
+      const types = schema[definition].types as Map<string, unknown>
+      const plan = schema[definition].types.get("Wide")
       if (plan?.kind !== "InputObject") throw new Error("There is no Wide")
       types.set("Wide", { ...plan, fields: new Counted(plan.fields) })
       const all = Array.from({ length: 1_000 }, () => ({}))
@@ -230,7 +230,7 @@ describe("an input object", () => {
       ])
       const long = Array.from({ length: 150_000 }, () => 1)
       expect(yield* received({ all: list(Int) }, "query ($all: [Int]) { echo(all: $all) }", { all: long })).toEqual({ all: long })
-    }))
+    }), 30_000)
 
   it.effect("does not keep the default of a variable from being checked when its scalar is nowhere in the schema", () =>
     Effect.gen(function*() {

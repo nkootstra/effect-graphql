@@ -5,17 +5,22 @@ import * as Gql from "../../src/index.ts"
 /** A schema that the library cannot declare yet, with the name of the feature that it needs. */
 export class OutsideSubset extends Error {}
 
-const outside: ReadonlyMap<string, string> = new Map([["directive", "directive definitions"]])
-
 type TypeReference =
   | { readonly kind: "Named"; readonly name: string }
   | { readonly kind: "List"; readonly inner: TypeReference }
   | { readonly kind: "NonNull"; readonly inner: TypeReference }
-interface ArgumentText {
+interface AppliedText {
+  readonly name: string
+  readonly args: Readonly<Record<string, Json>>
+}
+interface Annotated {
+  readonly applied: ReadonlyArray<AppliedText>
+}
+interface ArgumentText extends Annotated {
   readonly type: TypeReference
   readonly defaultValue?: { readonly value: Json }
 }
-interface FieldText {
+interface FieldText extends Annotated {
   readonly args: ReadonlyMap<string, ArgumentText>
   readonly type: TypeReference
 }
@@ -24,24 +29,31 @@ interface WithFields {
   readonly fields: ReadonlyMap<string, FieldText>
 }
 
-type TypeText =
+interface DirectiveText extends Annotated {
+  readonly args: ReadonlyMap<string, ArgumentText>
+  readonly isRepeatable: boolean
+  readonly locations: ReadonlyArray<string>
+}
+
+/** TypeScript cannot know from text where a directive can be. */
+type AnyDirective = Gql.DirectiveType<Gql.SchemaLocation, Record<string, never>>
+
+type TypeText = Annotated & (
   | (WithFields & { readonly kind: "Object" })
   | (WithFields & { readonly kind: "Interface" })
   | { readonly kind: "Union"; readonly members: ReadonlyArray<string> }
-  | { readonly kind: "Enum"; readonly values: ReadonlyArray<string> }
+  | { readonly kind: "Enum"; readonly values: ReadonlyMap<string, Annotated> }
   | { readonly kind: "Scalar" }
   | { readonly kind: "InputObject"; readonly isOneOf: boolean; readonly fields: ReadonlyMap<string, ArgumentText> }
+)
 
-/** Reads the types of a schema definition that the library can declare, and refuses the rest by name. */
-const readTypes = (text: string): ReadonlyMap<string, TypeText> => {
+/** Reads the types and directives of a schema definition that the library can declare, and refuses the rest by name. */
+const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText>; readonly directives: ReadonlyMap<string, DirectiveText> } => {
   const tokens = text.match(/"[^"]*"|-?\d+(?:\.\d+)?|\w+|[^\s,]/g) ?? []
   let position = 0
   const take = (expected?: string): string => {
     const token = tokens[position++]
-    if (token === "@") throw new OutsideSubset("directives in a schema")
     if (token !== undefined && (expected === undefined || token === expected)) return token
-    const feature = outside.get(token ?? "")
-    if (feature !== undefined) throw new OutsideSubset(feature)
     throw new Error(`Expected ${expected ?? "more"}, found ${token ?? "the end"} in ${text}`)
   }
   const skip = (token: string): boolean => tokens[position] === token && position++ >= 0
@@ -61,7 +73,8 @@ const readTypes = (text: string): ReadonlyMap<string, TypeText> => {
   const readArgument = (): ArgumentText => {
     take(":")
     const type = readType()
-    return skip("=") ? { type, defaultValue: { value: readValue() } } : { type }
+    const defaultValue = skip("=") ? { defaultValue: { value: readValue() } } : {}
+    return { type, ...defaultValue, applied: readApplied() }
   }
   const readValue = (): Json => {
     if (skip("{")) {
@@ -79,6 +92,19 @@ const readTypes = (text: string): ReadonlyMap<string, TypeText> => {
     // The value of an enum is its name here.
     return /^[A-Z_]/i.test(token) && !["true", "false", "null"].includes(token) ? token : JSON.parse(token) as Json
   }
+  const readApplied = (): ReadonlyArray<AppliedText> => {
+    const applied: Array<AppliedText> = []
+    while (skip("@")) {
+      const name = take()
+      const args = skip("(") ? entries(")", () => {
+        take(":")
+        return readValue()
+      }) : []
+      applied.push({ name, args: Object.fromEntries(args) })
+    }
+    return applied
+  }
+  const readArguments = () => skip("(") ? entries(")", readArgument) : new Map<string, ArgumentText>()
   const readNames = (separator: string): ReadonlyArray<string> => {
     skip(separator)
     const names = [take()]
@@ -86,36 +112,47 @@ const readTypes = (text: string): ReadonlyMap<string, TypeText> => {
     return names
   }
   const readField = (): FieldText => {
-    const args = skip("(") ? entries(")", readArgument) : new Map<string, ArgumentText>()
+    const args = readArguments()
     take(":")
-    return { args, type: readType() }
+    return { args, type: readType(), applied: readApplied() }
   }
 
   const types = new Map<string, TypeText>()
+  const directives = new Map<string, DirectiveText>()
   while (position < tokens.length) {
+    if (skip("directive")) {
+      take("@")
+      const name = take()
+      const args = readArguments()
+      const applied = readApplied()
+      const isRepeatable = skip("repeatable")
+      take("on")
+      directives.set(name, { args, applied, isRepeatable, locations: readNames("|") })
+      continue
+    }
     if (skip("scalar")) {
-      types.set(take(), { kind: "Scalar" })
-      if (tokens[position] === "@") take()
+      types.set(take(), { kind: "Scalar", applied: readApplied() })
       continue
     }
     if (skip("input")) {
       const name = take()
-      const isOneOf = tokens[position] === "@" && tokens[position + 1] === "oneOf"
-      if (isOneOf) position += 2
+      const applied = readApplied()
       take("{")
-      types.set(name, { kind: "InputObject", isOneOf, fields: entries("}", readArgument) })
+      types.set(name, { kind: "InputObject", applied, isOneOf: applied.some((other) => other.name === "oneOf"), fields: entries("}", readArgument) })
       continue
     }
     if (skip("enum")) {
       const name = take()
+      const applied = readApplied()
       take("{")
-      types.set(name, { kind: "Enum", values: [...entries("}", () => undefined).keys()] })
+      types.set(name, { kind: "Enum", applied, values: entries("}", () => ({ applied: readApplied() })) })
       continue
     }
     if (skip("union")) {
       const name = take()
+      const applied = readApplied()
       take("=")
-      types.set(name, { kind: "Union", members: readNames("|") })
+      types.set(name, { kind: "Union", applied, members: readNames("|") })
       continue
     }
     const kind = skip("interface") ? "Interface" : "Object"
@@ -123,12 +160,13 @@ const readTypes = (text: string): ReadonlyMap<string, TypeText> => {
     const name = take()
     if (name === "Mutation" || name === "Subscription") throw new OutsideSubset(`${name.toLowerCase()}s`)
     const interfaces = skip("implements") ? readNames("&") : []
+    const applied = readApplied()
     // A type can be written without fields, which is a mistake in the schema and not in the case.
-    const hasFields = tokens[position] === "{" || (position < tokens.length && !["type", "interface", "union", "enum", "input", "scalar", "@"].includes(tokens[position] ?? ""))
+    const hasFields = tokens[position] === "{" || (position < tokens.length && !["type", "interface", "union", "enum", "input", "scalar", "directive"].includes(tokens[position] ?? ""))
     if (hasFields) take("{")
-    types.set(name, { kind, interfaces, fields: hasFields ? entries("}", readField) : new Map() })
+    types.set(name, { kind, interfaces, applied, fields: hasFields ? entries("}", readField) : new Map() })
   }
-  return types
+  return { directives, types }
 }
 
 export const isRecord = (value: unknown): value is Readonly<Record<string, Json>> =>
@@ -150,8 +188,30 @@ const scalars = { Int: Gql.Int, Float: Gql.Float, String: Gql.String, Boolean: G
  * The types come from text, so TypeScript cannot know what they accept.
  */
 export const declareSchema = (text: string, root: Json, onCall: (field: string, parent: unknown) => (value: Json) => unknown): Gql.SchemaDefinition<never> => {
-  const types = readTypes(text)
+  const { directives, types } = readTypes(text)
   const declared = new Map<string, Gql.ObjectType<never> | Gql.InputOutputType<never>>()
+
+  const declaredDirectives = new Map<string, AnyDirective>()
+  /** The library writes these three itself, for what an option says. */
+  const annotationsOf = ({ applied }: Annotated) => {
+    const builtIn = (name: string, arg: string) => {
+      const found = applied.find((other) => other.name === name)
+      if (found === undefined) return undefined
+      // Without a URL there is nothing to say, and the library has to refuse that.
+      return (Object.hasOwn(found.args, arg) || name === "specifiedBy" ? found.args[arg] ?? null : "No longer supported") as string
+    }
+    const deprecated = builtIn("deprecated", "reason")
+    const specifiedBy = builtIn("specifiedBy", "url")
+    return {
+      ...(deprecated === undefined ? {} : { deprecated }),
+      ...(specifiedBy === undefined ? {} : { specifiedBy }),
+      appliedDirectives: applied.flatMap(({ args, name }) =>
+        ["deprecated", "specifiedBy", "oneOf"].includes(name) ? [] : [Gql.apply(declaredDirectives.get(name) as AnyDirective, Object.fromEntries(Object.entries(args).map(([arg, value]) => {
+          const type = directives.get(name)?.args.get(arg)?.type
+          return [arg, type === undefined ? value : withBrackets(value, type)]
+        })) as Record<string, never>)])
+    }
+  }
 
   const typeOf = (reference: TypeReference): Gql.InputOutputType<never> => {
     if (reference.kind === "List") return Gql.list(typeOf(reference.inner)) as unknown as Gql.InputOutputType<never>
@@ -161,7 +221,7 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
     if (type === undefined) throw new Error(`The schema has no type ${reference.name}`)
     return type as unknown as Gql.InputOutputType<never>
   }
-  /** A default as a resolver receives it: text may leave out the brackets around one item. */
+  /** A default, or an argument of an applied directive, as TypeScript code gives it: text may leave out the brackets around one item. */
   const withBrackets = (value: Json, reference: TypeReference): Json => {
     if (value === null) return null
     if (reference.kind === "NonNull") return withBrackets(value, reference.inner)
@@ -174,10 +234,10 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
     }))
   }
   const argumentsOf = (args: ReadonlyMap<string, ArgumentText>) =>
-    Object.fromEntries([...args].map(([name, { defaultValue, type }]) => {
-      const input: Gql.InputType<unknown> = typeOf(type)
-      return [name, defaultValue === undefined ? input : Gql.withDefault(input, withBrackets(defaultValue.value, type))] as const
-    })) as Readonly<Record<string, Gql.NullableInputType<unknown>>>
+    Object.fromEntries([...args].map(([name, argument]) => {
+      const input: Gql.InputType<unknown> = typeOf(argument.type)
+      return [name, Gql.annotate(argument.defaultValue === undefined ? input : Gql.withDefault(input, withBrackets(argument.defaultValue.value, argument.type)) as unknown as Gql.InputType<unknown>, annotationsOf(argument))] as const
+    })) as unknown as Readonly<Record<string, Gql.NullableInputType<unknown>>>
   /** Gives each object in a value of an interface or a union the type that its `__typename` says. */
   const inType = (reference: TypeReference, value: unknown): unknown => {
     if (reference.kind === "NonNull") return inType(reference.inner, value)
@@ -188,9 +248,10 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
     return type === undefined ? value : Gql.as(type as Gql.ObjectType<unknown>, value)
   }
   const fieldsOf = (parentName: string, fields: ReadonlyMap<string, FieldText>, parentOf: (parent: unknown) => unknown) =>
-    Object.fromEntries([...fields].map(([name, { args, type }]) => [
+    Object.fromEntries([...fields].map(([name, { applied, args, type }]) => [
       name,
       Gql.field({
+        ...annotationsOf({ applied }),
         args: argumentsOf(args) as Gql.Arguments,
         output: typeOf(type),
         resolve: (parent: unknown, received) =>
@@ -207,36 +268,48 @@ export const declareSchema = (text: string, root: Json, onCall: (field: string, 
 
   /** An interface has to exist before the types that implement it, also when the text has it later. */
   const started = new Set<string>()
-  const interfacesOf = ({ interfaces }: WithFields) => ({
+  const optionsOf = ({ applied, interfaces }: WithFields & Annotated) => ({
+    ...annotationsOf({ applied }),
     implements: interfaces.map((name) => {
       const type = types.get(name)
       if (type?.kind === "Interface") declareInterface(name, type)
       return declared.get(name) as unknown as Gql.InterfaceType<string>
     })
   })
-  const declareInterface = (name: string, type: WithFields) => {
+  const declareInterface = (name: string, type: WithFields & Annotated) => {
     if (started.has(name)) return
     // In a circle of interfaces, one of them misses the other.
     started.add(name)
-    const signatures = () => Object.fromEntries([...type.fields].map(([field, { args, type: output }]) =>
-      [field, Gql.signature({ args: argumentsOf(args) as Gql.Arguments, output: typeOf(output) })]))
-    declared.set(name, Gql.interface(name, signatures, interfacesOf(type)) as unknown as Gql.ObjectType<never>)
+    const signatures = () => Object.fromEntries([...type.fields].map(([field, { applied, args, type: output }]) =>
+      [field, Gql.signature({ ...annotationsOf({ applied }), args: argumentsOf(args) as Gql.Arguments, output: typeOf(output) })]))
+    declared.set(name, Gql.interface(name, signatures, optionsOf(type)) as unknown as Gql.ObjectType<never>)
   }
-  const declareObject = (name: string, type: WithFields) =>
-    declared.set(name, Gql.object(name, Schema.Unknown, () => fieldsOf(name, type.fields, (parent) => parent), interfacesOf(type)) as unknown as Gql.ObjectType<never>)
+  const declareObject = (name: string, type: WithFields & Annotated) =>
+    declared.set(name, Gql.object(name, Schema.Unknown, () => fieldsOf(name, type.fields, (parent) => parent), optionsOf(type)) as unknown as Gql.ObjectType<never>)
 
+  // The options are read when the schema is compiled, so a directive can use every type and directive.
+  for (const [name, { applied, args, isRepeatable, locations }] of directives) {
+    declaredDirectives.set(name, Gql.directive(name, () => ({
+      ...annotationsOf({ applied }),
+      args: argumentsOf(args) as Gql.Arguments,
+      locations: locations as ReadonlyArray<Gql.ExecutableLocation>,
+      repeatable: isRepeatable
+    })) as unknown as AnyDirective)
+  }
   for (const [name, type] of types) {
     if (name === "Query") continue
-    if (type.kind === "Scalar") declared.set(name, Gql.scalar(name, { codec: Schema.Json }) as unknown as Gql.InputOutputType<never>)
+    if (type.kind === "Scalar") declared.set(name, Gql.scalar(name, { codec: Schema.Json, ...annotationsOf(type) }) as unknown as Gql.InputOutputType<never>)
     else if (type.kind === "InputObject") {
       const { fields, isOneOf } = type
-      declared.set(name, (isOneOf ? Gql.oneOf(name, () => argumentsOf(fields) as Record<string, never>) : Gql.input(name, () => argumentsOf(fields))) as unknown as Gql.InputOutputType<never>)
-    } else if (type.kind === "Enum") declared.set(name, Gql.enum(name, Object.fromEntries(type.values.map((value) => [value, value]))) as unknown as Gql.InputOutputType<never>)
+      declared.set(name, (isOneOf ? Gql.oneOf(name, () => argumentsOf(fields) as Record<string, never>, annotationsOf(type)) : Gql.input(name, () => argumentsOf(fields), annotationsOf(type))) as unknown as Gql.InputOutputType<never>)
+    } else if (type.kind === "Enum") declared.set(name, Gql.enum(name, Object.fromEntries([...type.values.keys()].map((value) => [value, value])), {
+      ...annotationsOf(type), values: Object.fromEntries([...type.values].map(([value, annotated]) => [value, annotationsOf(annotated)]))
+    }) as unknown as Gql.InputOutputType<never>)
     else if (type.kind === "Object") declareObject(name, type)
     else if (type.kind === "Interface") declareInterface(name, type)
-    else declared.set(name, Gql.union(name, () => type.members.map((member) => declared.get(member) as Gql.ObjectType<never>)) as unknown as Gql.ObjectType<never>)
+    else declared.set(name, Gql.union(name, () => type.members.map((member) => declared.get(member) as Gql.ObjectType<never>), annotationsOf(type)) as unknown as Gql.ObjectType<never>)
   }
   const query = types.get("Query")
   const objects = [...types].flatMap(([name, type]) => type.kind === "Object" && name !== "Query" ? [declared.get(name) as Gql.ObjectType<never>] : [])
-  return Gql.schema({ query: fieldsOf("Query", query?.kind === "Object" ? query.fields : new Map(), () => root), types: objects })
+  return Gql.schema({ query: fieldsOf("Query", query?.kind === "Object" ? query.fields : new Map(), () => root), types: objects, directives: [...declaredDirectives.values()] })
 }

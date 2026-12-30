@@ -22,9 +22,11 @@ The library targets the September 2026 editions of the [GraphQL specification](h
 
 Passing tests do not prove full compliance with the specification. A capability is "Partly supported" when the library passes some of its cases, and becomes "Supported" when every section it covers has a passing case.
 
-What works today is a query over objects, interfaces, unions, lists, enums, the five built-in scalars and custom ones, with aliases, arguments, input objects, variables, defaults, fragments, `__typename` and more than one operation in a document. The library does not support directives and the introspection fields `__schema` and `__type` yet. A document that uses one of them is refused, and nothing in it runs. The error names the feature. The [package README](packages/graphql/README.md#what-a-query-can-use) has the full list.
+What works today is a query over objects, interfaces, unions, lists, enums, the five built-in scalars and custom ones, with aliases, arguments, input objects, variables, defaults, fragments, directives, `__typename` and more than one operation in a document. The library does not support the introspection fields `__schema` and `__type` yet. A document that uses one of them is refused, and nothing in it runs. The error names the feature. The [package README](packages/graphql/README.md#what-a-query-can-use) has the full list.
 
 The library has no HTTP support. [`examples/http`](examples/http/README.md) shows how an application can serve one route for `POST` requests itself. That code is not part of the package, and its documentation lists what it lacks. CI runs the HTTP cases with it that need no missing feature. They say nothing about the library, so its row above stays "Not implemented".
+
+One rule has a known limit. The library does not check the values that variables have at runtime in the arguments of a directive that the application declares, because it never reads them. So a variable that is `null` for an argument that cannot be null is no error there, although section 5.8.5 asks for one.
 
 SDL import, federation, persisted operations, file uploads and a GraphQL client are not planned for the first release.
 

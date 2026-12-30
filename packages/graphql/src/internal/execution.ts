@@ -19,7 +19,7 @@ export interface ResponseMap {
 }
 
 export interface ResponseError extends PublicError {
-  /** Where the field is in `data`. Absent when the request did not run. */
+  /** Where the field is in `data`. Absent when the request did not run, or when the error is about all of `data`. */
   readonly path?: ReadonlyArray<string | number>
   /** Where the cause is in the document. */
   readonly locations?: ReadonlyArray<Location>
@@ -165,14 +165,14 @@ const run = Effect.fnUntraced(function*<R>(
   /** Ends with the request. */
   scope: Scope.Scope
 ): Effect.fn.Return<ExecutionResult, never, R> {
-  const types = schema[definition]
+  const { types } = schema[definition]
   // One request cannot use the permits of another.
   const permits = yield* Semaphore.make(options.concurrency)
   const errors: Array<ResponseError> = []
 
   const record = ({ path, selection }: Position, places?: ReadonlyArray<Location>) => ({ message }: PublicError) => {
     const locations = places ?? selection.locations
-    errors.push({ message, path, ...(locations === undefined ? {} : { locations }) })
+    errors.push({ message, ...(path.length === 0 ? {} : { path }), ...(locations === undefined ? {} : { locations }) })
   }
 
   // Siblings that are ready to continue may fail in the same turn of the
@@ -341,7 +341,7 @@ const run = Effect.fnUntraced(function*<R>(
     position: Position
   ): Effect.Effect<ResponseMap, Propagated, R> => {
     const type = types.get(typeName)
-    const work = Effect.flatMap(select(typeName, position), (selected) => Effect.forEach(
+    const work = Effect.flatMap(select(typeName, position), (selected) => selected[0]?.refused !== undefined ? fail(position, selected[0].refused.message, [selected[0].refused.location]) : Effect.forEach(
       selected,
       (selection): Effect.Effect<readonly [string, ResponseValue], Propagated, R> => {
         if (selection.field === "__typename") return Effect.succeed([selection.responseKey, typeName])

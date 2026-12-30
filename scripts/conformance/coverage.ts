@@ -46,6 +46,8 @@ export interface Rule {
   /** `false` for a section without requirements for this library. It then needs a reason. */
   readonly applies: boolean
   readonly reason?: string
+  /** What the library leaves out of this section, although the cases pass. SUPPORT.md says the same. */
+  readonly limit?: string
   readonly cases: ReadonlyArray<string>
 }
 
@@ -232,6 +234,10 @@ export const capabilityTable = (coverage: Coverage): string =>
       `| ${title} | ${labels[status]} | ${milestone} |`
     )
   ].join("\n")
+
+/** The limits of rules that the page does not mention. An empty one says nothing, so it is never mentioned. */
+export const missingLimits = (page: string, coverage: Coverage): ReadonlyArray<string> =>
+  coverage.rules.flatMap(({ id, limit }) => limit === undefined || (limit.trim() !== "" && page.includes(limit)) ? [] : [id])
 
 /** Whether the first table of the page is the capability table, without rows of its own. */
 export const supportPageMatches = (page: string, coverage: Coverage): boolean =>

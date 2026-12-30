@@ -1,6 +1,8 @@
 import type { EngineInput, Json } from "./outcome.ts"
 
 const schema = `
+directive @tag(n: Int, by: Filter, role: Role = GUEST) repeatable on QUERY | FIELD | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION
+directive @once(id: ID!) on FIELD | INLINE_FRAGMENT
 enum Role { ADMIN GUEST }
 input Filter { role: Role n: Int = 5 text: String! = "t" id: ID! and: [Filter!] pick: Pick }
 input Pick @oneOf { id: ID ns: [Int!] filter: Filter }
@@ -135,16 +137,29 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
     return [`[${items.map(([literal]) => literal).join(pick([" ", ", "]))}]`, items.map(([, value]) => value)]
   }
 
+  /** Directives for one place, with a space before them. `use` declares a variable, where one can be. */
+  const makeDirectives = (use: Use, canSkip = true): string => {
+    if (chance(0.92)) return ""
+    const condition = () => (chance(0.4) ? use("Boolean!") : undefined) ?? makeValue("Boolean!", use)[0]
+    const one = (): string => {
+      if (chance(0.02)) return pick(["@missing", "@deprecated", "@skip", `@tag(no: 1)`, "@once(id: 1)", "@once(id: 1) @once(id: 2)"])
+      if (canSkip && chance(0.7)) return `@${pick(["skip", "include"])}(if: ${condition()})`
+      const args = [["n", "Int"], ["by", "Filter"], ["role", "Role"]].filter(() => chance(0.3)).map(([name = "", type = ""]) => `${name}: ${(chance(0.3) ? use(type) : undefined) ?? makeValue(type, use)[0]}`)
+      return `@tag${args.length > 0 ? `(${args.join(" ")})` : ""}`
+    }
+    return ` ${[one(), ...times(1, one)].join(" ")}`
+  }
+
   /** The named fragments of one document, with the type that each is on. */
   let fragments: Array<{ readonly name: string; readonly type: string; readonly text: string }> = []
   /** Moves selections to a fragment, which is sometimes on another type or in a cycle. */
-  const fragment = (narrowed: string, parts: ReadonlyArray<string>): string => {
+  const fragment = (narrowed: string, parts: ReadonlyArray<string>, use: Use): string => {
     const type = chance(0.03) ? pick(["Query", "User", "Role", "Missing"]) : narrowed
-    if (chance(0.4)) return `... ${chance(0.4) ? "" : `on ${type} `}{ ${parts.join(" ")} }`
+    if (chance(0.4)) return `...${chance(0.4) ? "" : ` on ${type}`}${makeDirectives(use)} { ${parts.join(" ")} }`
     const name = `F${fragments.length}`
     const cycle = chance(0.02) ? ` ...${name}` : ""
-    fragments.push({ name, type, text: `fragment ${name} on ${type} { ${parts.join(" ")}${cycle} }` })
-    return `...${name}`
+    fragments.push({ name, type, text: `fragment ${name} on ${type}${makeDirectives(use, false)} { ${parts.join(" ")}${cycle} }` })
+    return `...${name}${makeDirectives(use)}`
   }
   const makeOperation = (name: string) => {
     const declared: Array<string> = []
@@ -155,7 +170,7 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
       const required = !optional.endsWith("!") && chance(0.2) ? `${optional}!` : optional
       // GraphQL.js refuses this default, and the case validation.oneOf.variableWithDefault covers that.
       const defaultValue = chance(0.3) && (!isOneOf || required.endsWith("!")) ? ` = ${chance(0.1) ? "null" : makeValue(required, () => undefined)[0]}` : ""
-      declared.push(`$${variable}: ${required}${defaultValue}`)
+      declared.push(`$${variable}: ${required}${defaultValue}${makeDirectives(() => undefined, false)}`)
       // Without braces around it, a missing value stays absent and does not become null.
       if (chance(0.85)) variables[variable] = makeValue(required, () => undefined)[1]
       return `$${variable}`
@@ -169,21 +184,23 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
         )
         const alias = args.length > 0 ? chance(0.9) : chance(0.2)
         const text = `${alias ? `${pick(["a", "b", "c", "d", "e", "f", "g", "h"])}: ` : ""}${field.name}${args.length > 0 ? `(${args.join(", ")})` : ""}`
-        return field.children === undefined ? text : `${text} ${select(field.children, depth - 1)}`
+        const annotated = `${text}${makeDirectives(use)}`
+        return field.children === undefined ? annotated : `${annotated} ${select(field.children, depth - 1)}`
       })
       if (parts.length > 0 && chance(0.15)) parts.push(change(pick(parts as [string, ...Array<string>])))
       if (chance(isAbstract(type) ? 0.8 : 0.1)) {
         // On an interface, a union or a member, and rarely on a type that cannot be there.
         const narrowed = pick(["User", "Team", "Node", "Subject"])
-        if (type !== "Query") for (const on of chance(0.5) ? [narrowed, narrowed === "User" ? "Team" : "User"] : [narrowed]) parts.push(`... on ${on} ${select(on, depth - 1)}`)
+        if (type !== "Query") for (const on of chance(0.5) ? [narrowed, narrowed === "User" ? "Team" : "User"] : [narrowed]) parts.push(`... on ${on}${makeDirectives(use)} ${select(on, depth - 1)}`)
       }
-      if (parts.length > 0 && chance(0.2)) parts.push(fragment(type, parts.splice(Math.floor(random() * parts.length))))
+      if (parts.length > 0 && chance(0.2)) parts.push(fragment(type, parts.splice(Math.floor(random() * parts.length)), use))
       const known = fragments.filter((other) => other.type === type)
-      if (known.length > 0 && chance(0.3)) parts.push(`...${pick(known as [typeof known[number], ...typeof known]).name}`)
+      if (known.length > 0 && chance(0.3)) parts.push(`...${pick(known as [typeof known[number], ...typeof known]).name}${makeDirectives(use)}`)
       return parts.length === 0 && chance(0.7) ? `{ ${pick(fields as readonly [Field, ...ReadonlyArray<Field>]).name} }` : `{ ${parts.join(pick([" ", "\n", ", ", " # comment\r\n"]))} }`
     }
     const body = select("Query", 3)
-    const head = declared.length > 0 ? `query ${name}(${declared.join(", ")}) ` : name === "" ? "" : `query ${name} `
+    const annotated = makeDirectives(use, false)
+    const head = declared.length > 0 ? `query ${name}(${declared.join(", ")})${annotated} ` : name === "" && annotated === "" ? "" : `query ${name}${annotated} `
     return { text: `${head}${body}`, variables }
   }
 

@@ -3,7 +3,7 @@ import type { EnumDefinition } from "./definition.ts"
 import { readsLiterals } from "./scalars.ts"
 
 /** Reads `values` once, so that later changes to it have no effect. Compilation checks it. */
-export const enumDefinition = (name: string, values: Readonly<Record<string, unknown>>): EnumDefinition => {
+export const enumDefinition = (name: string, values: Readonly<Record<string, unknown>>): Omit<EnumDefinition, "valueAnnotations"> => {
   const entries = Object.entries(values)
   const byName: ReadonlyMap<unknown, unknown> = new Map(entries)
   const byValue: ReadonlyMap<unknown, string> = new Map(entries.map(([key, value]) => [value, key]))

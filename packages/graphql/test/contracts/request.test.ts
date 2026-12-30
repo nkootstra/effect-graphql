@@ -195,7 +195,7 @@ describe("a request that cannot run", () => {
     ["a syntax error", { document: "{ user(id: 1) { id }" }, "Expected"],
     ["a validation error after a valid field", { document: "{ user(id: 1) { id } missing }" }, "has no field"],
     ["a validation error in another operation", { document: "query A { user(id: 1) { id } } query B { missing }", operationName: "A" }, "has no field"],
-    ["a feature that is not supported", { document: "{ user(id: 1) { id @a } }" }, "not supported yet"],
+    ["a feature that is not supported", { document: "{ user(id: 1) { id } __schema { x } }" }, "not supported yet"],
     ["a mutation", { document: "mutation { user(id: 1) { id } }" }, "Mutations are not supported yet"],
     ["an unknown operation", { document: "query A { user(id: 1) { id } }", operationName: "B" }, "no operation with the name \"B\""],
     ["a long unknown operation", { document: "query A { user(id: 1) { id } }", operationName: "B".repeat(1_000) }, `no operation with the name "${"B".repeat(100)}…"`],

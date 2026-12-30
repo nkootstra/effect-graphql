@@ -70,9 +70,10 @@ The library has no HTTP support yet. The repository has [an example](https://git
 | Supported | Refused with an error for now |
 |---|---|
 | Queries with names, more than one operation in a document, aliases | Mutations and subscriptions |
-| Arguments with literals, lists, input objects and variables, and defaults of all of these | Directives |
-| Objects, interfaces, unions, lists, enums, the five built-in scalars and your own | The introspection fields `__schema` and `__type` |
+| Arguments with literals, lists, input objects and variables, and defaults of all of these | The introspection fields `__schema` and `__type` |
+| Objects, interfaces, unions, lists, enums, the five built-in scalars and your own | |
 | Merging of fields with the same response key, fragments, and `__typename` | |
+| `@skip`, `@include`, and directives of your own | |
 
 The whole document is checked before anything runs. When a feature that is not supported yet is the reason for a refusal, the error says so.
 
@@ -208,3 +209,27 @@ const find = Gql.field({
 - A client gives exactly one field of a `oneOf`, and it cannot be `null`. Its fields have no `nonNull` and no default.
 - An input object can refer to itself. Pass the fields as a function and annotate the constant with `Gql.InputObjectType<Value>`. `compile` refuses types without a finite value and defaults that contain themselves.
 - A resolver should not change its arguments: equal parts of one default can be the same object.
+
+### Descriptions, deprecation and directives
+
+```ts
+const Owner = Gql.directive("owner", {
+  args: { team: Gql.nonNull(Gql.String) },
+  locations: ["OBJECT", "FIELD_DEFINITION"]
+})
+
+const user = Gql.field({
+  description: "Finds a user by ID.",
+  deprecated: "Use users",
+  appliedDirectives: [Gql.apply(Owner, { team: "accounts" })],
+  args: { id: Gql.annotate(Gql.nonNull(Gql.ID), { description: "From the URL of the profile." }) },
+  output: UserType,
+  resolve: (_, { id }) => findUser(id)
+})
+```
+
+- `compile` checks all of these and keeps them. Clients and tools cannot read them yet, because introspection is not supported yet.
+- Every part of a schema that you declare takes `description` and `appliedDirectives`. The type `Query`, which `schema` makes for you, does not. Fields, arguments, fields of input objects, values of enums and directives take `deprecated` too.
+- An argument or a field of an input object is only a type, so `Gql.annotate` adds these to it. Put it around `withDefault`. For the values of an enum, pass `values`: `Gql.enum("Role", { ADMIN: "admin" }, { values: { ADMIN: { deprecated: "Use OWNER" } } })`.
+- A scalar takes `specifiedBy`, the URL of its specification.
+- A client can use a directive of your own at the locations of a query that it is for, such as `FIELD`, when a type uses it or when you list it: `Gql.schema({ query, directives: [Traced] })`. The library checks where you and your clients use it and how it is written, but it does not run it, and it does not check the values that variables have at runtime in its arguments. A variable that is `null` for an argument that cannot be null is therefore no error there. The library also does not check the literal of a scalar of your own that has a variable inside, because nothing reads it.

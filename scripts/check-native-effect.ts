@@ -60,12 +60,14 @@ const rejectViolations = (violations: ReadonlyArray<Violation>): void => {
  * the public API.
  */
 const publicApi: ReadonlyMap<string, ReadonlyArray<string>> = new Map([[join(output, "index.d.ts"), [
-  "ArgumentType", "Arguments", "Boolean", "CompileOptions", "CompiledSchema", "DecodedArguments", "DecodedOneOf", "DefaultedType", "EnumType", "ErrorPolicy",
-  "ExecutionResult", "Field", "FieldOptions", "FieldServices", "FieldShape", "Float", "ID", "Implemented", "InputObjectType", "InputOutputType", "InputType", "Instance",
-  "Int", "InterfaceType", "InvalidRequestError", "InvalidSchemaError", "Literal", "Location", "Named", "NullableInputOutputType", "NullableInputType", "NullableType",
-  "ObjectType", "OutputType", "PreparedOperation", "PublicError", "RecordServices", "Request", "ResponseError", "ResponseMap", "ResponseValue", "ScalarOptions", "ScalarType",
-  "SchemaDefinition", "Signature", "String", "UnionType", "Variables", "as", "compile", "enum", "execute", "field", "input", "interface", "list", "mask", "nonNull", "object",
-  "oneOf", "prepare", "property", "scalar", "schema", "signature", "union", "withDefault"
+  "Annotations", "AppliedDirective", "ArgumentType", "Arguments", "Boolean", "CompileOptions", "CompiledSchema", "DecodedArguments", "DecodedOneOf", "DefaultedType",
+  "DeprecableAnnotations", "DirectiveArguments", "DirectiveOptions", "DirectiveType", "EnumOptions", "EnumType", "ErrorPolicy", "ExecutableLocation",
+  "ExecutionResult", "Field", "FieldOptions", "FieldServices", "FieldShape", "Float", "ID", "Implemented", "InputObjectType", "InputOutputType", "InputType",
+  "Instance", "Int", "InterfaceType", "InvalidRequestError", "InvalidSchemaError", "Literal", "Location", "Named", "NullableArgumentType", "NullableInputOutputType",
+  "NullableInputType", "NullableType", "ObjectType", "OutputType", "PreparedOperation", "PublicError", "RecordServices", "Request", "ResponseError", "ResponseMap",
+  "ResponseValue", "ScalarOptions", "ScalarType", "SchemaDefinition", "SchemaLocation", "Signature", "String", "UnionType", "Variables", "annotate", "apply", "as",
+  "compile", "directive", "enum", "execute", "field", "input", "interface", "list", "mask", "nonNull", "object", "oneOf", "prepare", "property", "scalar", "schema",
+  "signature", "union", "withDefault"
 ]]])
 
 const tsc = join(root, "node_modules/.bin/tsc")

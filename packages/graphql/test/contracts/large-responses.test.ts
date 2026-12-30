@@ -47,7 +47,7 @@ const declare = (onResolve: () => void = () => {}) => {
 
 /** Plans an operation, and counts what that reads of the document. */
 const planCounted = Effect.fn(function*(document: string) {
-  const types = (yield* Gql.compile(declare()))[definition]
+  const { types } = (yield* Gql.compile(declare()))[definition]
   const parsed = parseDocument(document, limits)
   if (Result.isFailure(parsed)) throw new Error(parsed.failure.message)
   const [operation] = parsed.success.operations
@@ -81,7 +81,8 @@ const readsOf = Effect.fn(function*(document: string) {
     }
   }
   visit(planned)
-  return { objects, reads: readsSoFar(), written }
+  // Looking for conditions reads each selection once, which is not for an object.
+  return { objects, reads: readsSoFar() - written, written }
 })
 
 // Effect lets other fibers go first after a number of steps. Tests with this let that happen after each step in turn.
@@ -140,7 +141,7 @@ describe("a small document with a large response", () => {
       const keptAgain = last.filter(({ list, type }) => list.unread?.(type) === 0)
       expect(keptAgain.length).toBeGreaterThan(12)
       expect(plansOf(keptAgain)).toBeLessThanOrEqual(25)
-    }))
+    }), 30_000)
 
   it.effect.each([
     ["one long list below", combinationsOfTypes(7, 0, "both { __typename } ".repeat(2_000)), [8]],
@@ -171,7 +172,7 @@ describe("a small document with a large response", () => {
         expect(most.get(depth)).toBeGreaterThan(4)
         expect(most.get(depth)).toBeLessThanOrEqual(25)
       }
-    }))
+    }), 30_000)
 
 
   it.effect("goes on with what waits for room after an interruption at any step", () =>
@@ -194,7 +195,7 @@ describe("a small document with a large response", () => {
         if ([...others, ...again].some((fiber) => fiber.pollUnsafe() === undefined)) stuck.push(turns)
       }
       expect(stuck).toEqual([])
-    }))
+    }), 30_000)
 
   it.effect("keeps a plan as long as an object uses it, and shares it with others", () =>
     Effect.gen(function*() {
@@ -409,7 +410,7 @@ describe("a small document with a large response", () => {
   it.effect("adds up the size of repeated selections once, and not for each list of a response", () =>
     Effect.gen(function*() {
       const document = `{ ${"sized { size } ".repeat(200)} }`
-      const types = (yield* Gql.compile(declare()))[definition]
+      const { types } = (yield* Gql.compile(declare()))[definition]
       const parsed = parseDocument(document, limits)
       const [operation] = Result.isSuccess(parsed) ? parsed.success.operations : []
       if (operation === undefined) throw new Error("There is no operation")

@@ -528,6 +528,86 @@ Gql.oneOf("Wrong", { id: Gql.nonNull(Gql.ID) })
 Gql.oneOf("Wrong", { id: Gql.withDefault(Gql.ID, "1") })
 
 // ---------------------------------------------------------------------------
+// Directives and annotations
+// ---------------------------------------------------------------------------
+
+const Owner = Gql.directive("owner", { args: { team: Gql.nonNull(Gql.String), level: Gql.withDefault(Gql.nonNull(Role), "admin"), at: Time }, locations: ["OBJECT", "FIELD_DEFINITION"] })
+const Cached = Gql.directive("cached", { locations: ["FIELD", "ENUM"] })
+is<Gql.DirectiveType<"FIELD" | "ENUM", {}>>()(Cached, true)
+declare const time: Utc
+Gql.apply(Owner, { team: "a", level: 0, at: time })
+const owned = Gql.apply(Owner, { team: "a" })
+is<Gql.AppliedDirective<"OBJECT" | "FIELD_DEFINITION">>()(owned, true)
+Gql.apply(Cached)
+Gql.apply(Cached, {})
+// @ts-expect-error The directive has no arguments.
+Gql.apply(Cached, 42)
+// @ts-expect-error The directive has no arguments.
+Gql.apply(Cached, { unknown: 1 })
+// @ts-expect-error The directive needs a team.
+Gql.apply(Owner)
+// @ts-expect-error The directive needs a team.
+Gql.apply(Owner, { level: "admin" })
+// @ts-expect-error The team is text.
+Gql.apply(Owner, { team: 1 })
+// @ts-expect-error An argument has the value that resolvers use, and not its name.
+Gql.apply(Owner, { team: "a", level: "ADMIN" })
+// @ts-expect-error The directive has no such argument.
+Gql.apply(Owner, { team: "a", other: 1 })
+// @ts-expect-error The location does not exist.
+Gql.directive("wrong", { locations: ["FIELDS"] })
+// @ts-expect-error A directive is for at least something.
+Gql.directive("wrong", {})
+// @ts-expect-error An argument has an input type.
+Gql.directive("wrong", { args: { user: UserType }, locations: ["FIELD"] })
+
+const described = { description: "Text", appliedDirectives: [owned] }
+const old = { deprecated: "Use another" }
+Gql.object("A", User, { id: Gql.property("id", Gql.ID, { ...described, ...old }) }, described)
+Gql.field({ ...described, ...old, output: Gql.Int, resolve: () => Effect.succeed(1) })
+Gql.signature({ ...described, ...old, output: Gql.Int })
+Gql.enum("E", { A: 1 }, { description: "Text", appliedDirectives: [Gql.apply(Cached)], values: { A: old } })
+Gql.scalar("S", { codec: Schema.String, description: "Text", specifiedBy: "https://example.com" })
+Gql.schema({ query: {}, description: "Text", directives: [Owner, Cached] })
+// @ts-expect-error The directive is not for an interface.
+Gql.interface("I", { a: Gql.signature({ output: Gql.Int }) }, { appliedDirectives: [owned] })
+// @ts-expect-error The directive is not for a union.
+Gql.union("U", [UserType], { appliedDirectives: [owned] })
+// @ts-expect-error The directive is not for an object type.
+Gql.object("A", User, { id: Gql.property("id", Gql.ID) }, { appliedDirectives: [Gql.apply(Cached)] })
+// @ts-expect-error The directive is not for a schema.
+Gql.schema({ query: {}, appliedDirectives: [owned] })
+// @ts-expect-error The enum has no such value.
+Gql.enum("E", { A: 1 }, { values: { B: old } })
+// @ts-expect-error A type cannot be deprecated.
+Gql.object("A", User, { id: Gql.property("id", Gql.ID) }, old)
+// @ts-expect-error A type cannot be deprecated.
+Gql.enum("E", { A: 1 }, old)
+
+is<Gql.NullableArgumentType<string>>()(Gql.annotate(Gql.ID, old), true)
+Gql.field({
+  args: { a: Gql.annotate(Gql.nonNull(Gql.Int), { description: "Text" }), b: Gql.annotate(Gql.withDefault(Gql.Int, 1), old), c: Gql.annotate(Gql.Int, old) },
+  output: Gql.Int,
+  resolve: (_, args) => {
+    is<{ readonly a: number; readonly b: number | null; readonly c?: number | null }>()(args, true)
+    return Effect.succeed(args.a)
+  }
+})
+Gql.oneOf("By", { id: Gql.annotate(Gql.ID, old) })
+// @ts-expect-error A field of a OneOf input object cannot be non-null.
+Gql.oneOf("By", { id: Gql.annotate(Gql.nonNull(Gql.ID), { description: "Text" }) })
+// @ts-expect-error A field of a OneOf input object has no default.
+Gql.oneOf("By", { id: Gql.annotate(Gql.withDefault(Gql.ID, "1"), old) })
+// @ts-expect-error The directive is not for an argument or an input field.
+Gql.annotate(Gql.ID, { appliedDirectives: [owned] })
+// @ts-expect-error A description belongs to an argument, not to a type inside it.
+Gql.list(Gql.annotate(Gql.Int, { description: "Text" }))
+// @ts-expect-error The default goes inside.
+Gql.withDefault(Gql.annotate(Gql.Int, { description: "Text" }), 1)
+// @ts-expect-error An object type is not an input type.
+Gql.annotate(UserType, { description: "Text" })
+
+// ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
 

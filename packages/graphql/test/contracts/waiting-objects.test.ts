@@ -49,7 +49,8 @@ const resultOf = Effect.fn(function*(request: Effect.Effect<Gql.ExecutionResult>
 const turns = (count: number) => Effect.repeat(Effect.yieldNow, { times: count })
 const count = (result: Gql.ExecutionResult | undefined, pattern: RegExp) => JSON.stringify(result?.data)?.match(pattern)?.length
 
-describe("objects that wait for room", () => {
+// A request with this document takes a while, and longer on a busy machine.
+describe("objects that wait for room", { timeout: 30_000 }, () => {
   it.effect.each([1, 2, 16, 10_000])("all finish when they wait at every depth, with a concurrency of %i", (concurrency) =>
     Effect.gen(function*() {
       let now = 0

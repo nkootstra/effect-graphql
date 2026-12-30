@@ -2,6 +2,7 @@ import { Effect, type Types } from "effect"
 import { definition, type FieldDefinition, type PublicError, type signature as shapeOf, type SignatureDefinition } from "./internal/definition.ts"
 import { toPublicError } from "./internal/failure.ts"
 import { declaredIn } from "./internal/record.ts"
+import { annotationsOf, type DeprecableAnnotations } from "./Directive.ts"
 import type { ArgumentType, DefaultedType, OutputType } from "./Type.ts"
 
 export type { PublicError }
@@ -62,6 +63,14 @@ export type DecodedArguments<Args extends Arguments> = Types.Simplify<
 /** An `errors` policy that tells clients nothing. The application finds the cause in its log. */
 export const mask = "mask"
 
+/** The names of the arguments that always have a value. */
+export type RequiredKeys<Args> = { [K in keyof Args & string]: RequiredKey<K, Args[K]> }[keyof Args & string]
+
+/** The names of the arguments that have a default. */
+export type DefaultedKeys<Args> = { [K in keyof Args]: [Args[K]] extends [DefaultedType<unknown>] ? K : never }[keyof Args]
+
+export type ValueOfArgument<T> = Decoded<T>
+
 /** What clients learn about a declared error: what a function makes of it, or nothing with `mask`. */
 export type ErrorPolicy<E> = typeof mask | ((error: E) => PublicError)
 
@@ -73,11 +82,12 @@ const readArguments = (args: Arguments = {}): SignatureDefinition<never>["args"]
  * implementing type has too, and each of those has its own resolver.
  */
 export const signature = <R, Output, Args extends Arguments = {}>(
-  { args, output }: { readonly args?: Args; readonly output: OutputType<never, R, Output> }
-): Signature<R, FieldShape<Output, Args>> => ({ [definition]: { args: readArguments(args), output: output?.[definition] } })
+  { args, output, ...annotations }: DeprecableAnnotations<"FIELD_DEFINITION"> & { readonly args?: Args; readonly output: OutputType<never, R, Output> }
+): Signature<R, FieldShape<Output, Args>> => ({ [definition]: { args: readArguments(args), output: output?.[definition], ...annotationsOf(annotations) } })
 
 /** `args` can only be left out when the resolver expects no arguments. */
 export type FieldOptions<Parent, Args extends Arguments, A, OutputServices, E, R, Output = unknown> =
+  & DeprecableAnnotations<"FIELD_DEFINITION">
   & {
     readonly args?: Args
     readonly output: OutputType<A, OutputServices, Output>
@@ -98,13 +108,15 @@ export function field<A, OutputServices, R = never, Parent = unknown, Args exten
   options: FieldOptions<Parent, Args, A, OutputServices, never, R, Output>
 ): Field<Parent, R | OutputServices, FieldShape<Output, Args>>
 export function field<A, OutputServices, E, R, Parent, Args extends Arguments = {}>(
-  { args, errors, output, resolve }: FieldOptions<Parent, Args, A, OutputServices, E, R> & { readonly errors?: ErrorPolicy<E> }
+  options: FieldOptions<Parent, Args, A, OutputServices, E, R> & { readonly errors?: ErrorPolicy<E> }
 ): Field<Parent, R | OutputServices> {
+  const { args, errors, output, resolve } = options
   const expose = errors === mask ? undefined : errors
   return {
     [definition]: {
       args: readArguments(args),
       output: output?.[definition],
+      ...annotationsOf(options),
       // The executor decodes each argument with the type declared here, which TypeScript cannot follow.
       resolve: (parent, decoded, report) =>
         Effect.suspend(() => resolve(parent, decoded as DecodedArguments<Args>)).pipe(Effect.catchCause(toPublicError(expose, report)))
@@ -115,11 +127,13 @@ export function field<A, OutputServices, E, R, Parent, Args extends Arguments = 
 /** A field that reads the property `key` of its parent. */
 export const property = <const K extends string, A, R, Output = unknown>(
   key: K & LiteralKey<K>,
-  output: OutputType<A, R, Output>
+  output: OutputType<A, R, Output>,
+  annotations?: DeprecableAnnotations<"FIELD_DEFINITION">
 ): Field<{ readonly [P in K]: A }, R, FieldShape<Output, {}>> => ({
   [definition]: {
     args: new Map<string, never>(),
     output: output?.[definition],
+    ...annotationsOf(annotations),
     resolve: (parent, _, report) =>
       Effect.sync(() => parent[key]).pipe(Effect.catchCause(toPublicError(undefined, report)))
   }
