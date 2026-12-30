@@ -71,11 +71,11 @@ export const route = <R, Services = never, E = never, Needs = never>(
 
     /** Everything before the first resolver or service of the request. */
     const receive = Effect.fnUntraced(function*({ headers, method }: HttpServerRequest.HttpServerRequest) {
-      const type = negotiate(headers["accept"])
-      if (type === undefined) return yield* refuse(406, "The response is application/graphql-response+json or application/json")
       if (method !== "GET" && method !== "HEAD" && method !== "POST") {
         return yield* refuse(405, "Use GET or POST", { allow: allMethods })
       }
+      const type = negotiate(headers["accept"])
+      if (type === undefined) return yield* refuse(406, "The response is application/graphql-response+json or application/json")
       const { operationName, query, variables } = yield* method === "POST" ? readBody(maxBodySize) : readParameters
       const prepared = yield* prepare(compiled, query, operationName).pipe(
         Effect.mapError(({ errors, phase }): Refused => ({ status: phase === "parse" ? 400 : 422, errors }))

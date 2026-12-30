@@ -315,6 +315,7 @@ export const httpCases: ReadonlyArray<HttpCase> = [
   negotiation("charset", "must", "application/graphql-response+json; charset=utf-8, application/json;q=0.5", graphqlResponse),
   negotiation("quotedComma", "must", `text/html;note="a, application/graphql-response+json, b", application/json`, legacyResponse),
   // RFC 9110 does not say what to do with an entry that has mistakes. Here it counts as absent.
+  negotiation("charsetExcluded", "policy", "application/graphql-response+json;charset=utf-8;q=0, application/graphql-response+json, application/json;q=0.1", legacyResponse),
   negotiation("malformedEntry", "policy", "graphql, application/graphql-response+json;q=high, ;;, application/json;q=0.1", legacyResponse),
   ...([
     ["everythingExcluded", "should", "*/*;q=0"],

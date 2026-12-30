@@ -1,4 +1,4 @@
-import { Array as Arr, ByteSize, Channel, Effect, Schema, Stream } from "effect"
+import { ByteSize, Channel, Effect, Option, Schema, Stream } from "effect"
 import { HttpIncomingMessage, HttpServerRequest } from "effect/http"
 import type { ResponseError } from "../execution.ts"
 
@@ -47,7 +47,7 @@ export const readBody = Effect.fnUntraced(function*(maxBodySize: ByteSize.ByteSi
   const request = yield* HttpServerRequest.HttpServerRequest
   if (!isJson(request.headers["content-type"])) return yield* refuse(415, "The body has to be application/json in UTF-8")
   // Middleware that decodes a body also removes this header.
-  if ((request.headers["content-encoding"] ?? "identity").toLowerCase() !== "identity") return yield* refuse(415, "The body may not be compressed")
+  if (!["", "identity"].includes((request.headers["content-encoding"] ?? "").toLowerCase())) return yield* refuse(415, "The body may not be compressed")
   // Effect counts the bytes while they arrive, so this does not depend on Content-Length.
   const bytes = yield* request.arrayBuffer.pipe(
     Effect.provideService(HttpIncomingMessage.MaxBodySize, maxBodySize),
@@ -62,10 +62,12 @@ export const readBody = Effect.fnUntraced(function*(maxBodySize: ByteSize.ByteSi
 
 /** Reads the parameters of the URL of a GET request. An empty text means the same as a missing parameter, except for `query`. */
 export const readParameters = Effect.gen(function*() {
-  const parameters = yield* HttpServerRequest.ParsedSearchParams
+  // The router leaves a whole value as it is when a part of it is not valid. The specification asks for the decoding of `URLSearchParams`.
+  const url = HttpServerRequest.toURL(yield* HttpServerRequest.HttpServerRequest)
+  if (Option.isNone(url)) return yield* refuse(400, "The URL or the Host header is not valid")
   const one = (name: string) => {
-    const value = parameters[name]
-    return Arr.isArray(value) ? refuse(422, `The URL has the parameter "${name}" more than once`) : Effect.succeed(value)
+    const [value, ...others] = url.value.searchParams.getAll(name)
+    return others.length > 0 ? refuse(422, `The URL has the parameter "${name}" more than once`) : Effect.succeed(value)
   }
   const orAbsent = (name: string) => Effect.map(one(name), (value) => value === "" ? undefined : value)
   const json = Effect.fnUntraced(function*(name: string) {

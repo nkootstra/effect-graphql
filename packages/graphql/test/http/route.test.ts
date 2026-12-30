@@ -180,7 +180,7 @@ describe("a method", () => {
   it.effect.each(["PUT", "PATCH", "DELETE"])("%s is refused with the methods of the endpoint", (method) => {
     const { calls, server } = endpoint()
     return Effect.gen(function*() {
-      const { body, headers, status } = yield* send({ query: greeting }, { method })
+      const { body, headers, status } = yield* send({ query: greeting }, { method, headers: { ...json, accept: "text/html" } })
 
       expect([status, headers["allow"]]).toEqual([405, "GET, HEAD, POST, OPTIONS"])
       expect(body).toEqual({ errors: [{ message: "Use GET or POST" }] })
@@ -197,6 +197,32 @@ describe("the parameters of a URL", () => {
 
       expect(status).toBe(422)
       expect(body).toEqual({ errors: [{ message: `The URL has the parameter "${name}" more than once` }] })
+      expect(calls).toEqual([])
+    }).pipe(server)
+  })
+})
+
+describe("the text of a parameter", () => {
+  it.effect.each([
+    ["the bytes of UTF-8", "%C3%A9+%2B", "é +"],
+    ["a byte that is not UTF-8", "%FF%C3%A9", "\uFFFDé"],
+    ["a percent sign without a code", "100%25%20%", "100% %"]
+  ])("is decoded as the specification of URLs says, with %s", ([, encoded, text]) => {
+    const { server } = endpoint()
+    const query = encodeURIComponent("query ($text: String!) { echo(text: $text) }")
+    return Effect.gen(function*() {
+      const { body } = yield* send(undefined, { method: "GET", headers: {}, url: `/graphql?query=${query}&variables=%7B%22text%22:%22${encoded}%22%7D` })
+
+      expect(body).toEqual({ data: { echo: text } })
+    }).pipe(server)
+  })
+
+  it.effect("cannot be read when the Host header makes the URL invalid", () => {
+    const { calls, server } = endpoint()
+    return Effect.gen(function*() {
+      const { response } = yield* open(`GET /graphql?query=${greeting.replaceAll(" ", "")} HTTP/1.1\r\nHost: a b\r\n\r\n`)
+
+      expect(yield* response).toMatch(/^HTTP\/1\.1 400 [^]*The URL or the Host header is not valid/)
       expect(calls).toEqual([])
     }).pipe(server)
   })
@@ -247,6 +273,7 @@ describe("a body", () => {
       })
       expect(calls).toEqual([])
       expect(yield* send({ query: greeting }, { headers: { ...json, "content-encoding": "identity" } })).toMatchObject({ status: 200 })
+      expect(yield* send({ query: greeting }, { headers: { ...json, "content-encoding": "" } })).toMatchObject({ status: 200 })
     }).pipe(server)
   })
 })

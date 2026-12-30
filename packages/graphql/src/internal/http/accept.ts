@@ -27,6 +27,8 @@ const splitOutsideQuotes = (text: string, separator: "," | ";"): ReadonlyArray<s
 
 interface MediaRange {
   readonly type: string
+  /** Whether it names the charset, which makes it more specific than the same type without one. */
+  readonly hasCharset: boolean
   readonly quality: number
 }
 
@@ -35,13 +37,15 @@ const readRange = (entry: string): ReadonlyArray<MediaRange> => {
   const [type = "", ...parameters] = splitOutsideQuotes(entry, ";")
   if (!range.test(type)) return []
   let quality = 1
+  let hasCharset = false
   for (const written of parameters.filter((text) => text !== "")) {
     const [, name = "", value = ""] = parameter.exec(written) ?? []
     if (name.toLowerCase() === "q" && weight.test(value)) quality = Number(value)
+    else if (name.toLowerCase() === "charset" && /^("?)utf-8\1$/i.test(value)) hasCharset = true
     // A response has no other parameter, so a range that asks for one does not match it.
-    else if (name.toLowerCase() !== "charset" || !/^("?)utf-8\1$/i.test(value)) return []
+    else return []
   }
-  return [{ type: type.toLowerCase(), quality }]
+  return [{ type: type.toLowerCase(), hasCharset, quality }]
 }
 
 /**
@@ -54,11 +58,9 @@ export const negotiate = (accept: string | undefined): ResponseType | undefined 
   if (accept === undefined || accept.trim() === "") return mediaTypes[0]
   const ranges = splitOutsideQuotes(accept, ",").flatMap(readRange)
   const qualityOf = (type: ResponseType): number => {
-    for (const wanted of [type, "application/*", "*/*"]) {
-      const found = ranges.filter((candidate) => candidate.type === wanted)
-      if (found.length > 0) return Math.max(...found.map(({ quality }) => quality))
-    }
-    return 0
+    const matching = [type, "application/*", "*/*"].flatMap((wanted) =>
+      [true, false].map((hasCharset) => ranges.filter((candidate) => candidate.type === wanted && candidate.hasCharset === hasCharset)))
+    return matching.find((found) => found.length > 0)?.reduce((highest, { quality }) => Math.max(highest, quality), 0) ?? 0
   }
   const [preferred, other] = [qualityOf(mediaTypes[0]), qualityOf(mediaTypes[1])]
   if (preferred === 0 && other === 0) return undefined

@@ -198,7 +198,7 @@ The last column says who decides that: the specification with a *must* or a *sho
 | A list of requests | 422, and none of them runs | Library: the specification has no batches |
 | A parameter of the URL more than once | 422 | Library |
 
-- **The type** is `application/graphql-response+json`. A client that accepts only `application/json`, or prefers it, gets that for a response with a 2xx status. Every refusal has the first type, because only that one says that the response comes from GraphQL. All responses have `Vary: Accept`.
+- **The type** is `application/graphql-response+json`. A client that accepts only `application/json`, or prefers it, gets that for a response with a 2xx status. Every refusal has the first type, because only that one says that the response comes from GraphQL. All responses have `Vary: Accept`, except the one to `OPTIONS`, which has no body.
 - **Caches** store nothing: each response has `Cache-Control: no-store`, because a cache cannot see that an answer depends on the viewer. For answers that everyone may have, replace the header in a middleware around the route.
 - **Limits of the server** come before the route. Node itself answers 431 when the headers and the URL together are over 16 KiB, so use `POST` for a long query.
 
