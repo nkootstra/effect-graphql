@@ -28,7 +28,7 @@ export interface AppliedDirective<in Location extends ExecutableLocation | Schem
 export interface Annotations<Location extends SchemaLocation> {
   /** Markdown, for the people who use the schema. */
   readonly description?: string
-  /** Directives of your own. Introspection has no field for them. */
+  /** Directives of your own. `toSDL` writes them, and introspection has no field for them. */
   readonly appliedDirectives?: ReadonlyArray<AppliedDirective<Location>>
 }
 

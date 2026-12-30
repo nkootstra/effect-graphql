@@ -67,7 +67,7 @@ const publicApi: ReadonlyMap<string, ReadonlyArray<string>> = new Map([[join(out
   "NullableInputType", "NullableType", "ObjectType", "OutputType", "PreparedOperation", "PublicError", "RecordServices", "Request", "ResponseError", "ResponseMap",
   "ResponseValue", "ScalarOptions", "ScalarType", "SchemaDefinition", "SchemaLocation", "Signature", "String", "UnionType", "Variables", "annotate", "apply", "as",
   "compile", "directive", "enum", "execute", "field", "input", "interface", "list", "mask", "nonNull", "object", "oneOf", "prepare", "property", "scalar", "schema",
-  "signature", "union", "withDefault"
+  "signature", "toSDL", "union", "withDefault"
 ]]])
 
 const tsc = join(root, "node_modules/.bin/tsc")

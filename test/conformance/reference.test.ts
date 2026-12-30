@@ -6,7 +6,7 @@ import { describe, expect, it, onTestFinished } from "vitest"
 import type { Coverage } from "../../scripts/conformance/coverage.ts"
 import { disagreements, outcomeProblems } from "./agreement.ts"
 import { loadCorpus } from "./corpus.ts"
-import { rebuildSchemas, runNative, runReference } from "./engines.ts"
+import { printNative, rebuildSchemas, runNative, runReference } from "./engines.ts"
 import {
   caseDigest,
   exceptionProblems,
@@ -116,6 +116,37 @@ describe("a client that knows a schema only from introspection", () => {
 
   it("gets the same answer from the library and GraphQL.js", () => {
     expect(comparable(library?.data)).toEqual(comparable(reference?.data))
+  })
+})
+
+describe("the text of a schema", () => {
+  const { query: document } = rebuildSchemas([])
+  /** Rebuilds each schema from what the library prints and from what it answers to the introspection query. */
+  const rebuildBoth = (schemas: ReadonlyArray<string>) => {
+    const inputs = schemas.map((schema, index) => ({ id: `${index}`, schema, document }))
+    const { outcomes } = runNative(inputs)
+    const texts = printNative(schemas)
+    const { schemas: rebuilt } = rebuildSchemas([...texts.map((text) => ({ text })), ...inputs.map(({ id }) => ({ introspected: outcomes[id]?.data ?? null }))])
+    return { printed: rebuilt.slice(0, schemas.length), introspected: rebuilt.slice(schemas.length) }
+  }
+
+  it("is the same schema as introspection gives, for each schema of the cases", () => {
+    const { outcomes } = runNative(cases.map(({ id, schema }) => ({ id, schema, document: "{ __typename }" })))
+    const valid = cases.filter(({ id }) => outcomes[id]?.phase === "execute").map(({ schema }) => schema)
+    const schemas = [...new Set([readFileSync(join(import.meta.dirname, "rebuilt.graphql"), "utf8"), ...valid])]
+    expect(schemas.length).toBeGreaterThan(50)
+    const { introspected, printed } = rebuildBoth(schemas)
+    expect(printed).toEqual(introspected)
+  })
+
+  it("keeps every character of a description", () => {
+    const descriptions = [
+      "", " ", "\n", "one", " one ", "one\ntwo", "one\n\n  two\n", "\none\ntwo", "  one\n  two", "  one\ntwo", "one\n  two\n\tthree", "one\n   \ntwo", "one\n   ",
+      "one\r\ntwo", "one\rtwo\nthree", "a \"\"\" b\n\\\"\"\" c\n\"\"\"\"", "one\ntwo\"", "one\ntwo\\", "one\n\u0000\u0007\u007f", "one\n\u00a0two\u2028three", "\ufeffone\n\u{1f600}", "# one\n# two"
+    ]
+    const fields = descriptions.map((text, index) => `${JSON.stringify(text)} f${index}(${JSON.stringify(text)} a: Int): Int`)
+    const { introspected, printed } = rebuildBoth([`type Query { ${fields.join(" ")} }`])
+    expect(printed).toEqual(introspected)
   })
 })
 
