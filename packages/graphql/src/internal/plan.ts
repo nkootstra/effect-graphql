@@ -272,9 +272,9 @@ const bindOnce = (plan: (type: string) => Planned, most: () => number): BindBelo
 /** Plans selections once in each request for a type, whichever types are around the values, as long as they are kept or in use. */
 const makeShared = (): ShareSelections => {
   const numbers = new WeakMap<SelectionSetNode, number>()
-  let count = 0
+  let last = 0
   const numberOf = (node: SelectionSetNode) => {
-    const number = numbers.get(node) ?? count++
+    const number = numbers.get(node) ?? last++
     numbers.set(node, number)
     return number
   }

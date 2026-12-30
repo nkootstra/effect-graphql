@@ -87,6 +87,13 @@ describe("the work that is known before a request runs", () => {
     }))
 })
 
+/** `nodes` has one item of each of 10 types, as many as the estimate expects. */
+const declareNodes = () => {
+  const Node = Gql.interface("Node", { id: Gql.signature({ output: Gql.Int }) })
+  const types = Array.from({ length: 10 }, (_, index) => Gql.object(`T${index}`, Schema.Struct({ id: Schema.Int }), { id: Gql.property("id", Gql.Int) }, { implements: [Node] }))
+  return Gql.schema({ query: { nodes: Gql.field({ output: Gql.list(Node), resolve: () => Effect.succeed(types.map((type, id) => Gql.as(type, { id }))) }) }, types })
+}
+
 describe("the work that a request really needs", () => {
   it.effect.each<readonly [name: string, document: string, length: number, work: number]>([
     ["the items of a list and their fields", "{ items { id __typename } }", 12, 37],
@@ -117,24 +124,17 @@ describe("the work that a request really needs", () => {
       expect(result.errors?.at(-1)).toEqual(stopped(20))
     }))
 
-  /** `nodes` has one item of each of 10 types, as many as the estimate expects. */
-  const declareNodes = () => {
-    const Node = Gql.interface("Node", { id: Gql.signature({ output: Gql.Int }) })
-    const types = Array.from({ length: 10 }, (_, index) => Gql.object(`T${index}`, Schema.Struct({ id: Schema.Int }), { id: Gql.property("id", Gql.Int) }, { implements: [Node] }))
-    return Gql.schema({ query: { nodes: Gql.field({ output: Gql.list(Node), resolve: () => Effect.succeed(types.map((type, id) => Gql.as(type, { id }))) }) }, types })
-  }
-
   it.effect.each<readonly [name: string, document: string, work: number]>([
     ["what each type reads", `{ nodes { ... on Node { ${"id ".repeat(100)} } } }`, 1021],
     ["nothing below a fragment that is left out", `{ nodes { id ... on T0 @include(if: false) { ${"id ".repeat(100)} } } }`, 31],
     ["nothing below a fragment for another type, except for its own", `{ nodes { ... on T0 { id } ...F } } fragment F on T1 { id }`, 51]
   ])("is not more than the estimate for lists of that size: %s", ([, document, work]) =>
     Effect.gen(function*() {
-      const compiled = (limit: number) => Gql.compile(declareNodes(), { limits: { work: limit } })
-      const { data, errors } = yield* Gql.execute(yield* compiled(work), { document })
+      const [enough, tooLow] = [yield* Gql.compile(declareNodes(), { limits: { work } }), yield* Gql.compile(declareNodes(), { limits: { work: work - 1 } })]
+      const { data, errors } = yield* Gql.execute(enough, { document })
       expect(errors).toBeUndefined()
       expect(data).toBeDefined()
-      expect((yield* Gql.execute(yield* compiled(work - 1), { document })).data).toBeUndefined()
+      expect((yield* Gql.execute(tooLow, { document })).data).toBeUndefined()
     }))
 
   it.effect("starts from zero for each request", () =>
