@@ -349,10 +349,13 @@ const run = Effect.fnUntraced(function*<R>(
     Effect.suspend(() => {
       const toRead = unread(typeName)
       const work = 1 + (toRead || selections(typeName).length) - counted
-      const selected = Effect.flatMap(spend(toRead), () => {
-        const all = selections(typeName)
+      const selected = Effect.suspend(() => {
+        let read = 0
+        const all = selections(typeName, (count) => {
+          read = count
+        })
         // Reading the selections of the document for the first time is work too, for which these fields then do not count again.
-        return Effect.as(spend(Math.max(0, all.reduce((sum, { responseKey }) => sum + workOfField(responseKey), 0) - toRead)), all)
+        return Effect.as(spend(Math.max(read, all.reduce((sum, { responseKey }) => sum + workOfField(responseKey), 0))), all)
       })
       if (work > workTogether || (work > 0 && inTurn >= workPerTurn)) return Effect.andThen(takeTurn(path.length, work), selected)
       inTurn += Math.max(work, 0)

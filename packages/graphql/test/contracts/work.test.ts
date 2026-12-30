@@ -51,8 +51,9 @@ describe("the work that is known before a request runs", () => {
     ["a field that is written twice", "{ item { id } item { id } }", 4],
     ["__typename", "{ items { __typename } }", 21],
     ["the schema", "{ __schema { types { name } } }", 22],
-    ["a fragment in two places", "{ a: items { ...F } b: items { ...F } } fragment F on Item { id tags }", 262],
-    ["fragments inside fragments", "{ items { ...A ... on Item { id } } } fragment A on Item { ...B ...B } fragment B on Item { id }", 41],
+    ["a fragment in two places", "{ a: items { ...F } b: items { ...F } } fragment F on Item { id tags }", 282],
+    ["fragments inside fragments", "{ items { ...A ... on Item { id } } } fragment A on Item { ...B ...B } fragment B on Item { id }", 81],
+    ["a selection that is left out, without those below it", "{ items { id } items @skip(if: true) { id tags } }", 22],
     ["a key of 99 characters", `{ item { ${key(99)}: id } }`, 2],
     ["a key of 100 characters", `{ item { ${key(100)}: id } }`, 3]
   ])("counts %s", ([, document, work, listSize = 10]) =>
@@ -114,6 +115,26 @@ describe("the work that a request really needs", () => {
       expect(result.data).toBeNull()
       expect(result.errors).toHaveLength(2)
       expect(result.errors?.at(-1)).toEqual(stopped(20))
+    }))
+
+  /** `nodes` has one item of each of 10 types, as many as the estimate expects. */
+  const declareNodes = () => {
+    const Node = Gql.interface("Node", { id: Gql.signature({ output: Gql.Int }) })
+    const types = Array.from({ length: 10 }, (_, index) => Gql.object(`T${index}`, Schema.Struct({ id: Schema.Int }), { id: Gql.property("id", Gql.Int) }, { implements: [Node] }))
+    return Gql.schema({ query: { nodes: Gql.field({ output: Gql.list(Node), resolve: () => Effect.succeed(types.map((type, id) => Gql.as(type, { id }))) }) }, types })
+  }
+
+  it.effect.each<readonly [name: string, document: string, work: number]>([
+    ["what each type reads", `{ nodes { ... on Node { ${"id ".repeat(100)} } } }`, 1021],
+    ["nothing below a fragment that is left out", `{ nodes { id ... on T0 @include(if: false) { ${"id ".repeat(100)} } } }`, 31],
+    ["nothing below a fragment for another type, except for its own", `{ nodes { ... on T0 { id } ...F } } fragment F on T1 { id }`, 51]
+  ])("is not more than the estimate for lists of that size: %s", ([, document, work]) =>
+    Effect.gen(function*() {
+      const compiled = (limit: number) => Gql.compile(declareNodes(), { limits: { work: limit } })
+      const { data, errors } = yield* Gql.execute(yield* compiled(work), { document })
+      expect(errors).toBeUndefined()
+      expect(data).toBeDefined()
+      expect((yield* Gql.execute(yield* compiled(work - 1), { document })).data).toBeUndefined()
     }))
 
   it.effect("starts from zero for each request", () =>

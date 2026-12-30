@@ -26,8 +26,10 @@ const atMost = (work: number): number => Math.min(work, most)
 /**
  * Estimates the work of a selection set as `limits.work` counts it, if every
  * list has `listSize` items. Selections that merge and fragments for different
- * types count separately, so it is never too low for such a response. Each
- * fragment is read once, so this takes no longer than reading the document.
+ * types count separately. A fragment and a selection that is left out count as
+ * one too, because reading them for the type of an object is work. So for a
+ * response without errors and long values this is never too low. Each fragment
+ * is read once, so this takes no longer than reading the document.
  */
 export const estimateWork = <R>(
   selectionSet: SelectionSetNode,
@@ -47,13 +49,13 @@ export const estimateWork = <R>(
     return isComposite(type) ? ofObject(type, node) : 0
   }
   const ofSelection = (parent: CompositePlan<R>, selection: SelectionNode): number => {
-    if (!reads(selection)) return 0
-    if (selection.kind === "InlineFragment") return on(parent, selection.typeCondition, selection.selectionSet)
+    if (!reads(selection)) return 1
+    if (selection.kind === "InlineFragment") return 1 + on(parent, selection.typeCondition, selection.selectionSet)
     if (selection.kind === "FragmentSpread") {
       const fragment = fragments.get(selection.name)
       const work = known.get(selection.name) ?? (fragment === undefined ? 0 : on(parent, fragment.typeCondition, fragment.selectionSet))
       known.set(selection.name, work)
-      return work
+      return 1 + work
     }
     const output = fieldOf(parent, selection.name)?.output
     const type = types.get(namedType(output)?.name ?? "")

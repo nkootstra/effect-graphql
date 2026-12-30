@@ -49,7 +49,7 @@ export const planOperation = <R>(
   const share = makeShared()
   const sizes = makeSizes(fragments)
   const plan = (values: VariableValues) =>
-    root?.kind === "Object" ? planSelections([operation.selectionSet], { fragments, types, locate, planArguments, share, sizes, values }, root) : () => []
+    root?.kind === "Object" ? planSelections([operation.selectionSet], { fragments, types, locate, planArguments, share, sizes, values }, root).bind : () => []
   // The fields of most operations do not depend on their variables, so these are collected once.
   const isFixed = ![operation, ...fragments.values()].some(({ selectionSet }) => hasCondition(selectionSet))
   const fixed = isFixed ? plan(noVariables) : undefined
@@ -119,6 +119,13 @@ const memoized = <A>(make: (name: string) => A): (name: string) => A => {
   }
 }
 
+/** What one object type has of a selection set. */
+interface Planned {
+  readonly bind: OperationPlan["bind"]
+  /** How many selections of the document this read. Those that a condition leaves out count too, but nothing below them does. */
+  readonly read: number
+}
+
 /** Merges fields with the same response key on one object type. Validation has checked that they ask for the same field. */
 const planSelections = <R>(
   selectionSets: ReadonlyArray<SelectionSetNode>,
@@ -127,23 +134,28 @@ const planSelections = <R>(
   depth = 0,
   /** Counts what this keeps, when it belongs to a request and not to the operation. */
   count?: (size: number) => void
-): OperationPlan["bind"] => {
+): Planned => {
   const { fragments, locate, planArguments, share, sizes, types, values: conditionValues } = context
   let refused: Condition | undefined
+  let visited = 0
   const readGroups = () => {
     const fields = fieldsOf(selectionSets.map((node) => ({ parent, node })), fragments, (_, condition) => {
       const type = condition === undefined ? parent : types.get(condition.text)
       return isComposite(type) && type.possible.has(parent.name) ? parent : undefined
-    }, (selection) => isRead(selection, conditionValues, (condition) => {
-      refused ??= condition
-    }))
+    }, (selection) => {
+      visited++
+      return isRead(selection, conditionValues, (condition) => {
+        refused ??= condition
+      })
+    })
     return groupBy(fields.map(({ node }) => node), responseKeyOf)
   }
   const groups = readGroups()
+  const read = visited
   if (refused !== undefined) {
     const { name, value } = refused
     const none: Selection = { responseKey: "", field: "", refused: { message: `The argument "if" of "@${name}" may not be null`, location: locate(value.offset) } }
-    return () => [none]
+    return { bind: () => [none], read }
   }
   // Only errors need these. A request can have very many plans, and a document can select one field very often,
   // so a plan keeps no list of its fields and reads them again for its first error.
@@ -161,7 +173,7 @@ const planSelections = <R>(
     const children = group.flatMap(({ selectionSet }) => selectionSet === undefined ? [] : [selectionSet])
     const planBelow = (name: string, countBelow?: (size: number) => void) => {
       const type = types.get(name)
-      return type?.kind === "Object" ? planSelections(children, context, type, depth + 1, countBelow) : () => []
+      return type?.kind === "Object" ? planSelections(children, context, type, depth + 1, countBelow) : { bind: () => [], read: 0 }
     }
     // Every object of a response asks for this, and a document can select one field very often.
     let size: number | undefined
@@ -183,7 +195,7 @@ const planSelections = <R>(
       ...(bindChildren === undefined ? {} : { most, ...bindChildren(values, budget) })
     })
   })
-  return (values, budget) => plans.map((plan) => plan(values, budget))
+  return { bind: (values, budget) => plans.map((plan) => plan(values, budget)), read }
 }
 
 type SizeOf = (selectionSets: ReadonlyArray<SelectionSetNode>) => number
@@ -239,15 +251,17 @@ type ShareSelections = (
   children: ReadonlyArray<SelectionSetNode>,
   depth: number,
   most: () => number,
-  plan: (type: string, count: (size: number) => void) => OperationPlan["bind"]
+  plan: (type: string, count: (size: number) => void) => Planned
 ) => BindBelow
 
 /** For what the operation itself has planned, and never drops. */
-const bindOnce = (plan: (type: string) => OperationPlan["bind"], most: () => number): BindBelow => (values, budget) => {
+const bindOnce = (plan: (type: string) => Planned, most: () => number): BindBelow => (values, budget) => {
   const read = new Set<string>()
-  const selections = memoized((type) => plan(type)(values, budget))
+  const selections = memoized((type) => plan(type).bind(values, budget))
   return {
-    selections: (type) => {
+    selections: (type, count) => {
+      // An earlier request may have planned it. Each request counts what it would have to read alone, so all get the same.
+      if (!read.has(type)) count?.(plan(type).read)
       read.add(type)
       return selections(type)
     },
@@ -273,13 +287,15 @@ const makeShared = (): ShareSelections => {
       requests.set(budget, plans)
       const find = (type: string) => plans.find(id, type, depth)
       return {
-        selections: (type) => {
+        selections: (type, count) => {
           const shared = find(type)
           if (shared.selections !== undefined) return shared.selections
           let size = children.length
-          const selections = plan(type, (more) => {
+          const { bind, read } = plan(type, (more) => {
             size += more
-          })(values, budget)
+          })
+          const selections = bind(values, budget)
+          count?.(read)
           shared.selections = selections
           plans.keep(shared, size)
           return selections
