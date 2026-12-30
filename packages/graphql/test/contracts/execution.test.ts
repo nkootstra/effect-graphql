@@ -189,6 +189,12 @@ describe("value completion", () => {
       expect(yield* valueOf(Gql.list(Gql.String), null)).toBe(`{"data":{"value":null}}`)
     }))
 
+  it.effect("reads every position of a list once and in order, whatever methods the list has", () =>
+    Effect.gen(function*() {
+      const own = { keys: () => [1, 1, 0].values(), [Symbol.iterator]: () => ["x"].values() }
+      expect(yield* valueOf(Gql.list(Gql.String), Object.assign(["a", "b", "c"], own))).toBe(`{"data":{"value":["a","b","c"]}}`)
+    }))
+
   // A resolver that is not type checked can return anything.
   it.effect.each<readonly [string, Gql.OutputType<never>, unknown, string]>([
     ["null for a non-null type", NonNullString, null, `{"errors":[{"message":"The value of this field may not be null","path":["value"]}],"data":null}`],
@@ -246,6 +252,28 @@ describe("arguments", () => {
       expect(yield* echo([["id", "a"], ["constructor", "b"]])).toBe(`[{"id":"a","constructor":"b"},false]`)
       expect(yield* echo([["id", 7], ["constructor", null]])).toBe(`[{"id":"7","constructor":null},false]`)
       expect(yield* echo([["id", "a"]])).toBe(`[{"id":"a"},true]`)
+    }))
+
+  it.effect("have the members that TypeScript gives every object, except where an argument has that name", () =>
+    Effect.gen(function*() {
+      const members = Gql.schema({
+        query: {
+          members: Gql.field({
+            args: { id: Gql.ID, toString: Gql.String },
+            output: NonNullString,
+            resolve: (_, args) => {
+              const names: Array<string> = []
+              for (const name in args) names.push(name)
+              return Effect.succeed(JSON.stringify([args.hasOwnProperty("id"), args.hasOwnProperty("toString"), args.toString === undefined, ...names]))
+            }
+          })
+        }
+      })
+      const given = (args: ReadonlyArray<readonly [string, unknown]>) =>
+        Effect.map(run(members, [{ responseKey: "members", field: "members", args: new Map(args) }]), text)
+      expect(yield* given([["id", "a"]])).toBe(`{"data":{"members":"[true,false,true,\\"id\\"]"}}`)
+      expect(yield* given([["toString", "b"]])).toBe(`{"data":{"members":"[false,true,false,\\"toString\\"]"}}`)
+      expect(yield* given([])).toBe(`{"data":{"members":"[false,false,true]"}}`)
     }))
 
   it.effect.each<readonly [string, ReadonlyArray<readonly [string, unknown]>, string]>([

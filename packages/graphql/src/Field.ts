@@ -34,6 +34,8 @@ type RequiredKey<K extends string, T> = Optional<T> extends true ? never : Liter
 /**
  * What a resolver receives for its declared arguments. An optional argument
  * that a client leaves out has no key, and an explicit `null` stays `null`.
+ * An absent argument is `undefined` even when each object has a member with its
+ * name, such as `constructor`; use `Object.hasOwn` to tell whether it was given.
  * A symbol is not a name, so it does not declare an argument.
  */
 export type DecodedArguments<Args extends Arguments> = Types.Simplify<
