@@ -479,5 +479,104 @@
         "Query.echo"
       ]
     }
+  },
+  {
+    "id": "language.source.unicode",
+    "schema": "type Query { echo(text: String): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(text: \"é 😀 \u0007\") } # é 😀 \u0007",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"text\":\"é 😀 \\u0007\"}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "language.field.nested",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ user(id: 1) { friend { name } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": {
+          "friend": {
+            "name": "Bob"
+          }
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.user",
+        "User.friend",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "language.value.everyKind",
+    "schema": "scalar Any type Query { echo(any: Any): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($n: Any = 2) { echo(any: [1, -1.5, \"x\", true, null, [], {}, { a: { b: $n } }]) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"any\":[1,-1.5,\"x\",true,null,[],{},{\"a\":{\"b\":2}}]}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "response.requestError.withoutData",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ a",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 4
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
   }
 ]

@@ -31,8 +31,8 @@ const describeToken = ({ kind, text }: Token): string =>
 
 /**
  * Reads a document with the grammar of executable documents. It reads all of
- * that grammar, also what the library cannot run, so that a mistake in the text
- * and an unsupported feature are different errors.
+ * that grammar, also what no schema of this library has, so that only a mistake
+ * in the text is an error here.
  *
  * The limits hold while reading: nothing is kept of the text that follows the
  * place where one is exceeded.

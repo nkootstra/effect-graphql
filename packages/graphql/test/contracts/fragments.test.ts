@@ -92,7 +92,7 @@ describe("fragments", () => {
   ])("are refused before anything runs: %s", ([document, ...errors]) =>
     Effect.gen(function*() {
       const refused = yield* Effect.flip(Gql.prepare(yield* Gql.compile(api), document))
-      expect(refused).toMatchObject({ phase: "validate", unsupported: false })
+      expect(refused).toMatchObject({ phase: "validate" })
       expect(refused.message.split("\n")).toEqual(errors)
     }))
 })

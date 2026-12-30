@@ -20,7 +20,7 @@ const correct: Outcome = {
   calls: ["Query.health", "Query.users", "User.name", "User.name"]
 }
 
-const { outside } = JSON.parse(readFileSync(join(import.meta.dirname, "coverage.json"), "utf8")) as Coverage
+const { outside, rules } = JSON.parse(readFileSync(join(import.meta.dirname, "coverage.json"), "utf8")) as Coverage
 const isOutside = new Set(outside.map((item) => item.case))
 const inside = cases.filter(({ id }) => !isOutside.has(id))
 const native = runNative(cases)
@@ -56,6 +56,17 @@ describe("native engine: cases that need a feature it does not have", () => {
   it.each(outside.map((item) => [item.case, item.needs] as const))("%s", (id, needs) => {
     expect(native.outcomes[id]).toBeUndefined()
     expect(isRefusedAs(needs, native.refused?.[id]), native.refused?.[id] ?? "it was not refused").toBe(true)
+  })
+})
+
+describe("harness only: schemas that the library cannot declare", () => {
+  it.each([
+    ["a type that nothing refers to", "type Query { a: Int } union U = Query", "the type U, which nothing refers to"],
+    ["interfaces on Query", "interface N { a: Int } type Query implements N { a: Int }", "a description, directives or interfaces on Query"]
+  ])("are refused, and not run as another schema: %s", (id, schema, needs) => {
+    const report = runNative([{ id, schema, document: "{ a }" }])
+    expect(report.outcomes[id]).toBeUndefined()
+    expect(report.refused?.[id]).toContain(needs)
   })
 })
 
@@ -145,6 +156,16 @@ describe("harness only: outcome comparison", () => {
     expect(differences(listed, { ...siblings, data: { any: [2, 1], fixed: [1, 2] } })).toEqual([])
     expect(differences(listed, { ...siblings, data: { any: [1, 2], fixed: [2, 1] } }).join()).toContain("data: ")
     expect(differences(listed, { ...siblings, data: { any: [1], fixed: [1, 2] } }).join()).toContain("data: ")
+  })
+})
+
+describe("the cases of the validation rules", () => {
+  const phases = new Map(cases.map(({ expected: { phase }, id }) => [id, phase]))
+  const applicable = rules.filter(({ applies, capability }) => applies && capability === "validation")
+
+  it.each(applicable.map(({ cases: ids, id, section }) => [section, id, ids] as const))("have a document that breaks %s, %s, and one that does not", (_section, _id, ids) => {
+    const found = new Set(ids.map((id) => phases.get(id)))
+    expect([found.has("validate"), found.has("execute")]).toEqual([true, true])
   })
 })
 

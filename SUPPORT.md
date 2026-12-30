@@ -8,13 +8,13 @@ The library targets the September 2026 editions of the [GraphQL specification](h
 
 | Capability | Status | Planned for |
 |---|---|---|
-| Field execution, lists and null propagation | Partly supported | query coverage |
-| Response format and serialization | Partly supported | query coverage |
-| Parsing | Partly supported | query coverage |
-| Operation selection and input coercion | Partly supported | query coverage |
-| Document validation | Partly supported | query coverage |
-| Schema definition and validation | Partly supported | query coverage |
-| Introspection and SDL printing | Partly supported | query coverage |
+| Field execution, lists and null propagation | Partly supported | writes and batching |
+| Response format and serialization | Supported | query coverage |
+| Parsing | Supported | query coverage |
+| Operation selection and input coercion | Supported | query coverage |
+| Document validation | Supported | query coverage |
+| Schema definition and validation | Supported | query coverage |
+| Introspection and SDL printing | Supported | query coverage |
 | Schema coordinates | Not implemented | not planned |
 | Mutations | Not implemented | writes and batching |
 | GraphQL over HTTP | Not implemented | first beta |
@@ -22,11 +22,11 @@ The library targets the September 2026 editions of the [GraphQL specification](h
 
 Passing tests do not prove full compliance with the specification. A capability is "Partly supported" when the library passes some of its cases, and becomes "Supported" when every section it covers has a passing case.
 
-What works today is a query over objects, interfaces, unions, lists, enums, the five built-in scalars and custom ones, with aliases, arguments, input objects, variables, defaults, fragments, directives, introspection and more than one operation in a document. `toSDL` prints the schema. The library does not support mutations and subscriptions yet. A document that has one of them is refused, and nothing in it runs. The error names the feature. The [package README](packages/graphql/README.md#what-a-query-can-use) has the full list.
+What works today is a query over objects, interfaces, unions, lists, enums, the five built-in scalars and custom ones, with aliases, arguments, input objects, variables, defaults, fragments, directives, introspection and more than one operation in a document. `toSDL` prints the schema. The library does not support mutations and subscriptions yet. A schema cannot declare them, so a document that has one of them is not valid, and nothing in it runs. The [package README](packages/graphql/README.md#what-a-query-can-use) has the full list.
 
 The library has no HTTP support. [`examples/http`](examples/http/README.md) shows how an application can serve one route for `POST` requests itself. That code is not part of the package, and its documentation lists what it lacks. CI runs the HTTP cases with it that need no missing feature. They say nothing about the library, so its row above stays "Not implemented".
 
-One rule has a known limit. The library does not check the values that variables have at runtime in the arguments of a directive that the application declares, because it never reads them. So a variable that is `null` for an argument that cannot be null is no error there, although section 5.8.5 asks for one.
+The table has one exception, which is part of document validation. The library does not check the values that variables have at runtime in the arguments of a directive that the application declares, because it never reads them. So a variable that is `null` for an argument that cannot be null is no error there, although section 5.8.5 asks for one.
 
 SDL import, federation, persisted operations, file uploads and a GraphQL client are not planned for the first release.
 

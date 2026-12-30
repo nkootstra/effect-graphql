@@ -49,8 +49,6 @@ export class InvalidRequestError extends Schema.TaggedError<InvalidRequestError>
    * it does not have the operation that was asked for.
    */
   phase: Schema.Literals(["parse", "validate", "select"]),
-  /** Whether the document uses a part of GraphQL that this library does not have yet. */
-  unsupported: Schema.Boolean,
   errors: Schema.Array(Schema.Struct({
     message: Schema.String,
     locations: Schema.optionalKey(Schema.Array(Schema.Struct({ line: Schema.Number, column: Schema.Number })))
@@ -74,10 +72,9 @@ export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
 ): Effect.fn.Return<PreparedOperation, InvalidRequestError> {
   const { limits } = schema[settings]
   const locate = makeLocator(document)
-  const refuse = (phase: InvalidRequestError["phase"], problems: ReadonlyArray<{ readonly message: string; readonly offsets: ReadonlyArray<number> }>, unsupported = false) =>
+  const refuse = (phase: InvalidRequestError["phase"], problems: ReadonlyArray<{ readonly message: string; readonly offsets: ReadonlyArray<number> }>) =>
     new InvalidRequestError({
       phase,
-      unsupported,
       errors: problems.map(({ message, offsets }) => offsets.length === 0 ? { message } : { message, locations: offsets.map(locate) })
     })
 
@@ -88,7 +85,7 @@ export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
   }
   const found = validate(parsed.success, schema[definition], limits)
   const violations = yield* validateLiterals(found, limits.errors)
-  if (violations.length > 0) return yield* refuse("validate", violations, found.unsupported)
+  if (violations.length > 0) return yield* refuse("validate", violations)
 
   const operation = selectOperation(parsed.success, operationName ?? undefined)
   if (Result.isFailure(operation)) return yield* refuse("select", [{ message: operation.failure, offsets: [] }])

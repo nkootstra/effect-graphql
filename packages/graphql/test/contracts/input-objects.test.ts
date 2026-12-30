@@ -130,6 +130,9 @@ describe("an input object", () => {
       expect(yield* received(args, document, { by: nested(5) }, limits)).toEqual([`1:8 Variable "$by.and.and.and.and" is nested too deeply`])
       // It stops there, and does not read the rest.
       expect(yield* received(args, document, { by: nested(200_000) }, limits)).toEqual([`1:8 Variable "$by.and.and.and.and" is nested too deeply`])
+      // The limit is reached at a list here, and not at an object.
+      const inLists = { id: 1, and: [{ id: 1, and: [{ id: 1, and: [{ id: 1 }] }] }] }
+      expect(yield* received(args, document, { by: inLists }, { limits: { depth: 3 } })).toEqual([`1:8 Variable "$by.and[0].and" is nested too deeply`])
     }))
 
   it.effect("does not apply that limit to defaults, or to the brackets that a client left out", () =>

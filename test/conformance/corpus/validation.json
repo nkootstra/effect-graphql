@@ -3114,5 +3114,1504 @@
       ],
       "calls": []
     }
+  },
+  {
+    "id": "validation.document.executable",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query A { ...F } fragment F on Query { a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "validation.operation.noMutationType",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "mutation { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 1
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.operation.noSubscriptionType",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query A { a } subscription B { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 15
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.operation.queryType",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query { a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "validation.operation.differentNames",
+    "schema": "type Query { a: Int b: Int c: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query A { a } query B { b }",
+    "operationName": "B",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.operation.loneAnonymous",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F } fragment F on Query { a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "validation.field.known",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ node { __typename id } any { __typename } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "node": {
+          "__typename": "Cat",
+          "id": "c"
+        },
+        "any": {
+          "__typename": "Person"
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.node",
+        "Query.any",
+        "Cat.id"
+      ]
+    }
+  },
+  {
+    "id": "validation.leaf.withoutSelection",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ a user { id } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "user": {
+          "id": "1"
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.user",
+        "User.id"
+      ]
+    }
+  },
+  {
+    "id": "validation.argument.anyOrder",
+    "schema": "type Query { echo(n: Int, m: Int! = 5): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ x: echo(n: 1, m: 2) y: echo(m: 2, n: 1) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "x": "{\"m\":2,\"n\":1}",
+        "y": "{\"m\":2,\"n\":1}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo",
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "validation.argument.sameNameElsewhere",
+    "schema": "type Query { echo(n: Int, m: Int! = 5): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ x: echo(n: 1) y: echo(n: 2) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "x": "{\"m\":5,\"n\":1}",
+        "y": "{\"m\":5,\"n\":2}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo",
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "validation.argument.optionalAndDefault",
+    "schema": "type Query { echo(n: Int, m: Int! = 5): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"m\":5}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.differentNames",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query F { ...F ...G } fragment F on Query { a } fragment G on Query { b }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.knownType",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ node { ...N ... on Cat { lives } ... { owner { id } } } } fragment N on Node { id }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "node": {
+          "id": "c",
+          "lives": 9,
+          "owner": {
+            "id": "p"
+          }
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.node",
+        "Cat.id",
+        "Cat.lives",
+        "Cat.owner",
+        "Person.id"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.onEnum",
+    "schema": "enum Role { ADMIN } type Query { role: Role a: Int }",
+    "root": {
+      "role": "ADMIN",
+      "a": 1
+    },
+    "document": "{ ...F ... on Role { a } } fragment F on Role { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 15
+            }
+          ]
+        },
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 42
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.usedInFragment",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F } fragment G on Query { a } fragment F on Query { ...G }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.definedLater",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ user { ...F } } fragment F on User { name }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": {
+          "name": "Ada"
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.user",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.repeatedWithoutCycle",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ user { ...F friend { ...F ...G } } } fragment F on User { id ...G } fragment G on User { name }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": {
+          "id": "1",
+          "name": "Ada",
+          "friend": {
+            "id": "2",
+            "name": "Bob"
+          }
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.user",
+        "User.id",
+        "User.name",
+        "User.friend",
+        "User.id",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.possible",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ pet { ... on Node { id } ... on Dog { age } ... on Any { __typename } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "pet": {
+          "id": "d",
+          "age": 3
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.pet",
+        "Dog.id",
+        "Dog.age"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.sameObject",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ person { ... on Person { email } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "person": {
+          "email": "p@x"
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.person",
+        "Person.email"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.impossibleAbstractInObject",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ person { ...P } } fragment P on Pet { id }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 12
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.possibleAbstracts",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ node { ... on Any { ... on Cat { lives } } } any { ... on Pet { name } ... on Node { id } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "node": {
+          "lives": 9
+        },
+        "any": {
+          "id": "p"
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.node",
+        "Query.any",
+        "Cat.lives",
+        "Person.id"
+      ]
+    }
+  },
+  {
+    "id": "validation.value.variableInside",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($n: Int = 7) { echo(by: { b: $n, and: [{ b: 1, n: $n }] }) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"by\":{\"and\":[{\"b\":1,\"n\":7}],\"b\":7,\"n\":3}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "validation.input.knownFields",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(by: { b: 1, a: \"x\" }) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"by\":{\"a\":\"x\",\"b\":1,\"n\":3}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "validation.input.sameFieldElsewhere",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(by: { b: 1, and: { b: 2 } }) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"by\":{\"and\":[{\"b\":2,\"n\":3}],\"b\":1,\"n\":3}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "validation.input.optionalFields",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(by: { b: 1, n: null }) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"by\":{\"b\":1,\"n\":null}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "validation.directive.arguments",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "query ($n: Int) { a @many(n: $n) @many b @include(if: true) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.directive.known",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "query @once { a @onField b @skip(if: false) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.directive.everyLocation",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "query ($n: Int = 1 @once) @once { echo(n: $n) @once ...F @once ... @once { b } } fragment F on Query @once { a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": 4,
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo",
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.directive.repeatable",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "{ a @many(n: 1) @many(n: 1) @skip(if: false) b @skip(if: false) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.variable.sameNameElsewhere",
+    "schema": "type Query { echo(n: Int, m: Int! = 5): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query A($n: Int) { echo(n: $n) } query B($n: Int = 2) { echo(n: $n) }",
+    "operationName": "B",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"m\":5,\"n\":2}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "validation.variable.inputTypes",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($by: Filter, $and: [Filter!] = [], $b: Int! = 1) { echo(by: $by) x: echo(by: { b: $b, and: $and }) }",
+    "variables": {
+      "by": {
+        "b": 2
+      }
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"by\":{\"b\":2,\"n\":3}}",
+        "x": "{\"by\":{\"and\":[],\"b\":1,\"n\":3}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo",
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "validation.variable.definedForFragment",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query A($id: ID) { ...F } query B($id: ID) { ...F } fragment F on Query { user(id: $id) { id } }",
+    "operationName": "A",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": {
+          "id": "1"
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.user",
+        "User.id"
+      ]
+    }
+  },
+  {
+    "id": "validation.argument.duplicateOnDirective",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "{ a @many(n: 1, n: 2) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 11
+            },
+            {
+              "line": 1,
+              "column": 17
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.argument.onFieldAndDirective",
+    "schema": "directive @once on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @many(n: Int) repeatable on FIELD | QUERY | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION directive @onField on FIELD type User { id: ID name: String } type Query { a: Int b: Int c: Int user: User echo(n: Int): Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "echo": 4
+    },
+    "document": "{ echo(n: 1) @many(n: 1) @many(n: 2) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": 4
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.undefinedAndUnused",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ a } fragment F on Query { ...Missing }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 7
+            }
+          ]
+        },
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.namedAndInline",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F user { ... on User { id } } } fragment F on Query { a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "user": {
+          "id": "1"
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.user",
+        "User.id"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.spreadTwice",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F ...F } fragment F on Query { a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
   }
 ]
