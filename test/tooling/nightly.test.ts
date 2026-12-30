@@ -83,7 +83,7 @@ describe("nightly report", () => {
       differing: [],
       replay: `git checkout ${nativeSha} && pnpm install --frozen-lockfile && SEED=7 UPSTREAM_SHA=${upstreamSha} pnpm run nightly`
     })
-    expect(stdout).toContain("which cannot run 17 cases")
+    expect(stdout).toContain("which cannot run 15 cases")
   })
 
   it.each<readonly [string, () => EngineReport, string, string]>([

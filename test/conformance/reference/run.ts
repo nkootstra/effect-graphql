@@ -153,7 +153,7 @@ const pathOf = (path: GraphQL.GraphQLResolveInfo["path"] | undefined): ReadonlyA
 
 /**
  * Finds the nulls that need an error, and the place that an error makes null:
- * its own, or the first one around it that can be null. It reads the types of the selected fields, without fragments.
+ * its own, or the first one around it that can be null. It reads the types of the selected fields, with every fragment in place.
  */
 const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNode, operationName: string | undefined, returned: ReadonlyMap<string, Json>) => {
   const types = new Map<string, GraphQL.GraphQLOutputType>()
@@ -161,7 +161,7 @@ const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNod
   const keys: Array<string> = []
   const operation = graphql.getOperationAST(document, operationName)
   if (operation == null) throw new Error("There is no operation to run")
-  graphql.visit(operation, graphql.visitWithTypeInfo(info, {
+  graphql.visit(withFragments(document, operation), graphql.visitWithTypeInfo(info, {
     Field: {
       enter: ({ alias, name }) => {
         keys.push((alias ?? name).value)
@@ -204,6 +204,18 @@ const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNod
     return place
   }
   return { needsError, placeOf }
+}
+
+/** The operation with an inline fragment for each use of a named one. The document is valid, so none contains itself. */
+const withFragments = (document: GraphQL.DocumentNode, operation: GraphQL.OperationDefinitionNode): GraphQL.OperationDefinitionNode => {
+  const fragments = new Map(document.definitions.flatMap((node) => node.kind === graphql.Kind.FRAGMENT_DEFINITION ? [[node.name.value, node] as const] : []))
+  // The visitor also reads what it puts in place, so this reaches the fragments inside fragments.
+  return graphql.visit(operation, {
+    FragmentSpread: ({ name }) => {
+      const fragment = fragments.get(name.value)
+      return fragment && { kind: graphql.Kind.INLINE_FRAGMENT, typeCondition: fragment.typeCondition, selectionSet: fragment.selectionSet }
+    }
+  })
 }
 
 /** The same document, in which an error leaves the fields around it as they are. */

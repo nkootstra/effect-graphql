@@ -50,10 +50,10 @@ const withArguments = (args: Gql.Arguments) => Gql.field({ args, output: Gql.Int
 const check = (text: string, maximum = 100, declaration = schema) =>
   Effect.gen(function*() {
     const types = (yield* Gql.compile(declaration))[definition]
-    const document = parseDocument(text, { bytes: 10_000_000, tokens: 10_000_000, depth: 200, errors: 100 })
+    const document = parseDocument(text, { bytes: 10_000_000, tokens: 10_000_000, depth: 200, selections: 1, errors: 100 })
     if (Result.isFailure(document)) throw new Error(`${document.failure.message} in ${text}`)
     const locate = makeLocator(text)
-    const { unsupported, violations } = validate(document.success, types, maximum)
+    const { unsupported, violations } = validate(document.success, types, { depth: 200, selections: 1_000_000, errors: maximum })
     const lines = violations.map(({ message, offsets }) =>
       [...offsets.map(locate).map(({ column, line }) => `${line}:${column}`), message].join(" ")
     )
@@ -174,7 +174,7 @@ describe("variables", () => {
   ])
   rejects([
     ["{ value(int: $a) }", "1:14 The operation does not define the variable \"$a\""],
-    ["query A($a: Int) { value(int: $a) } query B { value(int: $a) }", "1:58 The operation does not define the variable \"$a\""],
+    ["query A($a: Int) { value(int: $a) } query B { value(int: $a) }", "1:58 The operation \"B\" does not define the variable \"$a\""],
     // A variable also has to exist where the rest is wrong.
     ["{ missing(x: [{y: $a}]) }", "1:19 The operation does not define the variable \"$a\"", "1:3 The type \"Query\" has no field \"missing\""],
     ["query ($a: Int, $b: Int) { value(int: $a) }", "1:17 The operation does not use the variable \"$b\""],
@@ -242,8 +242,9 @@ describe("fields with the same response key", () => {
 
 describe("features outside the supported subset", () => {
   it.effect.each<readonly [string, ...ReadonlyArray<string>]>([
-    ["{ ...F } fragment F on Query { value }", "1:3 Fragments are not supported yet", "1:10 Fragments are not supported yet"],
-    ["{ user(id: 1) { ... on User { name } } }", "1:17 Fragments are not supported yet"],
+    ["{ ...F @a ... @b { __schema { x } } } fragment F on Query @c { value @d __type(name: \"A\") { x } }", ...[
+      "1:8 Directives", "1:15 Directives", "1:20 Introspection fields", "1:59 Directives", "1:70 Directives", "1:73 Introspection fields"
+    ].map((line) => `${line} are not supported yet`)],
     ["{ value @skip(if: true) }", "1:9 Directives are not supported yet"],
     ["query @a { value }", "1:7 Directives are not supported yet"],
     ["query ($a: Int @b) { value(int: $a) }", "1:16 Directives are not supported yet"],
@@ -314,10 +315,10 @@ describe("limits", () => {
           : type
       ]))
       for (const document of [`{ wide(all: [${"{} ".repeat(100)}]) }`, `{ ${names.map((name) => `${name}: many`).join(" ")} }`]) {
-        const tree = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 10, errors: 5 })
+        const tree = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 10, errors: 5, selections: 1_000 })
         if (Result.isFailure(tree)) throw new Error(tree.failure.message)
         reads = 0
-        expect(validate(tree.success, types, 5).violations).toHaveLength(6)
+        expect(validate(tree.success, types, { depth: 10, errors: 5, selections: 1_000 }).violations).toHaveLength(6)
         // Six errors, of which the last one says that there are more. The 100 objects or fields leave out 10,000 values,
         // and each declaration is read once to know which of them are needed.
         expect(reads).toBeLessThan(300)
@@ -335,9 +336,9 @@ describe("limits", () => {
         reads++
         return defaultInput
       } }])) })
-      const tree = parseDocument(`{ wide(all: [${"{} ".repeat(100)}]) }`, { bytes: 10_000, tokens: 10_000, depth: 10, errors: 5 })
+      const tree = parseDocument(`{ wide(all: [${"{} ".repeat(100)}]) }`, { bytes: 10_000, tokens: 10_000, depth: 10, errors: 5, selections: 1_000 })
       if (Result.isFailure(tree)) throw new Error(tree.failure.message)
-      expect(validate(tree.success, types, 5).violations).toEqual([])
+      expect(validate(tree.success, types, { depth: 10, errors: 5, selections: 1_000 }).violations).toEqual([])
       // Twice for each field, to know which have a default, and not for each of the 100 objects.
       expect(reads).toBeLessThanOrEqual(200)
     }))
@@ -347,7 +348,7 @@ describe("limits", () => {
       const types = (yield* Gql.compile(schema))[definition]
       for (let seed = 0; seed < 300; seed++) {
         const { text, tree } = generateDocument(seededRandom(seed))
-        const { violations } = validate(tree, types, 100)
+        const { violations } = validate(tree, types, { depth: 200, selections: 1_000_000, errors: 100 })
         for (const { message, offsets } of violations) {
           expect(message, `seed ${seed}`).not.toBe("")
           expect(offsets.every((offset) => offset >= 0 && offset < text.length), `seed ${seed}: ${text}`).toBe(true)

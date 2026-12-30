@@ -895,5 +895,200 @@
         "Query.any"
       ]
     }
+  },
+  {
+    "id": "execution.fragment.nested",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ user { ...F friend { ...F } } } fragment F on User { id ...G } fragment G on User { name }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "user": {
+          "id": "1",
+          "name": "Ada",
+          "friend": {
+            "id": "2",
+            "name": "Bob"
+          }
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.user",
+        "User.id",
+        "User.name",
+        "User.friend",
+        "User.id",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "execution.fragment.inline",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ... { a } ... on Query { b user { ... on User { id } } } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": 2,
+        "user": {
+          "id": "1"
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.b",
+        "Query.user",
+        "User.id"
+      ]
+    }
+  },
+  {
+    "id": "execution.fragment.repeated",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "{ ...F c ...F a } fragment F on Query { b user { id } user { name } }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "b": 2,
+        "user": {
+          "id": "1",
+          "name": "Ada"
+        },
+        "c": 3,
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.b",
+        "Query.user",
+        "Query.c",
+        "Query.a",
+        "User.id",
+        "User.name"
+      ]
+    }
+  },
+  {
+    "id": "execution.fragment.errorLocations",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "a": {
+        "$error": "It failed"
+      }
+    },
+    "document": "{ a ...F ... { a } } fragment F on Query { a }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": null
+      },
+      "errors": [
+        {
+          "path": [
+            "a"
+          ],
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            },
+            {
+              "line": 1,
+              "column": 44
+            },
+            {
+              "line": 1,
+              "column": 16
+            }
+          ]
+        }
+      ],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "execution.fragment.variables",
+    "schema": "type Query { user(id: ID): User a: Int b: Int c(in: In): Int } type User { id: ID name: String friend: User } input In { a: Int }",
+    "root": {
+      "user": {
+        "id": "1",
+        "name": "Ada",
+        "friend": {
+          "id": "2",
+          "name": "Bob",
+          "friend": null
+        }
+      },
+      "a": 1,
+      "b": 2,
+      "c": 3
+    },
+    "document": "query A($id: ID) { ...F } query B($id: ID!) { a ...F } fragment F on Query { user(id: $id) { id } }",
+    "variables": {
+      "id": "1"
+    },
+    "operationName": "B",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "user": {
+          "id": "1"
+        }
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.user",
+        "User.id"
+      ]
+    }
   }
 ]
