@@ -302,6 +302,63 @@ accept(Gql.scalar("Text", { codec: freeCodec }))
 accept(Gql.scalar("Text", { codec: auditedCodec }))
 
 // ---------------------------------------------------------------------------
+// Input objects
+// ---------------------------------------------------------------------------
+
+const By = Gql.oneOf("By", { id: Gql.ID, tags: Gql.list(Gql.nonNull(Gql.String)) })
+is<Gql.InputObjectType<{ readonly id: string; readonly tags?: never } | { readonly tags: ReadonlyArray<string>; readonly id?: never }>>()(By, true)
+const Filter = Gql.input("Filter", { by: By, name: Gql.String, first: Gql.withDefault(Gql.Int, 1), at: Gql.nonNull(Time) })
+Gql.field({
+  args: { filter: Gql.nonNull(Filter), more: Gql.withDefault(Gql.list(Gql.nonNull(By)), [{ id: "1" }]) },
+  output: Gql.String,
+  resolve: (_, args) => {
+    is<{ readonly by?: Gql.DecodedOneOf<{ readonly id: typeof Gql.ID; readonly tags: Gql.NullableInputOutputType<ReadonlyArray<string>> }> | null; readonly name?: string | null; readonly first: number | null; readonly at: Utc }>()(args.filter, true)
+    // @ts-expect-error The client may leave the field out.
+    accept<string>(args.filter.name)
+    const by = args.filter.by
+    if (by?.id !== undefined) return Effect.succeed(by.id.trim())
+    // The field that is given tells which one it is.
+    return Effect.succeed(by?.tags.join(" ") ?? null)
+  }
+})
+declare const eitherFields: { readonly a: typeof Gql.ID } | { readonly b: typeof Gql.Int }
+is<Gql.InputObjectType<{ readonly a: string } | { readonly b: number }>>()(Gql.oneOf("Either", eitherFields), true)
+
+declare const optionalFields: { readonly id: typeof Gql.ID; readonly email?: typeof Gql.Int }
+is<Gql.InputObjectType<{ readonly id: string; readonly email?: never } | { readonly email: number; readonly id?: never }>>()(Gql.oneOf("Optional", optionalFields), true)
+declare const anyFields: Readonly<Record<string, typeof Gql.ID>>
+Gql.field({
+  args: { by: Gql.nonNull(Gql.oneOf("Dynamic", anyFields)) },
+  output: Gql.String,
+  resolve: (_, { by }) => {
+    // Without known names, the field that is given can be another one.
+    is<{ readonly [name: string]: string | undefined }>()(by, true)
+    return Effect.succeed(null)
+  }
+})
+
+type Tree = { readonly value?: number | null; readonly children?: ReadonlyArray<Tree> | null }
+const Tree: Gql.InputObjectType<Tree> = Gql.input("Tree", () => ({ value: Gql.Int, children: Gql.list(Gql.nonNull(Tree)) }))
+// @ts-expect-error The value of the field is not text.
+const WrongTree: Gql.InputObjectType<{ readonly value?: string | null }> = Gql.input("Tree", () => ({ value: Gql.Int }))
+accept(WrongTree)
+
+// @ts-expect-error A client can send a value that leaves out a required field, but a default cannot.
+Gql.withDefault(Filter, { first: 1 })
+// @ts-expect-error A default has one of the fields.
+Gql.withDefault(By, { id: "1", tags: [] })
+// @ts-expect-error An input object is not an output type.
+Gql.field({ output: Filter, resolve: () => Effect.succeed(null) })
+// @ts-expect-error A list of an input object is not an output type.
+Gql.field({ output: Gql.list(Filter), resolve: () => Effect.succeed([]) })
+// @ts-expect-error An object type is not an input type.
+Gql.input("Wrong", { user: UserType })
+// @ts-expect-error A field of a OneOf input object cannot be non-null.
+Gql.oneOf("Wrong", { id: Gql.nonNull(Gql.ID) })
+// @ts-expect-error A field of a OneOf input object has no default.
+Gql.oneOf("Wrong", { id: Gql.withDefault(Gql.ID, "1") })
+
+// ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
 

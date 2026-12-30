@@ -1,6 +1,7 @@
 import { Effect, type Types } from "effect"
 import { definition, type FieldDefinition, type PublicError } from "./internal/definition.ts"
 import { toPublicError } from "./internal/failure.ts"
+import { declaredIn } from "./internal/record.ts"
 import type { ArgumentType, DefaultedType, OutputType } from "./Type.ts"
 
 export type { PublicError }
@@ -78,7 +79,7 @@ export function field<A, OutputServices, E, R, Parent, Args extends Arguments = 
   const expose = errors === mask ? undefined : errors
   return {
     [definition]: {
-      args: new Map(Object.entries<ArgumentType<unknown>>(args ?? {}).map(([name, type]) => [name, type?.[definition]] as const)),
+      args: new Map(declaredIn(args ?? {})),
       output: output?.[definition],
       // The executor decodes each argument with the type declared here, which TypeScript cannot follow.
       resolve: (parent, decoded, report) =>

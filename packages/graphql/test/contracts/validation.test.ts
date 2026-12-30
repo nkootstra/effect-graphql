@@ -4,6 +4,7 @@ import * as Gql from "../../src/index.ts"
 import { definition } from "../../src/internal/definition.ts"
 import { parseDocument } from "../../src/internal/language/parser.ts"
 import { makeLocator } from "../../src/internal/language/source.ts"
+import type { ArgumentPlan } from "../../src/internal/registry.ts"
 import { validate } from "../../src/internal/validation.ts"
 import { generateDocument, seededRandom } from "../fixtures/documents.ts"
 
@@ -42,6 +43,8 @@ const schema = Gql.schema({
     })
   }
 })
+
+const withArguments = (args: Gql.Arguments) => Gql.field({ args, output: Gql.Int, resolve: () => Effect.succeed(1) })
 
 /** Each violation as `line:column [line:column] message`. */
 const check = (text: string, maximum = 100, declaration = schema) =>
@@ -291,6 +294,53 @@ describe("limits", () => {
       expect((yield* check("query A { value } ".repeat(many))).lines).toEqual([expect.stringMatching(/more than one operation with the name "A"$/)])
       expect((yield* check(`query (${"$a: Int ".repeat(many)}) { value(int: $a) }`)).lines).toEqual([expect.stringMatching(/more than one variable with the name "\$a"$/)])
     }), 30_000)
+
+  it.effect("stops looking for what is left out when there are too many errors", () =>
+    Effect.gen(function*() {
+      const names = Array.from({ length: 100 }, (_, index) => `f${index}`)
+      const needed = () => Object.fromEntries(names.map((name) => [name, Gql.nonNull(Gql.Int)]))
+      const Wide = Gql.input("Wide", needed())
+      const compiled = yield* Gql.compile(Gql.schema({ query: { many: withArguments(needed()), wide: withArguments({ all: Gql.list(Wide) }) } }))
+      let reads = 0
+      const counted = (plans: ReadonlyMap<string, ArgumentPlan>) =>
+        new Map([...plans].map(([name, { type }]) => [name, { get type() {
+          reads++
+          return type
+        } }] as const))
+      const types = new Map([...compiled[definition]].map(([name, type]) => [
+        name,
+        type.kind === "InputObject" ? { ...type, fields: counted(type.fields) }
+          : type.kind === "Object" ? { ...type, fields: new Map([...type.fields].map(([field, plan]) => [field, field === "many" ? { ...plan, args: counted(plan.args) } : plan])) }
+          : type
+      ]))
+      for (const document of [`{ wide(all: [${"{} ".repeat(100)}]) }`, `{ ${names.map((name) => `${name}: many`).join(" ")} }`]) {
+        const tree = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 10, errors: 5 })
+        if (Result.isFailure(tree)) throw new Error(tree.failure.message)
+        reads = 0
+        expect(validate(tree.success, types, 5).violations).toHaveLength(6)
+        // Six errors, of which the last one says that there are more. The 100 objects or fields leave out 10,000 values,
+        // and each declaration is read once to know which of them are needed.
+        expect(reads).toBeLessThan(300)
+      }
+    }))
+
+  it.effect("does not look at the fields with a default for each input object", () =>
+    Effect.gen(function*() {
+      const Wide = Gql.input("Wide", Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`f${index}`, Gql.withDefault(Gql.Int, 1)] as const)))
+      const types = new Map((yield* Gql.compile(Gql.schema({ query: { wide: withArguments({ all: Gql.list(Wide) }) } })))[definition])
+      const plan = types.get("Wide")
+      if (plan?.kind !== "InputObject") throw new Error("There is no Wide")
+      let reads = 0
+      types.set("Wide", { ...plan, fields: new Map([...plan.fields].map(([name, { defaultInput = { value: 1 }, type }]) => [name, { type, get defaultInput() {
+        reads++
+        return defaultInput
+      } }])) })
+      const tree = parseDocument(`{ wide(all: [${"{} ".repeat(100)}]) }`, { bytes: 10_000, tokens: 10_000, depth: 10, errors: 5 })
+      if (Result.isFailure(tree)) throw new Error(tree.failure.message)
+      expect(validate(tree.success, types, 5).violations).toEqual([])
+      // Twice for each field, to know which have a default, and not for each of the 100 objects.
+      expect(reads).toBeLessThanOrEqual(200)
+    }))
 
   it.effect("give violations inside the text for any document", () =>
     Effect.gen(function*() {

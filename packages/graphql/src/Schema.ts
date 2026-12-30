@@ -21,9 +21,8 @@ export interface CompiledSchema<out R> {
 /**
  * Declares a schema by the fields of its query type. A root field has no parent value.
  *
- * `R` comes from the type of the record. TypeScript lets a record have more
- * fields than its type says, for example after it was assigned to a variable
- * with a narrower type. The services of such a field are not in `R`.
+ * `R` comes from the type of the record, so write it in the call. The README
+ * says why, under "Write records in the call".
  */
 export const schema = <F extends Readonly<Record<string, Field<unknown, unknown>>>>(
   options: { readonly query: F }

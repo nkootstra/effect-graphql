@@ -166,6 +166,26 @@
     }
   },
   {
+    "id": "validation.oneOf.variableWithDefault",
+    "schema": "input Pick @oneOf { id: ID name: String } type Query { find(by: Pick!): String }",
+    "root": {
+      "find": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($id: ID = \"1\") { find(by: {id: $id}) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "find": "{\"by\":{\"id\":\"1\"}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.find"
+      ]
+    }
+  },
+  {
     "id": "validation.document.typeDefinition",
     "schema": "type Query { a: Int b: Int c: Int }",
     "root": {
@@ -594,6 +614,96 @@
               "column": 20
             }
           ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.input.unknownField",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "document": "{ echo(by: {b: 1, c: 2}) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 19
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.input.missingField",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "document": "{ echo(by: {a: \"x\"}) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 12
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.input.nullForRequiredField",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "document": "{ echo(by: {b: null}) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 16
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.input.wrongValue",
+    "schema": "input Filter { a: String b: Int! n: Int = 3 and: [Filter!] } type Query { echo(by: Filter): String }",
+    "document": "{ echo(by: \"x\") }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 12
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.oneOf.noMembers",
+    "schema": "input Pick @oneOf { id: ID name: String } type Query { find(by: Pick!): String }",
+    "document": "{ find(by: {}) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
         }
       ],
       "calls": []

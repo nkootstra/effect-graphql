@@ -10,7 +10,7 @@ export interface ConsumerVersions {
 
 /** The public surface a release must have. Change it in the pull request that changes the surface. */
 const names = [
-  "Boolean", "Float", "ID", "Int", "InvalidRequestError", "InvalidSchemaError", "String", "compile", "enum", "execute", "field", "list", "mask", "nonNull", "object", "prepare", "property", "scalar", "schema", "withDefault"
+  "Boolean", "Float", "ID", "Int", "InvalidRequestError", "InvalidSchemaError", "String", "compile", "enum", "execute", "field", "input", "list", "mask", "nonNull", "object", "oneOf", "prepare", "property", "scalar", "schema", "withDefault"
 ]
 
 const program = `import * as Gql from "@nkootstra/effect-graphql"
@@ -32,8 +32,14 @@ const UserType = Gql.object("User", User, {
 const Role = enumType("Role", { ADMIN: "admin", GUEST: 0 })
 const Uuid = Gql.scalar("Uuid", { codec: Schema.String })
 const hasValues: Equal<typeof Role, Gql.EnumType<"admin" | 0>> = true
+const Filter = Gql.input("Filter", { role: Role, first: Gql.withDefault(Gql.nonNull(Gql.Int), 10), by: Gql.oneOf("By", { id: Gql.ID, uuid: Uuid }) })
+const decodes: Equal<typeof Filter, Gql.InputObjectType<{
+  readonly role?: "admin" | 0 | null
+  readonly first: number
+  readonly by?: { readonly id: string; readonly uuid?: never } | { readonly uuid: string; readonly id?: never } | null
+}>> = true
 const user = Gql.field({
-  args: { role: Role, uuid: Uuid, id: Gql.nonNull(Gql.ID), tags: Gql.list(Gql.Int), limit: Gql.withDefault(Gql.Float, 0.5), strict: Gql.withDefault(Gql.Boolean, null) },
+  args: { filter: Filter, role: Role, uuid: Uuid, id: Gql.nonNull(Gql.ID), tags: Gql.list(Gql.Int), limit: Gql.withDefault(Gql.Float, 0.5), strict: Gql.withDefault(Gql.Boolean, null) },
   output: UserType,
   resolve: (_, { id }) => Users.use((users) => users.find(id)),
   errors: (error) => ({ message: error._tag })

@@ -1,5 +1,5 @@
-import type { Schema } from "effect"
-import type { Field, RecordServices } from "./Field.ts"
+import type { Schema, Types } from "effect"
+import type { Arguments, DecodedArguments, Field, RecordServices } from "./Field.ts"
 import {
   type accepts,
   type ArgumentDefinition,
@@ -9,10 +9,13 @@ import {
   type EnumDefinition,
   type FieldDeclarations,
   type InputDefinition,
+  type InputObjectDefinition,
+  type InputOutputDefinition,
   type Literal,
   type needs,
   type NullableDefinition,
   type NullableInputDefinition,
+  type NullableInputOutputDefinition,
   type ObjectDefinition,
   type OutputDefinition,
   type ScalarDefinition
@@ -52,16 +55,26 @@ export interface DefaultedType<out A> extends ArgumentType<A> {
   readonly [definition]: DefaultDefinition
 }
 
-/** A type for output and for arguments, because it has no object type in it. */
+/** An input type that also accepts `null`. Pass it to `nonNull` to forbid that. */
+export interface NullableInputType<out A> extends InputType<A | null> {
+  readonly [definition]: NullableInputDefinition
+}
+
+/** An object that a client sends. Resolvers receive it as `A`. */
+export interface InputObjectType<out A> extends NullableInputType<A> {
+  readonly [definition]: InputObjectDefinition
+}
+
+/** A type for output and for arguments, because it has no object type and no input object in it. */
 export interface InputOutputType<in out A> extends OutputType<A>, InputType<A> {
   readonly [accepts]?: (value: A) => void
-  readonly [definition]: InputDefinition
+  readonly [definition]: InputOutputDefinition
 }
 
 /** Such a type that also accepts `null`. Pass it to `nonNull` to forbid that. */
-export interface NullableInputOutputType<in out A> extends NullableType<A>, InputOutputType<A | null> {
+export interface NullableInputOutputType<in out A> extends NullableType<A>, NullableInputType<A>, InputOutputType<A | null> {
   readonly [accepts]?: (value: A | null) => void
-  readonly [definition]: NullableInputDefinition
+  readonly [definition]: NullableInputOutputDefinition
 }
 
 /** A single value, without a list around it. */
@@ -110,7 +123,10 @@ export interface ScalarOptions<A, E extends Schema.Json> {
    * What the codec decodes for a value that is written in a document, or
    * undefined when it does not fit. Without this function, that is the JSON
    * that the value looks like, and an enum value or an integer that a
-   * JavaScript number would round does not fit.
+   * JavaScript number may not have exactly does not fit.
+   *
+   * A variable inside a list or an object is a `Variable` with what the client
+   * sent, or the literal of its default when the client sent nothing.
    */
   readonly literal?: (literal: Literal) => NoInfer<E> | undefined
 }
@@ -132,8 +148,8 @@ type ValueOf<V> = V extends unknown ? V[keyof V] : never
  * An enum. Its keys are the names that clients see, and its values are what
  * resolvers return and receive. Two names cannot have the same value.
  *
- * Write the record in the call. TypeScript lets a record from elsewhere have
- * more entries than its type says, and clients could use those too.
+ * Write the record in the call. The README says why, under "Write records in
+ * the call".
  */
 const enumType = <const V extends Readonly<Record<string, string | number | boolean>>>(name: string, values: V): EnumType<ValueOf<V>> => ({
   [definition]: enumDefinition(name, values)
@@ -146,9 +162,11 @@ export { enumType as enum }
 
 /** Forbids `null`. A resolver then has to return a value, and an argument has to be given unless it has a default. */
 export function nonNull<A>(type: NullableInputOutputType<A>): InputOutputType<NonNullable<A>>
+export function nonNull<A>(type: NullableInputType<A>): InputType<NonNullable<A>>
 export function nonNull<A, R>(type: NullableType<A, R>): OutputType<NonNullable<A>, R>
-export function nonNull<A, R>(type: NullableType<A, R>): OutputType<NonNullable<A>, R> {
-  return { [definition]: { kind: "NonNull", inner: type?.[definition] } }
+export function nonNull(type: { readonly [definition]: NullableInputDefinition | NullableDefinition<unknown> }): { readonly [definition]: InputOutputDefinition } {
+  // The signatures above say whether the result is for output, for input or for both.
+  return { [definition]: { kind: "NonNull", inner: type?.[definition] as NullableInputOutputDefinition } }
 }
 
 /**
@@ -157,20 +175,66 @@ export function nonNull<A, R>(type: NullableType<A, R>): OutputType<NonNullable<
  * becomes a list of one item.
  */
 export function list<A>(item: InputOutputType<A>): NullableInputOutputType<ReadonlyArray<A>>
+export function list<A>(item: InputType<A>): NullableInputType<ReadonlyArray<A>>
 export function list<A, R>(item: OutputType<A, R>): NullableType<ReadonlyArray<A>, R>
-export function list<A, R>(item: OutputType<A, R>): NullableType<ReadonlyArray<A>, R> {
-  return { [definition]: { kind: "List", item: item?.[definition] } }
+export function list(item: { readonly [definition]: InputDefinition | OutputDefinition<unknown> }): { readonly [definition]: NullableInputOutputDefinition } {
+  return { [definition]: { kind: "List", item: item?.[definition] as InputOutputDefinition } }
 }
 
 /**
- * Gives an argument a value for when a client leaves it out, so a resolver
- * always receives it. An explicit `null` is not left out: it stays `null` when
- * `type` allows that, and is an error otherwise.
+ * Gives an argument, or a field of an input object, a value for when a client
+ * leaves it out, so a resolver always receives it. An explicit `null` is not
+ * left out: it stays `null` when `type` allows that, and is an error otherwise.
  *
- * Write `value` as the resolver receives it. Compilation copies and checks it.
+ * Write `value` as the resolver receives it. Compilation copies and checks it,
+ * and refuses one that is written with more than 100,000 parts or 10,000
+ * levels. The value of a scalar is one part, whatever it contains. A resolver should not change
+ * what it receives, because equal parts of one default can be the same object.
  */
 export const withDefault = <A>(type: InputType<A>, value: NoInfer<A>): DefaultedType<A> => ({
   [definition]: { kind: "Default", type: type?.[definition], value }
+})
+
+/**
+ * An input object, for arguments and for fields of other input objects. A
+ * resolver receives it like it receives arguments: a field that a client leaves
+ * out has no key, unless it has a default.
+ *
+ * Pass a function that returns the fields to refer to a type that is declared
+ * later, or to the type itself. TypeScript cannot infer such a type from
+ * itself, so annotate its constant with `InputObjectType<Value>`.
+ *
+ * Write the fields in the call. The README says why, under "Write records in
+ * the call".
+ */
+export const input = <F extends Arguments>(name: string, fields: F | (() => F)): InputObjectType<DecodedArguments<F>> => ({
+  [definition]: { kind: "InputObject", name, isOneOf: false, fields: () => typeof fields === "function" ? fields() : fields }
+})
+
+/** The value of a field that is given. TypeScript lets a record have an optional field, which the type then may not have. */
+type Given<T> = NonNullable<T> extends ArgumentType<infer A> ? NonNullable<A> : never
+
+/** What a resolver receives for a OneOf input object: an object with one of the fields, which is never `null`. */
+export type DecodedOneOf<F extends Arguments> = F extends unknown ? {
+  // Without a known name, any of the fields can be the one that is absent.
+  [K in keyof F & string]-?: {} extends Record<K, unknown> ? { readonly [P in K]?: Given<F[K]> } : Types.Simplify<
+    & { readonly [P in K]: Given<F[K]> }
+    & { readonly [P in Exclude<keyof F & string, K>]?: never }
+  >
+}[keyof F & string] : never
+
+/**
+ * An input object of which a client gives exactly one field. No field can be
+ * `nonNull` or have a default, and the one that is given cannot be `null`.
+ *
+ * Write the fields in the call. The README says why, under "Write records in
+ * the call".
+ */
+export const oneOf = <F extends Readonly<Record<string, NullableInputType<unknown>>>>(
+  name: string,
+  fields: F | (() => F)
+): InputObjectType<DecodedOneOf<F>> => ({
+  [definition]: { kind: "InputObject", name, isOneOf: true, fields: () => typeof fields === "function" ? fields() : fields }
 })
 
 type Fields<A> = Readonly<Record<string, Field<A, unknown>>>

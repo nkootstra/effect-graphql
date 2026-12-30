@@ -83,7 +83,7 @@ describe("nightly report", () => {
       differing: [],
       replay: `git checkout ${nativeSha} && pnpm install --frozen-lockfile && SEED=7 UPSTREAM_SHA=${upstreamSha} pnpm run nightly`
     })
-    expect(stdout).toContain("which cannot run 27 cases")
+    expect(stdout).toContain("which cannot run 17 cases")
   })
 
   it.each<readonly [string, () => EngineReport, string, string]>([
@@ -91,10 +91,10 @@ describe("nightly report", () => {
     ["rejects a case for another reason", () => withOutcome("validation.leaf.selection", { reason: "Oops" }, native), "validation.leaf.selection", "reason: Oops"],
     ["refuses a case that it should run", () => ({ ...native, refused: { ...native.refused, [target]: "Not today" } }), target, "refused: Not today"],
     ["runs a case that it should refuse", () => {
-      const { "coercion.oneOf.literal": _, ...refused } = native.refused ?? {}
-      return { ...native, refused, outcomes: { ...native.outcomes, "coercion.oneOf.literal": { phase: "execute", data: {}, errors: [], calls: [] } } }
-    }, "coercion.oneOf.literal", "expected to be refused as \"The schema needs input objects\""],
-    ["refuses a case for another feature", () => ({ ...native, refused: { ...native.refused, "coercion.oneOf.literal": "The schema needs enums" } }), "coercion.oneOf.literal", "expected to be refused as \"The schema needs input objects\", got The schema needs enums"],
+      const { "execution.mutation.serialOrder": _, ...refused } = native.refused ?? {}
+      return { ...native, refused, outcomes: { ...native.outcomes, "execution.mutation.serialOrder": { phase: "execute", data: {}, errors: [], calls: [] } } }
+    }, "execution.mutation.serialOrder", "expected to be refused as \"The schema needs mutations\""],
+    ["refuses a case for another feature", () => ({ ...native, refused: { ...native.refused, "execution.mutation.serialOrder": "The schema needs enums" } }), "execution.mutation.serialOrder", "expected to be refused as \"The schema needs mutations\", got The schema needs enums"],
     ["differs from GraphQL.js in a generated case", () => withOutcome("generated.7.0", { phase: "schema" }, native), "generated.7.0", "with pinned: phase: schema and"],
     ["refuses a generated case", () => ({ ...native, refused: { ...native.refused, "generated.7.0": "Not today" } }), "generated.7.0", "refused: Not today"]
   ])("fails when the library %s", (_name, change, id, problem) => {
@@ -234,7 +234,7 @@ describe("nightly report", () => {
     expect(written.differing).toMatchObject([{ id: "schema.directive.selfReference", upstream: [], pinned: [] }])
     // The exception does not apply to a newer version, and the change still has to be visible.
     expect(report({ "upstream.json": { ...corrected, version: "17.3.0" } }).written.differing.map(({ id }) => id))
-      .toEqual(["coercion.float.underflow", "schema.directive.selfReference", "schema.directive.closedCycle"])
+      .toEqual(["coercion.float.underflow", "schema.directive.selfReference", "schema.directive.closedCycle", "validation.oneOf.variableWithDefault"])
   })
 
   it("notices a rejection without a reason", () => {
@@ -272,7 +272,7 @@ describe("nightly report", () => {
 
   it("does not apply an exception to another version of GraphQL.js", () => {
     const { written } = report({ "upstream.json": { ...pinned, version: "17.3.0" } })
-    expect(written.differing.map(({ id }) => id)).toEqual(["coercion.float.underflow", "schema.directive.selfReference", "schema.directive.closedCycle"])
+    expect(written.differing.map(({ id }) => id)).toEqual(["coercion.float.underflow", "schema.directive.selfReference", "schema.directive.closedCycle", "validation.oneOf.variableWithDefault"])
   })
 
   it("accepts results that differ only where the specification leaves room", () => {

@@ -2,7 +2,8 @@ import { Effect } from "effect"
 import { typeName } from "./coercion.ts"
 import type { InputDefinition, LeafDefinition } from "./definition.ts"
 import type { DocumentNode, FieldNode, OperationNode, SelectionNode, SelectionSetNode, TypeNode, ValueNode, VariableDefinitionNode } from "./language/ast.ts"
-import { type ArgumentPlan, type FieldPlan, namedType, type ObjectPlan, type Registry } from "./registry.ts"
+import { absentIn } from "./record.ts"
+import { type ArgumentPlan, type FieldPlan, type InputObjectPlan, namedType, type ObjectPlan, type Registry } from "./registry.ts"
 import { builtInScalars } from "./scalars.ts"
 import { writtenIn } from "./literal.ts"
 
@@ -57,6 +58,7 @@ export const variableType = <R>(node: TypeNode, types: Registry<R>): InputDefini
     return item && { kind: "List", item }
   }
   const type = types.get(node.name) ?? builtInScalars.get(node.name)
+  if (type?.kind === "InputObject") return type.definition
   return type === undefined || type.kind === "Object" ? undefined : type
 }
 
@@ -92,7 +94,7 @@ export const validate = <R>(document: DocumentNode, types: Registry<R>, maximum:
       report(`There is more than one operation with the name ${quote(name)}`, operations.map((operation) => operation.name?.offset ?? operation.offset))
     }
   }
-  for (const operation of document.operations) validateOperation(operation, types, { report, check: (literal) => literals.push(literal) })
+  for (const operation of document.operations) validateOperation(operation, types, { report, check: (literal) => literals.push(literal), isFull: () => isFull })
   return { unsupported: false, violations, literals }
 }
 
@@ -131,6 +133,8 @@ const reportUnsupported = ({ fragments, operations }: DocumentNode, report: Repo
 interface Findings {
   readonly report: Report
   readonly check: (literal: LiteralCheck) => void
+  /** Whether there are too many errors already, so that looking for more has no use. */
+  readonly isFull: () => boolean
 }
 
 const validateOperation = <R>(operation: OperationNode, types: Registry<R>, findings: Findings) => {
@@ -172,7 +176,7 @@ const validateVariables = <R>(operation: OperationNode, types: Registry<R>, find
     for (const node of nodes) {
       const type = variableType(node.type, types)
       if (type === undefined) reportVariableType(node, types, report)
-      else if (node.defaultValue !== undefined) validateValue(node.defaultValue, type, undefined, findings)
+      else if (node.defaultValue !== undefined) validateValue(node.defaultValue, type, { types }, findings)
       if (node.defaultValue !== undefined) visitValue(node.defaultValue)
       if (node === nodes[0]) variables.set(name, { node, type })
     }
@@ -220,7 +224,7 @@ const validateSelections = <R>(
       continue
     }
     const place = quote(`${parent.name}.${node.name}`)
-    validateArguments(node, field, place, variables, findings)
+    validateArguments(node, field, place, { types, variables }, findings)
 
     const named = namedType(field.output)
     const type = named && types.get(named.name)
@@ -232,7 +236,7 @@ const validateSelections = <R>(
   }
 }
 
-const validateArguments = <R>(node: FieldNode, field: FieldPlan<R>, place: string, variables: Variables, findings: Findings) => {
+const validateArguments = <R>(node: FieldNode, field: FieldPlan<R>, place: string, scope: ValueScope<R>, findings: Findings) => {
   const { report } = findings
   const given = groupBy(node.arguments, ({ name }) => name)
   for (const [name, nodes] of given) {
@@ -240,28 +244,31 @@ const validateArguments = <R>(node: FieldNode, field: FieldPlan<R>, place: strin
     const argument = field.args.get(name)
     for (const { offset, value } of nodes) {
       if (argument === undefined) report(`${place} has no argument ${quote(name)}`, [offset])
-      else validateValue(value, argument.type, { variables, argument }, findings)
+      else validateValue(value, argument.type, { ...scope, argument }, findings)
     }
   }
-  for (const [name, { defaultInput, type }] of field.args) {
-    if (type.kind === "NonNull" && defaultInput === undefined && !given.has(name)) {
+  for (const [name, { type }] of absentIn(field.args).required) {
+    if (findings.isFull()) return
+    if (!given.has(name)) {
       report(`${place} needs the argument ${quote(name)} of type ${quote(typeName(type))}`, [node.offset])
     }
   }
 }
 
-/** Where a value may be a variable. The argument is absent for the items of a list, which have no default. */
-interface VariableScope {
-  readonly variables: Variables
+/** Where a value is. */
+interface ValueScope<R> {
+  readonly types: Registry<R>
+  /** Absent in the default of a variable, because the grammar allows no variable in it. */
+  readonly variables?: Variables
+  /** The argument, or the field of an input object. Absent for the items of a list, which have no default. */
   readonly argument?: ArgumentPlan
 }
 
-/** The default of a variable has no `scope`, and the grammar allows no variable in it. */
-const validateValue = (value: ValueNode, type: InputDefinition, scope: VariableScope | undefined, findings: Findings): void => {
+const validateValue = <R>(value: ValueNode, type: InputDefinition, scope: ValueScope<R>, findings: Findings): void => {
   const { check, report } = findings
   if (value.kind === "Variable") {
-    const variable = scope?.variables.get(value.name)
-    if (variable?.type === undefined || isUsageAllowed(variable, type, scope?.argument?.defaultInput !== undefined)) return
+    const variable = scope.variables?.get(value.name)
+    if (variable?.type === undefined || isUsageAllowed(variable, type, scope.argument?.defaultInput !== undefined)) return
     return report(
       `The variable ${quote(`$${value.name}`)} of type ${quote(typeName(variable.type))} cannot be used where ${quote(typeName(type))} is expected`,
       [variable.node.offset, value.offset]
@@ -272,19 +279,48 @@ const validateValue = (value: ValueNode, type: InputDefinition, scope: VariableS
     return
   }
   const nullable = type.kind === "NonNull" ? type.inner : type
+  const { argument: _, ...inside } = scope
   if (value.kind === "List" && nullable.kind === "List") {
-    for (const item of value.items) validateValue(item, nullable.item, scope && { variables: scope.variables }, findings)
+    for (const item of value.items) validateValue(item, nullable.item, inside, findings)
     return
   }
   // One item may be written without the brackets of any number of lists.
-  const leaf = namedType(nullable)
+  const named = namedType(nullable)
+  // A built-in scalar is not among the types when no field uses it.
+  const leaf = named?.kind === "InputObject" ? scope.types.get(named.name) : named
   if (leaf === undefined || leaf.kind === "Object") return
+  if (leaf.kind === "InputObject") {
+    if (value.kind === "Object") return validateInputObject(value, leaf, inside, findings)
+    return report(`This is not a valid value of type ${quote(typeName(type))}`, [value.offset])
+  }
   const violation = { message: `This is not a valid value of type ${quote(typeName(type))}`, offsets: [value.offset] }
   if (leaf.acceptsLiteral === undefined) {
     // A value with a variable in it is only complete when the operation runs.
     if (!hasVariable(value)) check({ ...violation, type: leaf, value })
     else if (leaf.mayAccept?.(value) === false) report(violation.message, violation.offsets)
   } else if (!leaf.acceptsLiteral(value)) report(violation.message, violation.offsets)
+}
+
+const validateInputObject = <R>(value: ValueNode & { readonly kind: "Object" }, type: InputObjectPlan, scope: ValueScope<R>, findings: Findings) => {
+  const { report } = findings
+  const given = new Set<string>()
+  for (const field of value.fields) {
+    given.add(field.name)
+    const place = quote(`${type.name}.${field.name}`)
+    const declared = type.fields.get(field.name)
+    if (declared === undefined) report(`The input object ${quote(type.name)} has no field ${quote(field.name)}`, [field.offset])
+    else if (!type.isOneOf) validateValue(field.value, declared.type, { ...scope, argument: declared }, findings)
+    else if (field.value.kind === "Null") report(`${place} cannot be null, because it is the one field that is given`, [field.value.offset])
+    // The field accepts null in the schema, and still a value that is null is not one that is given.
+    else if (declared.type.kind !== "NonNull") validateValue(field.value, { kind: "NonNull", inner: declared.type }, scope, findings)
+  }
+  if (type.isOneOf && value.fields.length !== 1) report(`A value of type ${quote(type.name)} needs exactly one field`, [value.offset])
+  for (const [name, { type: fieldType }] of absentIn(type.fields).required) {
+    if (findings.isFull()) return
+    if (!given.has(name)) {
+      report(`${quote(type.name)} needs the field ${quote(name)} of type ${quote(typeName(fieldType))}`, [value.offset])
+    }
+  }
 }
 
 const hasVariable = (value: ValueNode): boolean =>
