@@ -27,9 +27,10 @@ const atMost = (work: number): number => Math.min(work, most)
  * Estimates the work of a selection set as `limits.work` counts it, if every
  * list has `listSize` items. Selections that merge and fragments for different
  * types count separately. A fragment and a selection that is left out count as
- * one too, because reading them for the type of an object is work. So for a
- * response without errors and long values this is never too low. Each fragment
- * is read once, so this takes no longer than reading the document.
+ * one too, because reading them for the type of an object is work. So this is
+ * never too low for a response without errors, long texts, and objects or lists
+ * in a scalar. Each fragment is read once, so this takes no longer than reading
+ * the document.
  */
 export const estimateWork = <R>(
   selectionSet: SelectionSetNode,
