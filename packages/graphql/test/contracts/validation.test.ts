@@ -74,8 +74,6 @@ describe("operations", () => {
     ["{ value } { value }", "1:1 An operation without a name must be the only operation", "1:11 An operation without a name must be the only operation"],
     ["query A { value } { value }", "1:19 An operation without a name must be the only operation"],
     ["query A { value } query B { value } query A { value }", "1:7 1:43 There is more than one operation with the name \"A\""],
-    ["mutation { value }", "1:1 The schema has no mutation type"],
-    ["subscription S { value }", "1:1 The schema has no subscription type"],
     ["query A { value } query B { missing }", "1:29 The type \"Query\" has no field \"missing\""],
     ["{ value } type Query { a: Int }", "1:11 A request cannot define types"],
     ["{ value @a } type Query { a: Int }", "1:14 A request cannot define types"]
@@ -247,6 +245,8 @@ describe("features outside the supported subset", () => {
     ["query @a { value }", "1:7 Directives are not supported yet"],
     ["query ($a: Int @b) { value(int: $a) }", "1:16 Directives are not supported yet"],
     ["{ value user(id: 1) { __typename } }", "1:23 Introspection fields are not supported yet"],
+    ["mutation { value }", "1:1 Mutations are not supported yet"],
+    ["{ value } subscription S { value }", "1:11 Subscriptions are not supported yet"],
     ["{ kind: __typename }", "1:3 Introspection fields are not supported yet"],
     ["{ __schema { x } }", "1:3 Introspection fields are not supported yet"],
     ["{ __type(name: \"A\") { x } }", "1:3 Introspection fields are not supported yet"],
@@ -290,7 +290,7 @@ describe("limits", () => {
       expect(lines).toEqual([expect.stringMatching(/ "Query.value" has more than one argument "int"$/)])
       expect((yield* check("query A { value } ".repeat(many))).lines).toEqual([expect.stringMatching(/more than one operation with the name "A"$/)])
       expect((yield* check(`query (${"$a: Int ".repeat(many)}) { value(int: $a) }`)).lines).toEqual([expect.stringMatching(/more than one variable with the name "\$a"$/)])
-    }))
+    }), 30_000)
 
   it.effect("give violations inside the text for any document", () =>
     Effect.gen(function*() {

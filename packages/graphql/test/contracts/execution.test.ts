@@ -2,6 +2,8 @@ import { describe, expect, it } from "@effect/vitest"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Ref, Schema, Scheduler } from "effect"
 import * as Gql from "../../src/index.ts"
 import { execute, type ExecutionResult } from "../../src/internal/execution.ts"
+import { decodeInput } from "../../src/internal/coercion.ts"
+import { definition } from "../../src/internal/definition.ts"
 import type { Selection } from "../../src/internal/operation.ts"
 import { ada, grace, User, usersLayer, usersSchema, UserType } from "../fixtures/users.ts"
 
@@ -13,6 +15,13 @@ const aliased = (alias: string, field: string): Selection => ({ responseKey: ali
 /** Compiles the schema and runs the selections, with a permit for every resolver unless the test says otherwise. */
 const run = <R>(schema: Gql.SchemaDefinition<R>, selections: ReadonlyArray<Selection>, concurrency = 100) =>
   Effect.flatMap(Gql.compile(schema), (compiled) => execute(compiled, { selections }, { concurrency }))
+
+/** Decodes these inputs with the types that the field declares. */
+const given = (declared: Gql.Arguments, inputs: ReadonlyArray<readonly [name: string, input: unknown]>) =>
+  new Map(inputs.flatMap(([name, input]) => {
+    const type = declared[name]?.[definition]
+    return type === undefined ? [] : [[name, decodeInput(type.kind === "Default" ? type.type : type, input)] as const]
+  }))
 
 /** Objects compare as equal when their keys have another order, and text does not. */
 const text = (result: ExecutionResult): string => JSON.stringify(result)
@@ -85,7 +94,7 @@ describe("null propagation", () => {
       const { data, errors } = yield* Fiber.join(fiber)
 
       expect(JSON.stringify(data)).toBe(`{"outer":null}`)
-      expect(errors?.map(({ message, path }) => `${message}: ${path.join(".")}`).toSorted())
+      expect(errors?.map(({ message, path }) => `${message}: ${path?.join(".")}`).toSorted())
         .toEqual(["a failed: outer.pair.a", "b failed: outer.pair.b"])
     }))
 
@@ -234,17 +243,18 @@ describe("response maps", () => {
 })
 
 describe("arguments", () => {
+  const declared = { id: Gql.nonNull(Gql.ID), constructor: Gql.String }
   const schema = Gql.schema({
     query: {
       echo: Gql.field({
-        args: { id: Gql.nonNull(Gql.ID), constructor: Gql.String },
+        args: declared,
         output: NonNullString,
         resolve: (_, args) => Effect.succeed(JSON.stringify([args, args.constructor === undefined]))
       })
     }
   })
   const echo = (args: ReadonlyArray<readonly [string, unknown]>) =>
-    Effect.map(run(schema, [{ responseKey: "echo", field: "echo", args: new Map(args) }]), ({ data, errors }) =>
+    Effect.map(run(schema, [{ responseKey: "echo", field: "echo", args: given(declared, args) }]), ({ data, errors }) =>
       errors === undefined ? data?.["echo"] : errors)
 
   it.effect("reach the resolver decoded, and tell null from absent", () =>
@@ -256,24 +266,25 @@ describe("arguments", () => {
 
   it.effect("have the members that TypeScript gives every object, except where an argument has that name", () =>
     Effect.gen(function*() {
+      const names = { id: Gql.ID, toString: Gql.String }
       const members = Gql.schema({
         query: {
           members: Gql.field({
-            args: { id: Gql.ID, toString: Gql.String },
+            args: names,
             output: NonNullString,
             resolve: (_, args) => {
-              const names: Array<string> = []
-              for (const name in args) names.push(name)
-              return Effect.succeed(JSON.stringify([args.hasOwnProperty("id"), args.hasOwnProperty("toString"), args.toString === undefined, ...names]))
+              const found: Array<string> = []
+              for (const name in args) found.push(name)
+              return Effect.succeed(JSON.stringify([args.hasOwnProperty("id"), args.hasOwnProperty("toString"), args.toString === undefined, ...found]))
             }
           })
         }
       })
-      const given = (args: ReadonlyArray<readonly [string, unknown]>) =>
-        Effect.map(run(members, [{ responseKey: "members", field: "members", args: new Map(args) }]), text)
-      expect(yield* given([["id", "a"]])).toBe(`{"data":{"members":"[true,false,true,\\"id\\"]"}}`)
-      expect(yield* given([["toString", "b"]])).toBe(`{"data":{"members":"[false,true,false,\\"toString\\"]"}}`)
-      expect(yield* given([])).toBe(`{"data":{"members":"[false,false,true]"}}`)
+      const membersOf = (args: ReadonlyArray<readonly [string, unknown]>) =>
+        Effect.map(run(members, [{ responseKey: "members", field: "members", args: given(names, args) }]), text)
+      expect(yield* membersOf([["id", "a"]])).toBe(`{"data":{"members":"[true,false,true,\\"id\\"]"}}`)
+      expect(yield* membersOf([["toString", "b"]])).toBe(`{"data":{"members":"[false,true,false,\\"toString\\"]"}}`)
+      expect(yield* membersOf([])).toBe(`{"data":{"members":"[false,false,true]"}}`)
     }))
 
   it.effect.each<readonly [string, ReadonlyArray<readonly [string, unknown]>, string]>([
@@ -288,9 +299,9 @@ describe("arguments", () => {
 })
 
 /** The arguments that a resolver receives, as text, or the messages of the errors. */
-const received = (args: Gql.Arguments, given: ReadonlyArray<readonly [string, unknown]>) => {
+const received = (args: Gql.Arguments, inputs: ReadonlyArray<readonly [string, unknown]>) => {
   const echo = Gql.field({ args, output: NonNullString, resolve: (_, decoded) => Effect.succeed(JSON.stringify(decoded)) })
-  return Effect.map(run(Gql.schema({ query: { echo } }), [{ responseKey: "echo", field: "echo", args: new Map(given) }]), ({ data, errors }) =>
+  return Effect.map(run(Gql.schema({ query: { echo } }), [{ responseKey: "echo", field: "echo", args: given(args, inputs) }]), ({ data, errors }) =>
     errors === undefined ? data?.["echo"] : errors.map(({ message }) => message))
 }
 
@@ -334,7 +345,7 @@ describe("lists and defaults of arguments", () => {
       let type: Gql.InputType<unknown> = Gql.Int
       for (let depth = 0; depth < 50_000; depth++) type = Gql.list(type as Gql.InputOutputType<unknown>)
       const depth = Gql.field({ args: { a: type }, output: Gql.Int, resolve: (_, { a }) => Effect.succeed(depthOf(a)) })
-      const selection = { responseKey: "depth", field: "depth", args: new Map([["a", 1]]) }
+      const selection = { responseKey: "depth", field: "depth", args: given({ a: type }, [["a", 1]]) }
       expect(text(yield* run(Gql.schema({ query: { depth } }), [selection]))).toBe(`{"data":{"depth":50000}}`)
     }))
 
@@ -571,6 +582,31 @@ it.effect("a cancelled sibling whose finalizer dies does not change the response
     const { logged, result } = yield* withLog(run(schema, selections))
 
     expect(text(result)).toBe(`{"errors":[{"message":"no","path":["outer","pair","fails"]}],"data":{"outer":null,"other":"ok"}}`)
+    expect(logged).toEqual([expect.stringContaining("secret")])
+  }))
+
+it.effect.each([1, 31, 32, 33, 100])("a finalizer that dies %i levels below a cancelled sibling reaches the log, and only the log", (levels) =>
+  Effect.gen(function*() {
+    const started = yield* Deferred.make<void>()
+    const Level: Gql.ObjectType<{}> = Gql.object("Level", Empty, () => ({
+      next: Gql.field({ output: Gql.nonNull(Level), resolve: () => Effect.succeed({}) }),
+      slow: Gql.field({
+        output: Gql.String,
+        resolve: () =>
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never), Effect.ensuring(Effect.die(new Error("secret"))))
+      })
+    }))
+    const schema = Gql.schema({
+      query: {
+        fails: Gql.field({ output: NonNullString, resolve: () => Effect.andThen(Deferred.await(started), failed("no")), errors: reason }),
+        level: Gql.field({ output: Level, resolve: () => Effect.succeed({}) })
+      }
+    })
+    let selection = select("slow")
+    for (let level = 1; level < levels; level++) selection = select("next", [selection])
+    const { logged, result } = yield* withLog(run(schema, [select("fails"), select("level", [selection])]))
+
+    expect(text(result)).toBe(`{"errors":[{"message":"no","path":["fails"]}],"data":null}`)
     expect(logged).toEqual([expect.stringContaining("secret")])
   }))
 

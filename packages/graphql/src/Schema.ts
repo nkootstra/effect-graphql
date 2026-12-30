@@ -1,8 +1,11 @@
 import { Effect, Schema } from "effect"
 import type { Field, RecordServices } from "./Field.ts"
-import { definition, type QueryDefinition } from "./internal/definition.ts"
+import { definition, type QueryDefinition, settings } from "./internal/definition.ts"
+import { checkOptions, type CompileOptions, type Settings } from "./internal/settings.ts"
 import { makeRegistry, type Registry } from "./internal/registry.ts"
 import { declareFields } from "./Type.ts"
+
+export type { CompileOptions }
 
 /** A schema that is declared, but not checked yet. `R` is the union of the services that its fields need. */
 export interface SchemaDefinition<out R> {
@@ -12,6 +15,7 @@ export interface SchemaDefinition<out R> {
 /** A valid schema, ready to use for any number of requests. It holds no request and no services. */
 export interface CompiledSchema<out R> {
   readonly [definition]: Registry<R>
+  readonly [settings]: Settings
 }
 
 /**
@@ -33,7 +37,7 @@ export const schema = <F extends Readonly<Record<string, Field<unknown, unknown>
 /** The schema cannot be used. `diagnostics` has every problem, except those inside a second type with a name that is taken. */
 export class InvalidSchemaError extends Schema.TaggedError<InvalidSchemaError>()("InvalidSchemaError", {
   diagnostics: Schema.Array(Schema.Struct({
-    /** The declaration that is wrong, such as `User.name` or `Query.user(id:)`. */
+    /** The declaration or option that is wrong, such as `User.name`, `Query.user(id:)` or `options.concurrency`. */
     path: Schema.String,
     message: Schema.String
   }))
@@ -48,9 +52,12 @@ export class InvalidSchemaError extends Schema.TaggedError<InvalidSchemaError>()
  * application starts. Later changes to the declaration have no effect.
  */
 export const compile = Effect.fn("GraphQL.compile")(function*<R>(
-  declaration: SchemaDefinition<R>
+  declaration: SchemaDefinition<R>,
+  options: CompileOptions = {}
 ): Effect.fn.Return<CompiledSchema<R>, InvalidSchemaError> {
-  const { diagnostics, types } = yield* makeRegistry(declaration[definition].query)
+  const registry = yield* makeRegistry(declaration[definition].query)
+  const checked = checkOptions(options)
+  const diagnostics = [...registry.diagnostics, ...checked.diagnostics]
   if (diagnostics.length > 0) return yield* new InvalidSchemaError({ diagnostics })
-  return { [definition]: types }
+  return { [definition]: registry.types, [settings]: checked.settings }
 })

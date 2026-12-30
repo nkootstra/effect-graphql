@@ -9,7 +9,7 @@ describe("pr:create", () => {
   it("opens one pull request for a clean, reviewed branch", () => {
     const fixture = pullRequestFixture()
     writeFiles(fixture.root, {
-      [`${source}/internal/plan.ts`]: `import { Effect } from "effect"\nexport const plan = Effect.succeed("compiled")\n`
+      [`${source}/internal/compiled.ts`]: `import { Effect } from "effect"\nexport const plan = Effect.succeed("compiled")\n`
     })
     const head = fixture.commitReviewed()
 

@@ -269,3 +269,27 @@ Gql.field({ output: Gql.String, resolve: () => fails })
 Gql.field({ output: Gql.String, resolve: () => fails, errors: ({ by }: Denied) => ({ message: by }) })
 
 accept(user)
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+declare const needsUsers: Gql.CompiledSchema<Users>
+declare const prepared: Gql.PreparedOperation
+// The services of the resolvers stay, and there is no error to handle.
+is<Effect.Effect<Gql.ExecutionResult, never, Users>>()(Gql.execute(needsUsers, { document: "{ a }" }), true)
+is<Effect.Effect<Gql.ExecutionResult, never, Users>>()(Gql.execute(needsUsers, { operation: prepared, variables: { a: 1 } }), true)
+is<Effect.Effect<Gql.PreparedOperation, Gql.InvalidRequestError>>()(Gql.prepare(needsUsers, "{ a }", "A"), true)
+accept<Gql.Request>({ document: "{ a }", operationName: null, variables: undefined })
+// @ts-expect-error A prepared operation is one operation already, so there is no name to choose.
+accept<Gql.Request>({ operation: prepared, operationName: "A" })
+// @ts-expect-error Only `prepare` makes an operation.
+accept<Gql.Request>({ operation: {} })
+// @ts-expect-error A schema has to be compiled first.
+Gql.execute(Gql.schema({ query: {} }), { document: "{ a }" })
+declare const result: Gql.ExecutionResult
+// A request that did not run has no `data`, which differs from `null`.
+is<Gql.ResponseMap | null | undefined>()(result.data, true)
+is<Effect.Effect<Gql.CompiledSchema<never>, Gql.InvalidSchemaError>>()(Gql.compile(Gql.schema({ query: {} }), { concurrency: 1, limits: { depth: 2 } }), true)
+// @ts-expect-error A limit is a number.
+Gql.compile(Gql.schema({ query: {} }), { limits: { depth: "2" } })
