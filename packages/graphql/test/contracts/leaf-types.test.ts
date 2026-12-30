@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest"
+import { describe, expect, it, vi } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber, Logger, Schema, SchemaTransformation } from "effect"
 import * as Gql from "../../src/index.ts"
 
@@ -201,6 +201,37 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
         "query ($a: Any, $b: Bag) { echo(days: [$b, {a: $b}]) }", {})).toEqual(["1:12 The schema has no type \"Any\"", "1:8 The operation does not use the variable \"$a\""])
     }))
 
+  it.effect("reads a literal with a variable when the operation runs, because only the codec knows whether the value fits", () =>
+    Effect.gen(function*() {
+      const calls: Array<string> = []
+      const field = (type: Gql.InputType<unknown>, name: string) =>
+        Gql.field({
+          args: { v: type },
+          output: Gql.String,
+          resolve: (_, { v }) => Effect.sync(() => {
+            calls.push(name)
+            return JSON.stringify(v)
+          })
+        })
+      const schema = yield* Gql.compile(Gql.schema({
+        query: {
+          bag: field(Gql.scalar("Bag", { codec: Schema.Record(Schema.String, Schema.Int) }), "bag"),
+          text: field(Gql.scalar("Text", { codec: Schema.String }), "text"),
+          other: field(Gql.Int, "other")
+        }
+      }))
+      expect(yield* Gql.execute(schema, { document: "query ($i: Int!) { bag(v: {a: $i}) text(v: [$i]) other }", variables: { i: 1 } })).toEqual({
+        errors: [{ message: "Argument \"v\" is not a valid Text", path: ["text"], locations: [{ line: 1, column: 36 }] }],
+        data: { bag: `{"a":1}`, text: null, other: null }
+      })
+      expect(calls).toEqual(["bag", "other"])
+      // The rules for variables hold before anything runs.
+      calls.length = 0
+      const refused = yield* Effect.flip(Gql.prepare(schema, "query ($unused: Int) { bag(v: {a: $nope}) }"))
+      expect(refused.message.split("\n")).toEqual(["1:35 The operation does not define the variable \"$nope\"", "1:8 The operation does not use the variable \"$unused\""])
+      expect(calls).toEqual([])
+    }))
+
   it.effect("refuses a literal that a variable makes wrong, at the argument", () =>
     Effect.gen(function*() {
       const Bag = Gql.scalar("Bag", { codec: Schema.Record(Schema.String, Schema.Int) })
@@ -217,7 +248,7 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
       expect(yield* received({ own: Own }, "query ($x: Int) { echo(own: [$x]) }", { x: 1 })).toEqual({ own: "own" })
     }))
 
-  it.effect("reads a variable the same, whether its value is sent or a default", () =>
+  it.effect("reads an enum value in a variable the same, whether it is sent or a default", () =>
     Effect.gen(function*() {
       const args = { any: Any, role: Role }
       const document = "query ($r: Role = ADMIN, $l: [Role] = [ADMIN]) { echo(any: {r: $r, l: $l}, role: $r) }"
@@ -248,6 +279,52 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
       const value = { public: 1 }
       Object.defineProperty(value, "toJSON", { value: () => ({ private: 1 }) })
       expect((yield* returning(Any, [value])).response).toEqual({ data: { value: [{ public: 1 }] } })
+    }))
+
+  it.effect("checks what it returns, also when reading a value again gives something else", () =>
+    Effect.gen(function*() {
+      let reads = 0
+      const value = { get n() {
+        // The codec reads it first, and then the library makes the copy that it checks.
+        return ++reads <= 2 ? 1 : () => "private"
+      } }
+      expect((yield* returning(Any, value as unknown as Schema.Json)).response).toEqual({ data: { value: { n: 1 } } })
+    }))
+
+  it.effect("copies a part once that is in more than one place", () =>
+    Effect.gen(function*() {
+      // Each level has the one below it twice, so a copy of each place would have 2 ** 60 parts.
+      let shared: Schema.Json = [1]
+      for (let level = 0; level < 60; level++) shared = [shared, shared]
+      const field = Gql.field({ args: { any: Gql.withDefault(Any, shared) }, output: Any, resolve: (_, { any }) => Effect.succeed(any) })
+      const { data } = yield* Gql.execute(yield* Gql.compile(Gql.schema({ query: { field } })), { document: "{ field }" })
+      let own = 0
+      let original: unknown = shared
+      for (let part: unknown = data?.["field"]; Array.isArray(part) && Array.isArray(original); part = part[0], original = original[0]) {
+        if (part !== original) own++
+      }
+      expect(own).toBe(61)
+    }))
+
+  it.effect("reads a long number in a default once, however often it is used", () =>
+    Effect.gen(function*() {
+      const text = `1.${"0".repeat(10_000)}`
+      let conversions = 0
+      vi.stubGlobal("Number", new Proxy(Number, {
+        apply: (target, self, args: [unknown]) => {
+          if (args[0] === text) conversions++
+          return Reflect.apply(target, self, args)
+        }
+      }))
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllGlobals()))
+      const field = Gql.field({ args: { any: Any }, output: Any, resolve: (_, { any }) => Effect.succeed(any ?? null) })
+      const schema = yield* Gql.compile(Gql.schema({ query: { field } }))
+      const run = (uses: number) => Gql.execute(schema, { document: `query ($x: Float = ${text}) { field(any: [${"$x ".repeat(uses)}]) }` })
+      expect(yield* run(1)).toEqual({ data: { field: [1] } })
+      const once = conversions
+      expect(once).toBeGreaterThan(0)
+      yield* run(100)
+      expect(conversions).toBe(2 * once)
     }))
 
   it.effect("has a default as deep as JSON can be", () =>

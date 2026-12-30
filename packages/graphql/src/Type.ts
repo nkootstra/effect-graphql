@@ -131,6 +131,9 @@ type ValueOf<V> = V extends unknown ? V[keyof V] : never
 /**
  * An enum. Its keys are the names that clients see, and its values are what
  * resolvers return and receive. Two names cannot have the same value.
+ *
+ * Write the record in the call. TypeScript lets a record from elsewhere have
+ * more entries than its type says, and clients could use those too.
  */
 const enumType = <const V extends Readonly<Record<string, string | number | boolean>>>(name: string, values: V): EnumType<ValueOf<V>> => ({
   [definition]: enumDefinition(name, values)

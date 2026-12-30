@@ -69,32 +69,40 @@ export const builtInScalars: ReadonlyMap<string, ScalarDefinition> = new Map(
 
 export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScalar as Int, StringScalar as String }
 
+const isPlain = (value: object): boolean => {
+  const prototype = Object.getPrototypeOf(value) as unknown
+  // The prototype of a plain object has none itself, also in another realm.
+  return prototype === null || (Object.getPrototypeOf(prototype) as unknown) === null
+}
+
 /**
- * A copy that has plain objects and arrays only, so that a change to one of the
- * two does not reach the other. It does not call itself, because JSON can be
- * deeper than calls can be.
+ * A copy with arrays and plain objects of its own, so that a change to one of
+ * the two does not reach the other. What is no JSON stays what it is. It does
+ * not call itself, because JSON can be deeper than calls can be, and it copies
+ * a part once that is in more than one place.
  */
 export const copyJson = <A>(json: A): A => {
   const root = { json }
-  const copies: Array<object> = [root]
-  // The loop also visits the copies that are added during it.
-  for (const copy of copies) {
-    for (const [key, part] of Object.entries<unknown>({ ...copy })) {
-      if (!Predicate.isObjectOrArray(part)) continue
-      const own = Arr.isArray(part) ? Array.from({ length: part.length }, (_, index): unknown => part[index]) : Object.fromEntries(Object.entries(part))
+  const copies = new Map<object, object>([[root, root]])
+  // A Map also visits the copies that are added during the loop.
+  for (const [original, copy] of copies) {
+    for (const key of Object.keys(original)) {
+      const part = Reflect.get(copy, key) as unknown
+      if (!Predicate.isObjectOrArray(part) || !(Arr.isArray(part) || isPlain(part))) continue
+      const known = copies.get(part)
+      const own = known ?? (Arr.isArray(part) ? Array.from({ length: part.length }, (_, index): unknown => part[index]) : Object.fromEntries(Object.entries(part)))
+      if (known === undefined) copies.set(part, own)
       Reflect.set(copy, key, own)
-      copies.push(own)
     }
   }
   return root.json
 }
 
-/** The JSON of literals with parts. Every use of a variable with a default has the same literal, which is read once. */
+/** The JSON of literals. Every use of a variable with a default has the same literal, which is read once. */
 const known = new WeakMap<Literal, unknown>()
 
 /** The JSON that a literal looks like. An enum value looks like none, and neither does an integer that a JavaScript number would round. */
 const jsonOf = (literal: Literal): unknown => {
-  if (literal.kind !== "List" && literal.kind !== "Object") return readJson(literal)
   if (!known.has(literal)) known.set(literal, readJson(literal))
   return known.get(literal)
 }
@@ -161,10 +169,10 @@ export const customScalar = <A, E extends Schema.Json>(
     name,
     encode: (value) =>
       Effect.suspend(() => encode(value)).pipe(
+        // The check is for what the response has. Reading a value again could give something else.
+        Effect.map(copyJson),
         // Whether there is a value is not up to a scalar. The same holds for `decode`.
         Effect.filterOrFail((json): json is E => json !== null && isJson(json), () => "The codec did not return JSON"),
-        // An object can have a hidden `toJSON`, which would replace what was checked.
-        Effect.map(copyJson),
         Effect.sandbox
       ),
     decode: (input) => Effect.catchCause(Effect.suspend(() => decode(input)), refuse),
