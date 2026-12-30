@@ -1,4 +1,4 @@
-import type { DocumentNode, FieldNode, FragmentNode, FragmentSpreadNode, OperationNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
+import type { DocumentNode, FieldNode, FragmentNode, FragmentSpreadNode, NameNode, OperationNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
 
 /** The fragments of a document by name. */
 export type Fragments = ReadonlyMap<string, FragmentNode>
@@ -135,34 +135,43 @@ export const readFragments = (
   return { fragments, isBounded, partsOf }
 }
 
+/** A part of a document with the type that it selects from. */
+export interface On<Type, Node> {
+  readonly parent: Type
+  readonly node: Node
+}
+
 /**
  * The fields of selection sets that merge, with those of their fragments, in
  * the order of the response. A fragment adds nothing the second time, so this
- * reads no more than the document has. It leaves out what `reads` is false for.
+ * reads no more than the document has. `within` gives the type that a fragment
+ * selects from, or undefined when it selects nothing. It leaves out what
+ * `reads` is false for, which is asked once for each selection.
  */
-export const fieldsOf = (
-  selectionSets: ReadonlyArray<SelectionSetNode>,
+export const fieldsOf = <Type>(
+  selectionSets: ReadonlyArray<On<Type, SelectionSetNode>>,
   fragments: Fragments,
+  within: (parent: Type, condition: NameNode | undefined) => Type | undefined,
   reads: () => boolean = () => true
-): ReadonlyArray<FieldNode> => {
-  const fields: Array<FieldNode> = []
+): ReadonlyArray<On<Type, FieldNode>> => {
+  const fields: Array<On<Type, FieldNode>> = []
   const seen = new Set<string>()
-  const collect = ({ selections }: SelectionSetNode) => {
+  const enter = (parent: Type, condition: NameNode | undefined, selectionSet: SelectionSetNode) => {
+    const type = within(parent, condition)
+    if (type !== undefined) collect({ parent: type, node: selectionSet })
+  }
+  const collect = ({ node: { selections }, parent }: On<Type, SelectionSetNode>) => {
     for (const selection of selections) {
       if (!reads()) continue
-      if (selection.kind === "Field") fields.push(selection)
-      else if (selection.kind === "InlineFragment") collect(selection.selectionSet)
+      if (selection.kind === "Field") fields.push({ parent, node: selection })
+      else if (selection.kind === "InlineFragment") enter(parent, selection.typeCondition, selection.selectionSet)
       else if (!seen.has(selection.name)) {
         seen.add(selection.name)
         const fragment = fragments.get(selection.name)
-        if (fragment !== undefined) collect(fragment.selectionSet)
+        if (fragment !== undefined) enter(parent, fragment.typeCondition, fragment.selectionSet)
       }
     }
   }
   selectionSets.forEach(collect)
   return fields
 }
-
-/** The selection sets of fields that merge. */
-export const selectionSetsOf = (fields: ReadonlyArray<FieldNode>): ReadonlyArray<SelectionSetNode> =>
-  fields.flatMap(({ selectionSet }) => selectionSet === undefined ? [] : [selectionSet])

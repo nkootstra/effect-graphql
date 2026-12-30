@@ -9,7 +9,7 @@ import { ada, grace, User, usersLayer, usersSchema, UserType } from "../fixtures
 
 /** `field { selections }`, or `alias: field { selections }`. */
 const select = (field: string, selections?: ReadonlyArray<Selection>, alias = field): Selection =>
-  selections === undefined ? { responseKey: alias, field } : { responseKey: alias, field, selections }
+  selections === undefined ? { responseKey: alias, field } : { responseKey: alias, field, selections: () => selections }
 const aliased = (alias: string, field: string): Selection => ({ responseKey: alias, field })
 
 /** Compiles the schema and runs the selections, with a permit for every resolver unless the test says otherwise. */

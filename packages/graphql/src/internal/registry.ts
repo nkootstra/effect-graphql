@@ -1,20 +1,25 @@
 import { Effect, Formatter } from "effect"
 import { encodeInput, limitProblems, typeName } from "./coercion.ts"
 import { findDefaultCycles, findUnbuildable } from "./input-cycles.ts"
+import { checkInterfaces } from "./interfaces.ts"
 import {
   type ArgumentDefinition,
   definition,
   type FieldDefinition,
+  type InterfaceDefinition,
   type EnumDefinition,
   type InputDefinition,
   type InputObjectDefinition,
   type LeafDefinition,
   type NamedDefinition,
   type ObjectDefinition,
-  type OutputDefinition
+  type OutputDefinition,
+  type QueryDefinition,
+  type SignatureDefinition,
+  type UnionDefinition
 } from "./definition.ts"
 import { declaredIn } from "./record.ts"
-import { builtInScalars, sizeOf } from "./scalars.ts"
+import { builtInScalars, sizeOf, String as StringScalar } from "./scalars.ts"
 
 export interface Diagnostic {
   /** The declaration that is wrong, such as `User.name` or `User.name(first:)`. */
@@ -39,16 +44,43 @@ export interface DefaultInput {
   readonly size: number
 }
 
-export interface FieldPlan<out R> extends Omit<FieldDefinition<never, R>, "args"> {
+/** What clients see of a field. */
+export interface SignaturePlan<out R> {
   readonly args: ReadonlyMap<string, ArgumentPlan>
+  readonly output: OutputDefinition<R>
+}
+
+export interface FieldPlan<out R> extends SignaturePlan<R>, Pick<FieldDefinition<never, R>, "resolve"> {}
+
+/** What the types have in common that a selection can be on. */
+interface Selectable {
+  readonly name: string
+  /** The names of the object types that a value can have. An object type has only its own. */
+  readonly possible: ReadonlySet<string>
 }
 
 /** An object type with its fields read once, so that later changes to the declaration have no effect. */
-export interface ObjectPlan<out R> {
+export interface ObjectPlan<out R> extends Selectable {
   readonly kind: "Object"
-  readonly name: string
   readonly fields: ReadonlyMap<string, FieldPlan<R>>
+  readonly interfaces: ReadonlyArray<string>
+  /** What the values refer to that a resolver returns for an interface or a union. */
+  readonly definition: ObjectDefinition<R>
 }
+
+export interface InterfacePlan<out R> extends Selectable {
+  readonly kind: "Interface"
+  readonly fields: ReadonlyMap<string, SignaturePlan<R>>
+  readonly interfaces: ReadonlyArray<string>
+}
+
+export interface UnionPlan extends Selectable {
+  readonly kind: "Union"
+  /** None: a selection has to say first which member it is for. */
+  readonly fields: ReadonlyMap<string, never>
+}
+
+export type CompositePlan<R> = ObjectPlan<R> | InterfacePlan<R> | UnionPlan
 
 /** An input object with its fields read once. */
 export interface InputObjectPlan {
@@ -61,9 +93,19 @@ export interface InputObjectPlan {
 }
 
 /** Every named type that the schema reaches, by name. */
-export type Registry<R> = ReadonlyMap<string, ObjectPlan<R> | InputObjectPlan | LeafDefinition>
+export type Registry<R> = ReadonlyMap<string, CompositePlan<R> | InputObjectPlan | LeafDefinition>
 
-const namedKinds: ReadonlySet<unknown> = new Set<NamedDefinition<never>["kind"]>(["Scalar", "Enum", "InputObject", "Object"])
+/** Whether it has fields to select, or members that have them. */
+export const isComposite = <A extends { readonly kind: string }>(type: A | undefined): type is Extract<A, { readonly kind: "Object" | "Interface" | "Union" }> =>
+  type !== undefined && (type.kind === "Object" || type.kind === "Interface" || type.kind === "Union")
+
+const typename: SignaturePlan<never> = { args: new Map<string, never>(), output: { kind: "NonNull", inner: StringScalar } }
+
+/** The field that a document can select on the type, also the one that every such type has. */
+export const fieldOf = <R>(type: CompositePlan<R>, name: string): SignaturePlan<R> | undefined =>
+  type.fields.get(name) ?? (name === "__typename" ? typename : undefined)
+
+const namedKinds: ReadonlySet<unknown> = new Set<NamedDefinition<never>["kind"]>(["Scalar", "Enum", "InputObject", "Object", "Interface", "Union"])
 
 /** The type inside the lists and the `nonNull`s, or undefined for what is not a type. Code without types can declare that. */
 export const namedType = <R>(type: OutputDefinition<R> | InputDefinition | undefined): NamedDefinition<R> | undefined => {
@@ -79,11 +121,11 @@ export const namedType = <R>(type: OutputDefinition<R> | InputDefinition | undef
 }
 
 /**
- * Reads the fields of every object type that `query` reaches, and reports all
+ * Reads the fields of every type that the schema reaches, and reports all
  * problems instead of only the first. A type gets its name before its fields are
  * read, so types can refer to each other and to themselves.
  */
-export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefinition<R>, largestDefault: number) {
+export const makeRegistry = Effect.fnUntraced(function*<R>({ query, types: others }: QueryDefinition<R>, largestDefault: number) {
   const diagnostics: Array<Diagnostic> = []
   const report = (path: string, message: string) => {
     diagnostics.push({ path, message })
@@ -121,7 +163,7 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
   const planArgument = (declared: ArgumentDefinition, place: string): ArgumentPlan | undefined => {
     const type = declared?.kind === "Default" ? declared.type : declared
     const inner = namedType(type)
-    if (inner === undefined || inner.kind === "Object") {
+    if (inner === undefined || isComposite(inner)) {
       report(place, "is not an input type")
       return undefined
     }
@@ -131,21 +173,72 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
     if (declared.kind === "Default") defaults.push({ plan, value: declared.value, place })
     return plan
   }
-  /** Runs a function of the declaration that gives its fields. The result is undefined when that fails. */
-  const readFields = <A>(name: string, fields: () => Readonly<Record<string, { readonly [definition]: A }>>) =>
-    Effect.sync(() => new Map(declaredIn(fields()))).pipe(
-      Effect.catchDefect((defect) => {
-        report(name, `its fields cannot be read: ${Formatter.format(defect)}`)
-        return Effect.succeed(undefined)
-      }),
+  /** Runs a function of the declaration that gives its fields or its members. The result has nothing when that fails. */
+  const readParts = <A>(name: string, kind: "fields" | "members", parts: () => ReadonlyArray<A>) =>
+    Effect.sync(parts).pipe(
       Effect.tap((found) => {
-        if (found?.size === 0) report(name, "has no fields")
+        if (found.length === 0) report(name, `has no ${kind}`)
         return Effect.void
+      }),
+      Effect.catchDefect((defect) => {
+        report(name, `its ${kind} cannot be read: ${Formatter.format(defect)}`)
+        return Effect.succeed<ReadonlyArray<A>>([])
       })
     )
+  const readFields = <A>(name: string, fields: () => Readonly<Record<string, { readonly [definition]: A }>>) =>
+    readParts(name, "fields", () => declaredIn(fields()))
 
-  const types = new Map<string, ObjectPlan<R> | InputObjectPlan | LeafDefinition>()
+  /** Reads what clients see of a field. */
+  const planSignature = ({ args, output }: SignatureDefinition<R>, path: string): SignaturePlan<R> => {
+    const outputType = namedType(output)
+    if (outputType === undefined || outputType.kind === "InputObject") report(path, "does not have an output type")
+    else intern(outputType, path)
+    const plans = new Map<string, ArgumentPlan>()
+    for (const [arg, input] of args) {
+      const place = `${path}(${arg}:)`
+      checkName(place, arg)
+      const plan = planArgument(input, place)
+      if (plan !== undefined) plans.set(arg, plan)
+    }
+    return { args: plans, output }
+  }
+
+  /** The object types of each interface and union, which the loop below finds. */
+  const possible = new Map<string, Set<string>>()
+  const possibleOf = (name: string) => {
+    const known = possible.get(name) ?? new Set<string>()
+    possible.set(name, known)
+    return known
+  }
+  const readInterfaces = (type: ObjectDefinition<R> | InterfaceDefinition<R>) =>
+    type.interfaces.flatMap((declared): ReadonlyArray<string> => {
+      if (declared?.kind !== "Interface") {
+        report(type.name, "implements something that is not an interface")
+        return []
+      }
+      intern(declared, type.name)
+      if (type.kind === "Object") possibleOf(declared.name).add(type.name)
+      return [declared.name]
+    })
+  const readMembers = Effect.fnUntraced(function*({ members, name }: UnionDefinition<R>) {
+    const found = possibleOf(name)
+    for (const [index, member] of (yield* readParts(name, "members", () => members().map((type) => type?.[definition]))).entries()) {
+      if (member?.kind !== "Object") report(name, `its member ${index + 1} is not an object type`)
+      else if (found.has(member.name)) report(name, `has the member ${JSON.stringify(member.name)} more than once`)
+      else {
+        intern(member, name)
+        found.add(member.name)
+      }
+    }
+    return found
+  })
+
+  const types = new Map<string, CompositePlan<R> | InputObjectPlan | LeafDefinition>()
   intern(query, query.name)
+  for (const [index, type] of others.entries()) {
+    if (type?.kind === "Object") intern(type, `types[${index}]`)
+    else report(`types[${index}]`, "is not an object type")
+  }
   // A Map also visits the entries that are added during the loop. A second type
   // with a known name is not visited: a function that creates its type again
   // each time would never end.
@@ -156,7 +249,7 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
     }
     if (type.kind === "InputObject") {
       const fields = new Map<string, ArgumentPlan>()
-      for (const [field, declared] of (yield* readFields(name, type.fields)) ?? []) {
+      for (const [field, declared] of yield* readFields(name, type.fields)) {
         const path = `${name}.${field}`
         checkName(path, field)
         const plan = planArgument(declared, path)
@@ -169,36 +262,37 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
       types.set(name, { kind: "InputObject", name, isOneOf: type.isOneOf, fields, definition: type })
       continue
     }
+    if (type.kind === "Union") {
+      types.set(name, { kind: "Union", name, fields: new Map<string, never>(), possible: yield* readMembers(type) })
+      continue
+    }
+    if (type.kind === "Interface") {
+      const interfaces = readInterfaces(type)
+      const fields = new Map<string, SignaturePlan<R>>()
+      for (const [field, declaration] of yield* readFields(name, type.fields)) {
+        const path = `${name}.${field}`
+        checkName(path, field)
+        if (declaration?.args === undefined) report(path, "is not a signature")
+        else fields.set(field, planSignature(declaration, path))
+      }
+      types.set(name, { kind: "Interface", name, fields, interfaces, possible: possibleOf(name) })
+      continue
+    }
     if (type.kind !== "Object") {
       if (type.kind === "Enum") checkEnum(type)
       types.set(name, type)
       continue
     }
-    const fields = yield* readFields(name, type.fields)
-    if (fields === undefined) continue
-    const plans = new Map<string, FieldPlan<R>>()
-    for (const [field, declaration] of fields) {
+    const interfaces = readInterfaces(type)
+    const fields = new Map<string, FieldPlan<R>>()
+    for (const [field, declaration] of yield* readFields(name, type.fields)) {
       const path = `${name}.${field}`
       checkName(path, field)
       // A record can have more entries than its type says.
-      if (declaration?.resolve === undefined) {
-        report(path, "is not a field")
-        continue
-      }
-      const { args, output, resolve } = declaration
-      const outputType = namedType(output)
-      if (outputType === undefined || outputType.kind === "InputObject") report(path, "does not have an output type")
-      else intern(outputType, path)
-      const argPlans = new Map<string, ArgumentPlan>()
-      for (const [arg, input] of args) {
-        const place = `${path}(${arg}:)`
-        checkName(place, arg)
-        const plan = planArgument(input, place)
-        if (plan !== undefined) argPlans.set(arg, plan)
-      }
-      plans.set(field, { args: argPlans, output, resolve })
+      if (declaration?.resolve === undefined) report(path, "is not a field")
+      else fields.set(field, { ...planSignature(declaration, path), resolve: declaration.resolve })
     }
-    types.set(name, { kind: "Object", name, fields: plans })
+    types.set(name, { kind: "Object", name, fields, interfaces, possible: new Set([name]), definition: type })
   }
 
   const inputs = [...types.values()].filter((type) => type.kind === "InputObject")
@@ -222,5 +316,6 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
     )
   }
   for (const place of findDefaultCycles(inputs)) report(place, "has a default that contains itself, through the defaults of the fields that it leaves out")
+  for (const type of types.values()) if (type.kind === "Object" || type.kind === "Interface") checkInterfaces(type, types, report)
   return { diagnostics, types }
 })

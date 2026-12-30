@@ -21,7 +21,7 @@ export interface CompileOptions {
     readonly inputs?: number | undefined
     /**
      * How many fields and fragments the operations of a document select. Those of a fragment count again
-     * for each object that it is used on, but only once when an object uses it twice. The fragments and variables
+     * for each place that uses it, but only once when one place uses it twice. The fragments and variables
      * that the operations use through fragments have the same limit of their own. The default is 10,000.
      */
     readonly selections?: number | undefined

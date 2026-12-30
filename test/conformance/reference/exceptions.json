@@ -82,5 +82,28 @@
       ],
       "calls": []
     }
+  },
+  {
+    "case": "validation.fragment.implementedInterface",
+    "caseDigest": "85f9fd413ed65cf0",
+    "version": "17.2.0",
+    "rule": "core/Abstract-Spreads-in-Abstract-Scope",
+    "reason": "GraphQL.js refuses a fragment on an interface that no object type implements. Section 5.5.2.3.4 says that such a fragment can always be used within an interface that its interface implements.",
+    "owner": "nkootstra",
+    "expires": "2027-06-30",
+    "outcome": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 10
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
   }
 ]

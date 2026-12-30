@@ -1,5 +1,5 @@
 import type { Schema, Types } from "effect"
-import type { Arguments, DecodedArguments, Field, RecordServices } from "./Field.ts"
+import type { Arguments, DecodedArguments, Field, FieldShape, RecordServices, Signature } from "./Field.ts"
 import {
   type accepts,
   type ArgumentDefinition,
@@ -11,29 +11,42 @@ import {
   type InputDefinition,
   type InputObjectDefinition,
   type InputOutputDefinition,
+  type InstanceDefinition,
+  type InterfaceDefinition,
   type Literal,
+  type names,
   type needs,
   type NullableDefinition,
   type NullableInputDefinition,
   type NullableInputOutputDefinition,
   type ObjectDefinition,
   type OutputDefinition,
-  type ScalarDefinition
+  type ScalarDefinition,
+  type shape,
+  type SignatureDeclarations,
+  type signature,
+  type signatures,
+  type UnionDefinition
 } from "./internal/definition.ts"
 import { enumDefinition } from "./internal/enums.ts"
 import * as scalars from "./internal/scalars.ts"
 
 export type { Literal }
 
-/** A type that completes values of `A`. `R` is the union of the services that the fields below it need. */
-export interface OutputType<in A, out R = never> {
+/**
+ * A type that completes values of `A`. `R` is the union of the services that
+ * the fields below it need. `Shape` tells which types can stand in for others
+ * where an interface is implemented.
+ */
+export interface OutputType<in A, out R = never, out Shape = unknown> {
+  readonly [shape]?: Shape
   readonly [accepts]?: (value: A) => void
   readonly [needs]?: () => R
   readonly [definition]: OutputDefinition<R>
 }
 
 /** An output type that also completes `null`. Pass it to `nonNull` to forbid that. */
-export interface NullableType<in A, out R = never> extends OutputType<A | null, R> {
+export interface NullableType<in A, out R = never, out Shape = unknown> extends OutputType<A | null, R, Shape | null> {
   readonly [definition]: NullableDefinition<R>
 }
 
@@ -66,13 +79,13 @@ export interface InputObjectType<out A> extends NullableInputType<A> {
 }
 
 /** A type for output and for arguments, because it has no object type and no input object in it. */
-export interface InputOutputType<in out A> extends OutputType<A>, InputType<A> {
+export interface InputOutputType<in out A> extends OutputType<A, never, A>, InputType<A> {
   readonly [accepts]?: (value: A) => void
   readonly [definition]: InputOutputDefinition
 }
 
 /** Such a type that also accepts `null`. Pass it to `nonNull` to forbid that. */
-export interface NullableInputOutputType<in out A> extends NullableType<A>, NullableInputType<A>, InputOutputType<A | null> {
+export interface NullableInputOutputType<in out A> extends NullableType<A, never, A>, NullableInputType<A>, InputOutputType<A | null> {
   readonly [accepts]?: (value: A | null) => void
   readonly [definition]: NullableInputOutputDefinition
 }
@@ -87,9 +100,40 @@ export interface EnumType<in out A> extends NullableInputOutputType<A> {
   readonly [definition]: EnumDefinition
 }
 
-/** An object type that selects from domain values of `A`. */
-export interface ObjectType<in A, out R = never> extends NullableType<A, R> {
+/** Something with these names is also something with fewer of them. */
+export type Named<Names extends string> = { readonly [Name in Names]: true }
+
+/**
+ * An object type that selects from domain values of `A`. `Names` has its name
+ * and those of the interfaces that it implements. A type that you annotate
+ * needs them to be used with `as`, or where an interface or a union is
+ * expected: `ObjectType<User, Services, "User" | "Node">`.
+ */
+export interface ObjectType<in A, out R = never, in Names extends string = never> extends NullableType<A, R, Named<Names>> {
+  readonly [names]?: (names: Names) => void
   readonly [definition]: ObjectDefinition<R>
+}
+
+/** A value with its object type, which `as` makes. An interface or a union accepts it when it has the name of that type. */
+export interface Instance<in Names extends string> {
+  readonly [names]?: (names: Names) => void
+  readonly [definition]: InstanceDefinition
+}
+
+/**
+ * An interface. `Names` has its name and those of the interfaces that it
+ * implements, and `Signatures` has its fields. Without `Signatures`, only
+ * `compile` checks the fields of the types that implement it.
+ */
+export interface InterfaceType<in out Names extends string, out R = never, out Signatures = {}> extends NullableType<Instance<Names>, R, Named<Names>> {
+  readonly [names]?: (names: Names) => void
+  readonly [signatures]?: Signatures
+  readonly [definition]: InterfaceDefinition<R>
+}
+
+/** A union of object types. It completes instances of its members. */
+export interface UnionType<in A, out R = never, out Shape = unknown> extends NullableType<A, R, Shape> {
+  readonly [definition]: UnionDefinition<R>
 }
 
 const scalarType = <A>(built: scalars.TypedScalar<A>): ScalarType<A> => ({ [definition]: built })
@@ -163,7 +207,7 @@ export { enumType as enum }
 /** Forbids `null`. A resolver then has to return a value, and an argument has to be given unless it has a default. */
 export function nonNull<A>(type: NullableInputOutputType<A>): InputOutputType<NonNullable<A>>
 export function nonNull<A>(type: NullableInputType<A>): InputType<NonNullable<A>>
-export function nonNull<A, R>(type: NullableType<A, R>): OutputType<NonNullable<A>, R>
+export function nonNull<A, R, S = unknown>(type: NullableType<A, R, S>): OutputType<NonNullable<A>, R, NonNullable<S>>
 export function nonNull(type: { readonly [definition]: NullableInputDefinition | NullableDefinition<unknown> }): { readonly [definition]: InputOutputDefinition } {
   // The signatures above say whether the result is for output, for input or for both.
   return { [definition]: { kind: "NonNull", inner: type?.[definition] as NullableInputOutputDefinition } }
@@ -176,7 +220,7 @@ export function nonNull(type: { readonly [definition]: NullableInputDefinition |
  */
 export function list<A>(item: InputOutputType<A>): NullableInputOutputType<ReadonlyArray<A>>
 export function list<A>(item: InputType<A>): NullableInputType<ReadonlyArray<A>>
-export function list<A, R>(item: OutputType<A, R>): NullableType<ReadonlyArray<A>, R>
+export function list<A, R, S = unknown>(item: OutputType<A, R, S>): NullableType<ReadonlyArray<A>, R, ReadonlyArray<S>>
 export function list(item: { readonly [definition]: InputDefinition | OutputDefinition<unknown> }): { readonly [definition]: NullableInputOutputDefinition } {
   return { [definition]: { kind: "List", item: item?.[definition] as InputOutputDefinition } }
 }
@@ -242,6 +286,58 @@ type Fields<A> = Readonly<Record<string, Field<A, unknown>>>
 /** `F` needs every service that any of the fields needs, which TypeScript cannot conclude for a generic `F`. */
 export const declareFields = <F extends Fields<never>>(fields: F) => fields as FieldDeclarations<RecordServices<F>>
 
+type Interfaces = ReadonlyArray<OutputType<never, unknown> & { readonly [definition]: InterfaceDefinition<unknown> }>
+type IsUnion<T, All = T> = true extends (T extends unknown ? [All] extends [T] ? false : true : never) ? true : false
+/** Leaves out a name that TypeScript does not know, or only a part of, because other names would fit it. */
+type Known<Name extends string> = Name extends unknown ? {} extends Readonly<Record<Name, true>> ? never : Name : never
+/** The name of one type. When it can be one of several, there is none that the type surely has. */
+type OwnName<Name extends string> = IsUnion<Name> extends true ? never : Known<Name>
+/** Beside the names of its interfaces, an object has this for a name that TypeScript does not know. No type can have it as its name. */
+type Unnamed = ""
+type ObjectNames<Name extends string, Others extends string> = Others | ([OwnName<Name>] extends [never] ? [Others] extends [never] ? never : Unnamed : Name)
+type NamesOf<T> = T extends { readonly [names]?: (names: infer Names extends string) => void } ? Known<Names> : never
+/** An interface without a known name takes no value, because none has every name. */
+type InterfaceName<Name extends string> = [OwnName<Name>] extends [never] ? string : Name
+/** What all functions of a union take. */
+type TakenByAll<Functions> = [Functions] extends [(names: infer Names extends string) => void] ? Names : never
+/** The names that a type surely has, when it can be one of several. */
+type SureNamesOf<T> = [T] extends [never] ? never : TakenByAll<T extends unknown ? (names: NamesOf<T>) => void : never>
+/** The names that a type gets from its interfaces. A list whose length TypeScript does not know can lack any of them. */
+type InterfaceNames<I extends Interfaces> = TakenByAll<I extends unknown ? (names: number extends I["length"] ? never : { [K in keyof I]: SureNamesOf<I[K]> }[number]) => void : never>
+export type ServicesOf<T> = T extends OutputType<never, infer R> ? R : never
+
+type IsSame<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false
+type Decodes<T> = T extends ArgumentType<infer A> ? A : never
+type IsRequired<T> = T extends DefaultedType<unknown> ? false : null extends Decodes<T> ? false : true
+
+/** The arguments that are missing, that have another type, or that are required and not in the interface. */
+type WrongArguments<Args, Expected> =
+  | { [K in keyof Expected]: K extends keyof Args ? IsSame<Decodes<Args[K]>, Decodes<Expected[K]>> extends true ? never : K : K }[keyof Expected]
+  | { [K in Exclude<keyof Args, keyof Expected>]: IsRequired<Args[K]> extends true ? K : never }[Exclude<keyof Args, keyof Expected>]
+
+/** A field that is annotated without its shape is left to `compile`. */
+type Implements<F, Expected> = F extends { readonly [signature]?: infer Shape } ? unknown extends Shape ? true : ShapeImplements<F, Expected> : false
+type ShapeImplements<F, Expected> = F extends { readonly [signature]?: FieldShape<infer Output, infer Args> }
+  ? Expected extends { readonly [signature]?: FieldShape<infer ExpectedOutput, infer ExpectedArgs> }
+    ? [Output] extends [ExpectedOutput] ? [WrongArguments<Args, ExpectedArgs>] extends [never] ? true : false : false
+    : true
+  : false
+
+/** The names of the fields that an interface has, and that the type lacks or gives another type. */
+type WrongFields<F, Signatures> = {
+  [K in keyof Signatures & string]: string extends K ? never : K extends keyof F ? Implements<F[K], Signatures[K]> extends true ? never : K : K
+}[keyof Signatures & string]
+
+/** Refuses the interfaces that the fields do not implement. The error of TypeScript names the fields. */
+export type Implemented<F, I> = {
+  readonly [K in keyof I]: I[K] extends { readonly [signatures]?: infer Signatures }
+    ? [WrongFields<F, Signatures>] extends [never] ? unknown : Readonly<Record<WrongFields<F, Signatures>, "This field does not implement the interface">>
+    : unknown
+}
+
+const definitionsOf = <R>(interfaces: ReadonlyArray<{ readonly [definition]: InterfaceDefinition<unknown> }> = []) =>
+  interfaces.map((type) => type?.[definition]) as ReadonlyArray<InterfaceDefinition<R>>
+
 /**
  * An object type over the values that `domain` describes. Clients see only the
  * fields listed here, also when the domain has more. `domain` gives resolvers
@@ -249,12 +345,81 @@ export const declareFields = <F extends Fields<never>>(fields: F) => fields as F
  *
  * Pass a function that returns the fields to refer to a type that is declared
  * later, or to the type itself. TypeScript cannot infer such a type from
- * itself, so annotate its constant with `ObjectType<Domain, Services>`.
+ * itself, so annotate its constant with `ObjectType<Domain, Services, Names>`.
+ *
+ * TypeScript needs to know the name to tell which interfaces and unions take a
+ * value of this type, so write the name in the call.
+ *
+ * `implements` has every interface of the type, also those that its other
+ * interfaces implement. The fields have to fit the fields of each.
  */
-export const object: <A, F extends Fields<A>>(
-  name: string,
-  domain: Schema.Schema<A>,
-  fields: F | (() => F)
-) => ObjectType<A, RecordServices<F>> = (name, _domain, fields) => ({
-  [definition]: { kind: "Object", name, fields: () => declareFields(typeof fields === "function" ? fields() : fields) }
+export const object = <A, F extends Fields<A>, const Name extends string = string, const I extends Interfaces = []>(
+  name: Name,
+  _domain: Schema.Schema<A>,
+  fields: F | (() => F),
+  options?: { readonly implements?: I & Implemented<F, I> }
+): ObjectType<A, RecordServices<F> | ServicesOf<I[number]>, ObjectNames<Name, InterfaceNames<I>>> => ({
+  [definition]: {
+    kind: "Object",
+    name,
+    interfaces: definitionsOf(options?.implements),
+    fields: () => declareFields(typeof fields === "function" ? fields() : fields)
+  }
 })
+
+/**
+ * An interface: the fields that several object types share. A field of this
+ * type returns `as(Type, value)`, where `Type` is an object type that
+ * implements it.
+ *
+ * Pass a function that returns the fields to refer to a type that is declared
+ * later. Annotate the constant with `InterfaceType<Name>` when TypeScript
+ * cannot infer it.
+ */
+const interfaceType = <F extends Readonly<Record<string, Signature<unknown>>>, const Name extends string, const I extends Interfaces = []>(
+  name: Name,
+  fields: F | (() => F),
+  options?: { readonly implements?: I & Implemented<F, I> }
+): InterfaceType<InterfaceName<Name> | InterfaceNames<I>, RecordServices<F> | ServicesOf<I[number]>, F> => ({
+  [definition]: {
+    kind: "Interface",
+    name,
+    interfaces: definitionsOf(options?.implements),
+    fields: () => (typeof fields === "function" ? fields() : fields) as SignatureDeclarations<RecordServices<F> | ServicesOf<I[number]>>
+  }
+})
+
+type Members = ReadonlyArray<ObjectType<never, unknown>>
+/** Nothing for a type whose own name TypeScript does not know, because other instances would fit it, such as those with the same interfaces. */
+type MemberNames<T> = Unnamed extends NamesOf<T> ? never : NamesOf<T>
+type InstanceOf<T> = T extends unknown ? [MemberNames<T>] extends [never] ? never : Instance<MemberNames<T>> : never
+/** What a union surely takes. A member that can be one of several types gives nothing, and neither does a list that can be one of several or of any length. */
+type InstancesOf<M extends Members> = IsUnion<M> extends true ? never
+  : number extends M["length"] ? never
+  : { [K in keyof M]: IsUnion<M[K]> extends true ? never : InstanceOf<M[K]> }[number]
+type NamedAs<T> = T extends unknown ? [MemberNames<T>] extends [never] ? never : Named<MemberNames<T>> : never
+
+/**
+ * A union: one of several object types that need not have anything in common. A
+ * field of this type returns `as(Type, value)`, where `Type` is a member.
+ *
+ * Pass a function that returns the members to refer to a type that is declared
+ * later.
+ */
+export const union = <const Name extends string, const M extends Members>(
+  name: Name,
+  members: M | (() => M)
+): UnionType<InstancesOf<M>, ServicesOf<M[number]>, Named<Name> | NamedAs<M[number]>> => ({
+  [definition]: {
+    kind: "Union",
+    name,
+    members: () => (typeof members === "function" ? members() : members) as ReadonlyArray<{ readonly [definition]: ObjectDefinition<ServicesOf<M[number]>> }>
+  }
+})
+
+/** Says which object type a value has, where a field has the type of an interface or a union. */
+const instance = <A, Names extends string>(type: ObjectType<A, unknown, Names>, value: NoInfer<A>): Instance<Names> => ({
+  [definition]: { kind: "Instance", type: type?.[definition], value }
+})
+
+export { instance as as, interfaceType as interface }

@@ -1175,5 +1175,1582 @@
       ],
       "calls": []
     }
+  },
+  {
+    "id": "validation.abstract.interfaceField",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ node { name } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 10
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.abstract.unionField",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ any { id } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 9
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.abstract.unionWithoutSelection",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ any }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 3
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.impossibleInObject",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ person { ... on Pet { id } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 12
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.impossibleInAbstract",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ any { ... on Dog { id } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 9
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.impossibleAbstracts",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ node { ...E } } fragment E on Empty { x }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 10
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.merge.sameObject",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ node { ... on Cat { x: name } ... on Cat { x: id } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 23
+            },
+            {
+              "line": 1,
+              "column": 46
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.merge.interfaceAndObject",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ pet { x: id ... on Dog { x: name } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 9
+            },
+            {
+              "line": 1,
+              "column": 28
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.merge.differentTypes",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ nodes { ... on Cat { x: name } ... on Dog { x: age } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 24
+            },
+            {
+              "line": 1,
+              "column": 47
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.merge.differentNullability",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ nodes { ... on Cat { x: lives } ... on Dog { x: age } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 24
+            },
+            {
+              "line": 1,
+              "column": 48
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.merge.listAndItem",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ nodes { ... on Cat { x: name } ... on Dog { x: tricks } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 24
+            },
+            {
+              "line": 1,
+              "column": 47
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.merge.objectAndLeaf",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ nodes { ... on Cat { x: owner { id } } ... on Dog { x: name } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 24
+            },
+            {
+              "line": 1,
+              "column": 55
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.merge.differentTypesBelow",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ nodes { ... on Cat { owner { x: id } } ... on Person { owner { ... on Dog { x: age } } } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.merge.laterPair",
+    "schema": "interface Node { id: ID owner: Node } interface Pet implements Node { id: ID owner: Node name(short: Boolean): String } type Cat implements Pet & Node { id: ID owner: Node name(short: Boolean): String lives: Int! } type Dog implements Pet & Node { id: ID owner: Person name(short: Boolean): String age: Int tricks: [String] } type Person implements Node { id: ID owner: Node email: String } union Any = Cat | Person interface Empty { x: Int } type Query { node: Node nodes: [Node] pet: Pet any: Any anys: [Any!] person: Person empty: Empty count: Int }",
+    "root": {
+      "node": {
+        "__typename": "Cat",
+        "id": "c",
+        "name": "Tom",
+        "lives": 9,
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "nodes": [
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Dog",
+          "id": "d",
+          "name": "Rex",
+          "age": 3,
+          "tricks": [
+            "sit"
+          ],
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        },
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      ],
+      "pet": {
+        "__typename": "Dog",
+        "id": "d",
+        "name": "Rex",
+        "age": 3,
+        "tricks": [
+          "sit"
+        ],
+        "owner": {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        }
+      },
+      "any": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "anys": [
+        {
+          "__typename": "Person",
+          "id": "p",
+          "email": "p@x"
+        },
+        {
+          "__typename": "Cat",
+          "id": "c",
+          "name": "Tom",
+          "lives": 9,
+          "owner": {
+            "__typename": "Person",
+            "id": "p",
+            "email": "p@x"
+          }
+        }
+      ],
+      "person": {
+        "__typename": "Person",
+        "id": "p",
+        "email": "p@x"
+      },
+      "empty": null,
+      "count": 1
+    },
+    "document": "{ nodes { ... on Cat { x: name } ... on Dog { x: name } ... on Dog { x: name(short: true) } } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 47
+            },
+            {
+              "line": 1,
+              "column": 70
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.fragment.implementedInterface",
+    "schema": "interface Node { id: ID } interface Resource implements Node { id: ID url: String } type Query { node: Node resource: Resource }",
+    "root": {
+      "node": null,
+      "resource": null
+    },
+    "document": "{ node { ...R } } fragment R on Resource { url }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "node": null
+      },
+      "errors": [],
+      "calls": [
+        "Query.node"
+      ]
+    }
+  },
+  {
+    "id": "validation.fragment.implementingInterface",
+    "schema": "interface Node { id: ID } interface Resource implements Node { id: ID url: String } type Query { node: Node resource: Resource }",
+    "root": {
+      "node": null,
+      "resource": null
+    },
+    "document": "{ resource { ...N } } fragment N on Node { id }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 14
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
   }
 ]

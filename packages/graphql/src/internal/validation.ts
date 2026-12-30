@@ -1,11 +1,11 @@
 import { Effect } from "effect"
 import { typeName } from "./coercion.ts"
 import type { InputDefinition, LeafDefinition } from "./definition.ts"
-import { fieldsOf, type Budget, type Fragments, quote, readFragments, selectionSetsOf } from "./fragments.ts"
+import { type Budget, fieldsOf, type Fragments, type On, quote, readFragments } from "./fragments.ts"
 import type { DocumentNode, FieldNode, FragmentNode, NameNode, OperationNode, SelectionNode, SelectionSetNode, TypeNode, ValueNode, VariableDefinitionNode } from "./language/ast.ts"
 import type { DocumentLimits } from "./language/source.ts"
 import { absentIn } from "./record.ts"
-import { type ArgumentPlan, type FieldPlan, type InputObjectPlan, namedType, type ObjectPlan, type Registry } from "./registry.ts"
+import { type ArgumentPlan, type CompositePlan, fieldOf, type InputObjectPlan, isComposite, namedType, type Registry, type SignaturePlan } from "./registry.ts"
 import { builtInScalars } from "./scalars.ts"
 import { writtenIn } from "./literal.ts"
 
@@ -63,7 +63,7 @@ export const variableType = <R>(node: TypeNode, types: Registry<R>): InputDefini
   }
   const type = types.get(node.name) ?? builtInScalars.get(node.name)
   if (type?.kind === "InputObject") return type.definition
-  return type === undefined || type.kind === "Object" ? undefined : type
+  return type === undefined || isComposite(type) ? undefined : type
 }
 
 /**
@@ -105,18 +105,20 @@ export const validate = <R>(document: DocumentNode, types: Registry<R>, limits: 
 
   // Reads every operation with its fragments in place, before anything else does that. What it finds is reported last.
   const conflicts = new Map<string, Violation>()
-  if (isBounded) {
+  const query = types.get("Query")
+  if (isBounded && query?.kind === "Object") {
     // Many operations can have the same conflict through a fragment, with a long name. It is one error, and is written once.
     const refuse: Refuse = (offsets, message) => {
       const pair = offsets.join(" ")
       if (!conflicts.has(pair) && conflicts.size <= limits.errors) conflicts.set(pair, { message: message(), offsets })
     }
-    const budget: Budget = { left: limits.selections }
-    const idOf = makeFieldIds()
+    const merging: Merging = { selections: { left: limits.selections }, comparisons: { left: limits.selections * comparisonsPerSelection }, idOf: makeFieldIds(), isKnown: makeKnownGroups(), refuse }
     const isWithin = document.operations.every(({ selectionSet }) =>
-      validateMerging([selectionSet], fragments, idOf, budget, refuse))
+      validateMerging([{ parent: query, node: selectionSet }], { types, fragments }, merging))
     if (!isWithin) {
-      report(`The document has more than ${limits.selections} selections, with its fragments in place`, [])
+      report(merging.selections.left >= 0
+        ? `The fields with the same key on different types need more than ${limits.selections * comparisonsPerSelection} comparisons`
+        : `The document has more than ${limits.selections} selections, with its fragments in place`, [])
       return { unsupported: false, violations, literals, fragments }
     }
   }
@@ -126,17 +128,17 @@ export const validate = <R>(document: DocumentNode, types: Registry<R>, limits: 
   const findings: Findings = { report, check: (literal) => literals.push(literal), isFull: () => isFull }
   const names = new Map<OperationNode | FragmentNode, Groups<VariableNode>>()
   const usages = new Map<OperationNode | FragmentNode, Groups<Usage>>()
-  const checkSelections = (definition: OperationNode | FragmentNode, parent: ObjectPlan<R>) => {
+  const checkSelections = (definition: OperationNode | FragmentNode, parent: CompositePlan<R>) => {
     const used: Array<Usage> = []
     validateSelections(definition.selectionSet, parent, { types, fragments, use: (usage) => used.push(usage) }, findings)
     usages.set(definition, groupBy(used, ({ hasDefault, node, type }) => `${node.name} ${typeName(type)} ${hasDefault}`))
   }
   for (const definition of [...document.operations, ...document.fragments]) names.set(definition, groupBy(variablesIn(definition.selectionSet, report), ({ name }) => name))
   for (const fragment of document.fragments) {
-    const parent = conditionOf(fragment.typeCondition, types, report)
-    if (parent !== undefined) checkSelections(fragment, parent)
+    const parent = conditionOf(fragment.typeCondition, types)
+    if (parent === undefined) reportCondition(fragment.typeCondition, types, report)
+    else checkSelections(fragment, parent)
   }
-  const query = types.get("Query")
   const uses: Budget = { left: limits.selections }
   for (const operation of document.operations) {
     // Each operation can use the same large fragment, so reading all of them for errors that nobody sees could take too long.
@@ -178,7 +180,7 @@ export const validateLiterals = Effect.fnUntraced(function*({ literals, violatio
 const reportUnsupported = ({ fragments, operations }: DocumentNode, report: Report) => {
   const refuse = (feature: string, { offset }: { readonly offset: number }) => report(`${feature} are not supported yet`, [offset])
   const visit = (selection: SelectionNode, isRoot: boolean) => {
-    if (selection.kind === "Field" && (selection.name === "__typename" || (isRoot && (selection.name === "__schema" || selection.name === "__type")))) {
+    if (selection.kind === "Field" && isRoot && (selection.name === "__schema" || selection.name === "__type")) {
       refuse("Introspection fields", selection)
     }
     for (const directive of selection.directives) refuse("Directives", directive)
@@ -302,12 +304,15 @@ const reportVariableType = <R>({ name, type }: VariableDefinitionNode, types: Re
   )
 }
 
-/** The type that a fragment is on, or undefined when the schema has no such type with fields. */
-const conditionOf = <R>({ offset, text }: NameNode, types: Registry<R>, report: Report): ObjectPlan<R> | undefined => {
+/** The type that a fragment is on, or undefined when the schema has no such type with fields. It says nothing, because merging asks for each use of a fragment. */
+const conditionOf = <R>({ text }: NameNode, types: Registry<R>): CompositePlan<R> | undefined => {
+  const type = types.get(text)
+  return isComposite(type) ? type : undefined
+}
+
+const reportCondition = <R>({ offset, text }: NameNode, types: Registry<R>, report: Report) => {
   const type = types.get(text) ?? builtInScalars.get(text)
-  if (type?.kind === "Object") return type
-  report(type === undefined ? `The schema has no type ${quote(text)}` : `A fragment cannot be on ${quote(text)}, because that is not an object type`, [offset])
-  return undefined
+  report(type === undefined ? `The schema has no type ${quote(text)}` : `A fragment cannot be on ${quote(text)}, because that is not an object type, an interface or a union`, [offset])
 }
 
 /** Where a selection or a value is. */
@@ -317,21 +322,27 @@ interface Scope<R> {
   readonly use: (usage: Usage) => void
 }
 
-const validateSelections = <R>(selectionSet: SelectionSetNode, parent: ObjectPlan<R>, scope: Scope<R>, findings: Findings) => {
+/** Whether a value can have both types. An interface can always be used within one that it implements, also when no object has it. */
+const canApply = <R>(type: CompositePlan<R>, parent: CompositePlan<R>): boolean => {
+  if (type.kind === "Interface" && parent.kind === "Interface" && type.interfaces.includes(parent.name)) return true
+  const [few, many] = type.possible.size < parent.possible.size ? [type, parent] : [parent, type]
+  return [...few.possible].some((name) => many.possible.has(name))
+}
+
+const validateSelections = <R>(selectionSet: SelectionSetNode, parent: CompositePlan<R>, scope: Scope<R>, findings: Findings) => {
   const { report } = findings
   const { fragments, types } = scope
   for (const node of selectionSet.selections) {
     if (node.kind !== "Field") {
       const condition = node.kind === "InlineFragment" ? node.typeCondition : fragments.get(node.name)?.typeCondition
-      const type = condition === undefined
-        ? parent
-        // The fragment itself reports a type that it cannot be on.
-        : conditionOf(condition, types, node.kind === "InlineFragment" ? report : () => {})
-      if (type !== undefined && type !== parent) report(`A fragment on ${quote(type.name)} never applies to ${quote(parent.name)}`, [node.offset])
+      const type = condition === undefined ? parent : conditionOf(condition, types)
+      // The fragment itself reports a type that it cannot be on.
+      if (condition !== undefined && type === undefined && node.kind === "InlineFragment") reportCondition(condition, types, report)
+      if (condition !== undefined && type !== undefined && !canApply(type, parent)) report(`A fragment on ${quote(type.name)} never applies to ${quote(parent.name)}`, [node.offset])
       if (node.kind === "InlineFragment" && type !== undefined) validateSelections(node.selectionSet, type, scope, findings)
       continue
     }
-    const field = parent.fields.get(node.name)
+    const field = fieldOf(parent, node.name)
     if (field === undefined) {
       report(`The type ${quote(parent.name)} has no field ${quote(node.name)}`, [node.offset])
       continue
@@ -341,7 +352,7 @@ const validateSelections = <R>(selectionSet: SelectionSetNode, parent: ObjectPla
 
     const named = namedType(field.output)
     const type = named && types.get(named.name)
-    if (type?.kind !== "Object") {
+    if (!isComposite(type)) {
       if (node.selectionSet !== undefined) report(`${place} has no fields to select, because its type is ${quote(typeName(field.output))}`, [node.selectionSet.offset])
     } else if (node.selectionSet === undefined) {
       report(`${place} needs a selection of the fields of ${quote(type.name)}`, [node.offset])
@@ -349,7 +360,7 @@ const validateSelections = <R>(selectionSet: SelectionSetNode, parent: ObjectPla
   }
 }
 
-const validateArguments = <R>(node: FieldNode, field: FieldPlan<R>, place: string, scope: ValueScope<R>, findings: Findings) => {
+const validateArguments = <R>(node: FieldNode, field: SignaturePlan<R>, place: string, scope: ValueScope<R>, findings: Findings) => {
   const { report } = findings
   const given = groupBy(node.arguments, ({ name }) => name)
   for (const [name, nodes] of given) {
@@ -396,7 +407,7 @@ const validateValue = <R>(value: ValueNode, type: InputDefinition, scope: ValueS
   const named = namedType(nullable)
   // A built-in scalar is not among the types when no field uses it.
   const leaf = named?.kind === "InputObject" ? scope.types.get(named.name) : named
-  if (leaf === undefined || leaf.kind === "Object") return
+  if (leaf === undefined || isComposite(leaf)) return
   if (leaf.kind === "InputObject") {
     if (value.kind === "Object") return validateInputObject(value, leaf, inside, findings)
     return report(`This is not a valid value of type ${quote(typeName(type))}`, [value.offset])
@@ -454,27 +465,133 @@ const isCompatible = (type: InputDefinition, location: InputDefinition): boolean
 type Refuse = (offsets: readonly [number, number], message: () => string) => void
 
 /**
- * Checks that fields with the same response key ask for the same thing. Such
- * fields are always on the same object type here, so each is compared with the
- * first one only. The result is false when nothing is left of the budget.
+ * What fields with the same response key must have in common.
+ *
+ * - `shape`: the kind of value, so that a client can read the response without
+ *   knowing the type of the object. That holds for all of them.
+ * - `field`: the field and its arguments. That holds for those that can be on
+ *   the same object, which two different object types cannot.
  */
-const validateMerging = (
-  selectionSets: ReadonlyArray<SelectionSetNode>,
-  fragments: Fragments,
-  idOf: (field: FieldNode) => number,
-  budget: Budget,
-  refuse: Refuse
+type Rule = "shape" | "field"
+
+/** How often the fields of a document may be read again, to compare those that can be on the same object, for each selection that it may have. */
+const comparisonsPerSelection = 10
+
+/** What all operations of a document share. */
+interface Merging {
+  /** For reading each field once, with fragments in place. */
+  readonly selections: Budget
+  /** For reading fields again for an object type. */
+  readonly comparisons: Budget
+  readonly idOf: (field: FieldNode) => number
+  /** Whether these fields have been compared before, as they are again for each object type that adds nothing to them. */
+  readonly isKnown: (group: ReadonlyArray<Pick<On<unknown, FieldNode>, "node">>) => boolean
+  readonly refuse: Refuse
+}
+
+/**
+ * Checks that fields with the same response key can be merged. Both rules are
+ * transitive for the fields they hold for, so each field is compared with the
+ * first one only, and fields that merge are read once for each rule and not for
+ * each pair. The result is false when nothing is left of a budget.
+ */
+const validateMerging = <R>(
+  selectionSets: ReadonlyArray<On<CompositePlan<R>, SelectionSetNode>>,
+  scope: Pick<Scope<R>, "types" | "fragments">,
+  merging: Merging,
+  rules: ReadonlyArray<Rule> = ["shape", "field"]
 ): boolean => {
-  const fields = fieldsOf(selectionSets, fragments, () => budget.left-- > 0)
+  const { fragments, types } = scope
+  const { comparisons, idOf, isKnown, refuse } = merging
+  // The rule for shapes holds for all fields, so it reads each of them, and once.
+  const budget = rules.includes("shape") ? merging.selections : comparisons
+  const fields = fieldsOf(
+    selectionSets,
+    fragments,
+    (parent, condition) => condition === undefined ? parent : conditionOf(condition, types),
+    () => budget.left-- > 0
+  )
   if (!(budget.left >= 0)) return false
-  return [...groupBy(fields, responseKeyOf)].every(([key, group]) => {
-    const [first, ...others] = group
-    const conflict = others.find((other) => idOf(other) !== idOf(first))
-    if (conflict === undefined) return validateMerging(selectionSetsOf(group), fragments, idOf, budget, refuse)
-    const reason = conflict.name === first.name ? "have different arguments" : "are different fields"
-    refuse([first.offset, conflict.offset], () => `The selections of ${quote(key)} ${reason}, so one of them needs another alias`)
-    return true
+  const mergeBelow = (group: ReadonlyArray<PlacedField<R>>, below: ReadonlyArray<Rule>) =>
+    validateMerging(group.flatMap((field) => childrenOf(field, types)), scope, merging, below)
+
+  return [...groupBy(fields, ({ node }) => responseKeyOf(node))].every(([key, group]) => {
+    if (!rules.includes("shape") && isKnown(group)) return true
+    if (group.length === 1) return mergeBelow(group, rules)
+    const sameObject = rules.includes("field") ? groupsOnObjects(group, comparisons) : []
+    if (sameObject === undefined) return false
+    const conflicting = ([first, other]: readonly [PlacedField<R>, PlacedField<R>], reason: string) => {
+      refuse([first.node.offset, other.node.offset], () => `The selections of ${quote(key)} ${reason}, so one of them needs another alias`)
+      return true
+    }
+    for (const same of sameObject) {
+      const conflict = findConflict(same, ({ node }) => idOf(node))
+      if (conflict !== undefined) return conflicting(conflict, conflict[0].node.name === conflict[1].node.name ? "have different arguments" : "are different fields")
+    }
+    const conflict = rules.includes("shape") ? findConflict(group, (field) => shapeOf(field, types)) : undefined
+    if (conflict !== undefined) return conflicting(conflict, "have different types")
+    if (sameObject.length <= 1) return mergeBelow(group, rules)
+    return (!rules.includes("shape") || mergeBelow(group, ["shape"])) && sameObject.every((same) => mergeBelow(same, ["field"]))
   })
+}
+
+/** A field is always on the same type, so the fields alone say which comparison it is. */
+const makeKnownGroups = (): Merging["isKnown"] => {
+  const numbers = new Map<FieldNode, number>()
+  const known = new Set<string>()
+  return (group) => {
+    const key = group.map(({ node }) => {
+      const number = numbers.get(node) ?? numbers.size
+      numbers.set(node, number)
+      return number
+    }).join()
+    if (known.has(key)) return true
+    known.add(key)
+    return false
+  }
+}
+
+type PlacedField<R> = On<CompositePlan<R>, FieldNode>
+
+/** The first field with the first that differs from it. What `keyOf` does not know differs from nothing. */
+const findConflict = <A>(group: ReadonlyArray<A>, keyOf: (item: A) => string | number | undefined): readonly [A, A] | undefined => {
+  let first: { readonly item: A; readonly key: string | number } | undefined
+  for (const item of group) {
+    const key = keyOf(item)
+    if (key === undefined) continue
+    if (first === undefined) first = { item, key }
+    else if (first.key !== key) return [first.item, item]
+  }
+  return undefined
+}
+
+/**
+ * For each object type, the fields that can be on it: its own, and those of
+ * interfaces and unions, which it reads again. Undefined when the budget does
+ * not allow that.
+ */
+const groupsOnObjects = <R>(group: ReadonlyArray<PlacedField<R>>, budget: Budget): ReadonlyArray<ReadonlyArray<PlacedField<R>>> | undefined => {
+  const own = groupBy(group.filter(({ parent }) => parent.kind === "Object"), ({ parent }) => parent.name)
+  if (own.size <= 1) return [group]
+  const others = group.filter(({ parent }) => parent.kind !== "Object")
+  // Checked before the lists are made, because there can be as many types as fields.
+  budget.left -= group.length + others.length * (own.size - 1)
+  if (!(budget.left >= 0)) return undefined
+  return [...own.values()].map((fields) => [...others, ...fields])
+}
+
+const childrenOf = <R>({ node: { name, selectionSet }, parent }: PlacedField<R>, types: Registry<R>): ReadonlyArray<On<CompositePlan<R>, SelectionSetNode>> => {
+  const named = namedType(fieldOf(parent, name)?.output)
+  const type = named && types.get(named.name)
+  return isComposite(type) && selectionSet !== undefined ? [{ parent: type, node: selectionSet }] : []
+}
+
+/** The type of a field for a client that reads the response. All types with fields are the same there, because their fields are compared too. */
+const shapeOf = <R>({ node, parent }: PlacedField<R>, types: Registry<R>): string | undefined => {
+  const output = fieldOf(parent, node.name)?.output
+  const named = namedType(output)
+  if (output === undefined || named === undefined) return undefined
+  return isComposite(types.get(named.name)) ? typeName(output).replace(named.name, "{}") : typeName(output)
 }
 
 /**

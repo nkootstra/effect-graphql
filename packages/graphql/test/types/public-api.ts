@@ -34,8 +34,8 @@ const UserType = Gql.object("User", User, {
     }
   })
 })
-is<Gql.ObjectType<User, Audit>>()(UserType, true)
-is<Gql.NullableType<ReadonlyArray<User>, Audit>>()(Gql.list(Gql.nonNull(UserType)), true)
+is<Gql.ObjectType<User, Audit, "User">>()(UserType, true)
+is<Gql.NullableType<ReadonlyArray<User>, Audit, ReadonlyArray<Gql.Named<"User">>>>()(Gql.list(Gql.nonNull(UserType)), true)
 
 const userField = Gql.field({
   args: { id: Gql.nonNull(Gql.ID), hint: Gql.String },
@@ -47,7 +47,8 @@ const userField = Gql.field({
     return Effect.flatMap(Users, (users) => users.find(args.id))
   }
 })
-is<Gql.Field<unknown, Users | Audit>>()(userField, true)
+is<Gql.Field<unknown, Users | Audit, Gql.FieldShape<Gql.Named<"User"> | null, { id: Gql.InputOutputType<string>; hint: Gql.ScalarType<string> }>>>()(userField, true)
+accept<Gql.Field<unknown, Users | Audit>>(userField)
 
 // A stub needs no services.
 const stub = Gql.field({
@@ -56,7 +57,7 @@ const stub = Gql.field({
     throw new Error("Not written yet")
   }
 })
-is<Gql.Field<unknown>>()(stub, true)
+is<Gql.Field<unknown, never, Gql.FieldShape<string | null, {}>>>()(stub, true)
 
 const api = Gql.schema({ query: { user: userField, version: Gql.field({ output: Gql.String, resolve: () => Effect.succeed("1") }) } })
 is<Gql.SchemaDefinition<Users | Audit>>()(api, true)
@@ -99,8 +100,176 @@ accept<Gql.SchemaDefinition<never>>(api)
 const audited = Gql.field({ output: UserType, resolve: () => Effect.succeed(null) })
 declare const either: { readonly a: typeof audited } | { readonly b: typeof audited }
 is<Gql.SchemaDefinition<Audit>>()(Gql.schema({ query: either }), true)
-is<Gql.ObjectType<User, Audit>>()(Gql.object("Either", User, either), true)
-is<Gql.ObjectType<User, Audit>>()(Gql.object("Either", User, () => either), true)
+is<Gql.ObjectType<User, Audit, "Either">>()(Gql.object("Either", User, either), true)
+is<Gql.ObjectType<User, Audit, "Either">>()(Gql.object("Either", User, () => either), true)
+
+// ---------------------------------------------------------------------------
+// Interfaces and unions
+// ---------------------------------------------------------------------------
+
+const Entity = Gql.interface("Entity", { id: Gql.signature({ output: Gql.nonNull(Gql.ID) }) })
+is<Gql.InterfaceType<"Entity", never, { id: Gql.Signature<never, Gql.FieldShape<string, {}>> }>>()(Entity, true)
+const Titled = Gql.interface("Titled", {
+  id: Gql.signature({ output: Gql.nonNull(Gql.ID) }),
+  title: Gql.signature({ args: { long: Gql.Boolean }, output: Gql.String })
+}, { implements: [Entity] })
+const entityId = Gql.property("id", Gql.nonNull(Gql.ID))
+const title = Gql.field({ args: { long: Gql.Boolean }, output: Gql.String, resolve: () => Effect.succeed("") })
+const Author = Gql.object("Author", User, { id: entityId, user: Gql.field({ output: UserType, resolve: () => Effect.succeed(user) }) }, { implements: [Entity] })
+is<Gql.ObjectType<User, Audit, "Author" | "Entity">>()(Author, true)
+const Book = Gql.object("Book", User, { id: entityId, title }, { implements: [Titled, Entity] })
+is<Gql.ObjectType<User, never, "Book" | "Titled" | "Entity">>()(Book, true)
+is<Gql.Instance<"Book" | "Titled" | "Entity">>()(Gql.as(Book, user), true)
+const Work = Gql.union("Work", [Author, Book])
+is<Gql.UnionType<
+  Gql.Instance<"Author" | "Entity"> | Gql.Instance<"Book" | "Titled" | "Entity">,
+  Audit,
+  Gql.Named<"Work"> | Gql.Named<"Author" | "Entity"> | Gql.Named<"Book" | "Titled" | "Entity">
+>>()(Work, true)
+
+// @ts-expect-error The value has to be one of the object type.
+Gql.as(Book, { id: "1" })
+Gql.field({ output: Entity, resolve: () => Effect.succeed(Gql.as(Book, user)) })
+Gql.field({ output: Entity, resolve: () => Effect.succeed([Gql.as(Book, user), Gql.as(Author, user)][0] ?? null) })
+// @ts-expect-error A value does not say by itself which type it has.
+Gql.field({ output: Entity, resolve: () => Effect.succeed(user) })
+// @ts-expect-error An author has no title.
+Gql.field({ output: Titled, resolve: () => Effect.succeed(Gql.as(Author, user)) })
+Gql.field({ output: Work, resolve: () => Effect.succeed(Gql.as(Author, user)) })
+// @ts-expect-error A user is not a member of the union.
+Gql.field({ output: Work, resolve: () => Effect.succeed(Gql.as(UserType, user)) })
+Gql.field({ output: Gql.list(Gql.nonNull(Work)), resolve: () => Effect.succeed([Gql.as(Author, user), Gql.as(Book, user)]) })
+// @ts-expect-error One of the items is not a member.
+Gql.field({ output: Gql.list(Gql.nonNull(Work)), resolve: () => Effect.succeed([Gql.as(Author, user), Gql.as(UserType, user)]) })
+// @ts-expect-error An object type takes its values as they are.
+Gql.field({ output: Book, resolve: () => Effect.succeed(Gql.as(Book, user)) })
+
+// A type that can implement one of two interfaces surely has neither, and only the names that both have.
+const Sized = Gql.interface("Sized", { id: Gql.signature({ output: Gql.String }) })
+const Counted = Gql.interface("Counted", { id: Gql.signature({ output: Gql.String }) })
+const sameId = Gql.field({ output: Gql.String, resolve: () => Effect.succeed("1") })
+// The annotation does not say what the type of the field is, so `compile` checks that. A field that is missing is still an error.
+const annotatedId: Gql.Field<unknown> = sameId
+Gql.object("Annotated", User, { id: annotatedId }, { implements: [Sized] })
+// @ts-expect-error The interface has `id`.
+Gql.object("Annotated", User, { other: annotatedId }, { implements: [Sized] })
+const OneOfTwo = Gql.object("OneOfTwo", User, { id: sameId }, { implements: [either ? Sized : Counted] })
+const OneList = Gql.object("OneList", User, { id: sameId }, { implements: either ? [Sized] : [Counted] })
+const Both = Gql.object("Both", User, { id: sameId }, { implements: [Sized, Counted] })
+const OneName = Gql.object(either ? "First" : "Second", User, { id: sameId }, { implements: [Sized] })
+const First = Gql.object("First", User, { id: sameId })
+const Second = Gql.object("Second", User, { id: sameId })
+Gql.field({ output: Sized, resolve: () => Effect.succeed(Gql.as(Both, user)) })
+Gql.field({ output: Counted, resolve: () => Effect.succeed(Gql.as(Both, user)) })
+Gql.field({ output: Sized, resolve: () => Effect.succeed(Gql.as(OneName, user)) })
+const EitherInterface = Gql.interface(either ? "Sized" : "Counted", { id: Gql.signature({ output: Gql.String }) })
+// @ts-expect-error The interface can have the other name.
+Gql.field({ output: EitherInterface, resolve: () => Effect.succeed(Gql.as(Both, user)) })
+Gql.field({ output: Gql.union("Own", [OneOfTwo]), resolve: () => Effect.succeed(Gql.as(OneOfTwo, user)) })
+// @ts-expect-error It can implement the other interface.
+Gql.field({ output: Sized, resolve: () => Effect.succeed(Gql.as(OneOfTwo, user)) })
+// @ts-expect-error It can implement the other interface.
+Gql.field({ output: Counted, resolve: () => Effect.succeed(Gql.as(OneList, user)) })
+// @ts-expect-error It can have the other name.
+Gql.field({ output: Gql.union("Own", [First]), resolve: () => Effect.succeed(Gql.as(OneName, user)) })
+// @ts-expect-error The union can have the other member.
+Gql.field({ output: Gql.union("Own", [either ? First : Second]), resolve: () => Effect.succeed(Gql.as(First, user)) })
+// @ts-expect-error The union can have the other members.
+Gql.field({ output: Gql.union("Own", either ? [First] : [Second]), resolve: () => Effect.succeed(Gql.as(First, user)) })
+
+// @ts-expect-error A list of any length can lack a member.
+Gql.field({ output: Gql.union("Own", [First, Second].filter(() => either)), resolve: () => Effect.succeed(Gql.as(First, user)) })
+// @ts-expect-error It can lack its only member too.
+Gql.field({ output: Gql.union("Own", [First].filter(() => either)), resolve: () => Effect.succeed(Gql.as(First, user)) })
+const Filtered = Gql.object("Filtered", User, { id: sameId }, { implements: [Sized].filter(() => either) })
+// @ts-expect-error A list of any length can lack the interface.
+Gql.field({ output: Sized, resolve: () => Effect.succeed(Gql.as(Filtered, user)) })
+Gql.field({ output: Gql.union("Own", [Filtered]), resolve: () => Effect.succeed(Gql.as(Filtered, user)) })
+
+// The services of every member and of every type that the schema lists are needed.
+is<Gql.SchemaDefinition<Audit>>()(Gql.schema({ query: { work: Gql.field({ output: Work, resolve: () => Effect.succeed(null) }) } }), true)
+const entity = Gql.field({ output: Entity, resolve: () => Effect.succeed(null) })
+is<Gql.SchemaDefinition<never>>()(Gql.schema({ query: { entity }, types: [Book] }), true)
+is<Gql.SchemaDefinition<Audit>>()(Gql.schema({ query: { entity }, types: [Book, Author] }), true)
+// Each of the types can need services of its own.
+const Member = Gql.object("Member", User, () => ({ id: Gql.field({ output: Gql.String, resolve: ({ id }) => Effect.as(Users.use((users) => users.find(id)), id) }) }))
+is<Gql.SchemaDefinition<Audit | Users>>()(Gql.schema({ query: { entity }, types: [Author, Member] }), true)
+is<Gql.SchemaDefinition<Audit>>()(Gql.schema({ query: { entity }, types: [Author, Member] }), false)
+const Owned = Gql.interface("Owned", { owner: Gql.signature({ output: UserType }) })
+is<Gql.SchemaDefinition<Audit>>()(Gql.schema({ query: { owned: Gql.field({ output: Owned, resolve: () => Effect.succeed(null) }) } }), true)
+
+// A type that is annotated without its names does not fit where these are needed.
+const Unnamed: Gql.ObjectType<User> = Book
+// @ts-expect-error The annotation does not say that this is an entity.
+Gql.field({ output: Entity, resolve: () => Effect.succeed(Gql.as(Unnamed, user)) })
+// @ts-expect-error Nor that it is the member of this union.
+Gql.field({ output: Gql.union("Unnameds", [Unnamed]), resolve: () => Effect.succeed(Gql.as(Unnamed, user)) })
+// @ts-expect-error An annotation cannot add a name.
+const Renamed: Gql.ObjectType<User, never, "Book" | "Other"> = Book
+accept(Renamed)
+
+// A name that TypeScript does not know fits nothing, and not everything.
+declare const anyName: string
+const Dynamic = Gql.object(anyName, User, { id: entityId })
+is<Gql.ObjectType<User>>()(Dynamic, true)
+// @ts-expect-error It does not say that this is an entity.
+Gql.field({ output: Entity, resolve: () => Effect.succeed(Gql.as(Dynamic, user)) })
+// @ts-expect-error Nor that it is a member of the union.
+Gql.field({ output: Work, resolve: () => Effect.succeed(Gql.as(Dynamic, user)) })
+// @ts-expect-error Nor that it is the member of this union.
+Gql.field({ output: Gql.union("Dynamics", [Dynamic]), resolve: () => Effect.succeed(Gql.as(Dynamic, user)) })
+Gql.field({ output: Entity, resolve: () => Effect.succeed(Gql.as(Gql.object(anyName, User, { id: entityId }, { implements: [Entity] }), user)) })
+const DynamicEntity = Gql.object(anyName, User, { id: entityId }, { implements: [Entity] })
+// @ts-expect-error Another type with the same interface is not a member either.
+Gql.field({ output: Gql.union("Entities", [DynamicEntity]), resolve: () => Effect.succeed(Gql.as(Author, user)) })
+// @ts-expect-error Nor is another type without a known name.
+Gql.field({ output: Gql.union("Entities", [DynamicEntity]), resolve: () => Effect.succeed(Gql.as(DynamicEntity, user)) })
+const DynamicInterface = Gql.interface(anyName, { id: Gql.signature({ output: Gql.nonNull(Gql.ID) }) })
+// @ts-expect-error A book does not implement an interface without a known name.
+Gql.field({ output: DynamicInterface, resolve: () => Effect.succeed(Gql.as(Book, user)) })
+// @ts-expect-error Implementing one adds no name.
+Gql.field({ output: Entity, resolve: () => Effect.succeed(Gql.as(Gql.object("A", User, { id: entityId }, { implements: [DynamicInterface] }), user)) })
+// Naming only the domain and the fields still works.
+const written = { id: entityId }
+is<Gql.ObjectType<User>>()(Gql.object<User, typeof written>("Written", User, written), true)
+
+// Fields that do not implement the interface.
+Gql.object("A", User, { id: entityId, title }, { implements: [Titled] })
+Gql.object("A", User, () => ({ id: entityId, title }), { implements: [Titled] })
+// @ts-expect-error The title is missing.
+Gql.object("A", User, { id: entityId }, { implements: [Titled] })
+// @ts-expect-error The title is missing here too.
+Gql.object("A", User, () => ({ id: entityId }), { implements: [Titled] })
+// @ts-expect-error Another interface that fits does not hide it.
+Gql.object("A", User, { id: entityId }, { implements: [Entity, Titled] })
+// @ts-expect-error The ID can be null.
+Gql.object("A", User, { id: Gql.property("id", Gql.ID), title }, { implements: [Titled] })
+// @ts-expect-error The title is a number.
+Gql.object("A", User, { id: entityId, title: Gql.field({ args: { long: Gql.Boolean }, output: Gql.Int, resolve: () => Effect.succeed(1) }) }, { implements: [Titled] })
+// @ts-expect-error The argument is missing.
+Gql.object("A", User, { id: entityId, title: Gql.property("name", Gql.String) }, { implements: [Titled] })
+// @ts-expect-error The argument is a string.
+Gql.object("A", User, { id: entityId, title: Gql.field({ args: { long: Gql.String }, output: Gql.String, resolve: () => Effect.succeed("") }) }, { implements: [Titled] })
+Gql.object("A", User, { id: entityId, title: Gql.field({ args: { long: Gql.Boolean, first: Gql.Int }, output: Gql.nonNull(Gql.String), resolve: () => Effect.succeed("") }) }, { implements: [Titled] })
+// @ts-expect-error The interface has no argument that is required.
+Gql.object("A", User, { id: entityId, title: Gql.field({ args: { long: Gql.Boolean, first: Gql.nonNull(Gql.Int) }, output: Gql.String, resolve: () => Effect.succeed("") }) }, { implements: [Titled] })
+// @ts-expect-error An interface has the same rules.
+Gql.interface("A", { id: Gql.signature({ output: Gql.ID }) }, { implements: [Entity] })
+
+// The output can be a type that fits the one of the interface.
+const Holder = Gql.interface("Holder", { entity: Gql.signature({ output: Entity }), works: Gql.signature({ output: Gql.list(Work) }) })
+const works = Gql.field({ output: Gql.list(Gql.nonNull(Book)), resolve: () => Effect.succeed([user]) })
+Gql.object("A", User, { entity: Gql.field({ output: Book, resolve: () => Effect.succeed(user) }), works }, { implements: [Holder] })
+Gql.object("A", User, { entity: Gql.field({ output: Titled, resolve: () => Effect.succeed(null) }), works }, { implements: [Holder] })
+// @ts-expect-error A user does not implement the interface.
+Gql.object("A", User, { entity: Gql.field({ output: UserType, resolve: () => Effect.succeed(user) }), works }, { implements: [Holder] })
+// @ts-expect-error A union is not one of its members' interfaces.
+Gql.object("A", User, { entity: Gql.field({ output: Work, resolve: () => Effect.succeed(null) }), works }, { implements: [Holder] })
+
+// @ts-expect-error A union has object types only.
+Gql.union("U", [Book, Entity])
+// @ts-expect-error An object type is not an interface.
+Gql.object("A", User, { id: entityId }, { implements: [Book] })
 
 // ---------------------------------------------------------------------------
 // Parents

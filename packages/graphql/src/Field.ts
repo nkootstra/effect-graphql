@@ -1,18 +1,31 @@
 import { Effect, type Types } from "effect"
-import { definition, type FieldDefinition, type PublicError } from "./internal/definition.ts"
+import { definition, type FieldDefinition, type PublicError, type signature as shapeOf, type SignatureDefinition } from "./internal/definition.ts"
 import { toPublicError } from "./internal/failure.ts"
 import { declaredIn } from "./internal/record.ts"
 import type { ArgumentType, DefaultedType, OutputType } from "./Type.ts"
 
 export type { PublicError }
 
+/** The type of a field and its arguments, to compare the fields of an interface with those that implement them. */
+export interface FieldShape<out Output, out Args> {
+  readonly output: Output
+  readonly args: Args
+}
+
 /** A field of an object type. It reads from `Parent` and needs the services `R`. */
-export interface Field<in Parent, out R = never> {
+export interface Field<in Parent, out R = never, out Shape = unknown> {
+  readonly [shapeOf]?: Shape
   readonly [definition]: FieldDefinition<Parent, R>
 }
 
+/** A field of an interface, which has a type and no resolver. */
+export interface Signature<out R = never, out Shape = unknown> {
+  readonly [shapeOf]?: Shape
+  readonly [definition]: SignatureDefinition<R>
+}
+
 /** The services that a field needs. */
-export type FieldServices<F> = F extends Field<never, infer R> ? R : never
+export type FieldServices<F> = F extends Signature<infer R> ? R : never
 
 /** The services that a record of fields needs. It visits each member of a union, because `keyof` has only their common keys. */
 export type RecordServices<Fields> = Fields extends unknown ? FieldServices<Fields[keyof Fields]> : never
@@ -52,11 +65,22 @@ export const mask = "mask"
 /** What clients learn about a declared error: what a function makes of it, or nothing with `mask`. */
 export type ErrorPolicy<E> = typeof mask | ((error: E) => PublicError)
 
+const readArguments = (args: Arguments = {}): SignatureDefinition<never>["args"] =>
+  new Map(declaredIn(args))
+
+/**
+ * A field of an interface. It has the arguments and the output that every
+ * implementing type has too, and each of those has its own resolver.
+ */
+export const signature = <R, Output, Args extends Arguments = {}>(
+  { args, output }: { readonly args?: Args; readonly output: OutputType<never, R, Output> }
+): Signature<R, FieldShape<Output, Args>> => ({ [definition]: { args: readArguments(args), output: output?.[definition] } })
+
 /** `args` can only be left out when the resolver expects no arguments. */
-export type FieldOptions<Parent, Args extends Arguments, A, OutputServices, E, R> =
+export type FieldOptions<Parent, Args extends Arguments, A, OutputServices, E, R, Output = unknown> =
   & {
     readonly args?: Args
-    readonly output: OutputType<A, OutputServices>
+    readonly output: OutputType<A, OutputServices, Output>
     readonly resolve: (parent: Parent, args: DecodedArguments<Args>) => Effect.Effect<A, E, R>
   }
   & ({} extends Args ? unknown : { readonly args: Args })
@@ -67,19 +91,19 @@ export type FieldOptions<Parent, Args extends Arguments, A, OutputServices, E, R
  * that starts in the resolver. Interrupting the request itself is not an error
  * of the field.
  */
-export function field<A, OutputServices, E, R = never, Parent = unknown, Args extends Arguments = {}>(
-  options: FieldOptions<Parent, Args, A, OutputServices, E, R> & { readonly errors: ErrorPolicy<NoInfer<E>> }
-): Field<Parent, R | OutputServices>
-export function field<A, OutputServices, R = never, Parent = unknown, Args extends Arguments = {}>(
-  options: FieldOptions<Parent, Args, A, OutputServices, never, R>
-): Field<Parent, R | OutputServices>
+export function field<A, OutputServices, E, R = never, Parent = unknown, Args extends Arguments = {}, Output = unknown>(
+  options: FieldOptions<Parent, Args, A, OutputServices, E, R, Output> & { readonly errors: ErrorPolicy<NoInfer<E>> }
+): Field<Parent, R | OutputServices, FieldShape<Output, Args>>
+export function field<A, OutputServices, R = never, Parent = unknown, Args extends Arguments = {}, Output = unknown>(
+  options: FieldOptions<Parent, Args, A, OutputServices, never, R, Output>
+): Field<Parent, R | OutputServices, FieldShape<Output, Args>>
 export function field<A, OutputServices, E, R, Parent, Args extends Arguments = {}>(
   { args, errors, output, resolve }: FieldOptions<Parent, Args, A, OutputServices, E, R> & { readonly errors?: ErrorPolicy<E> }
 ): Field<Parent, R | OutputServices> {
   const expose = errors === mask ? undefined : errors
   return {
     [definition]: {
-      args: new Map(declaredIn(args ?? {})),
+      args: readArguments(args),
       output: output?.[definition],
       // The executor decodes each argument with the type declared here, which TypeScript cannot follow.
       resolve: (parent, decoded, report) =>
@@ -89,10 +113,10 @@ export function field<A, OutputServices, E, R, Parent, Args extends Arguments = 
 }
 
 /** A field that reads the property `key` of its parent. */
-export const property = <const K extends string, A, R>(
+export const property = <const K extends string, A, R, Output = unknown>(
   key: K & LiteralKey<K>,
-  output: OutputType<A, R>
-): Field<{ readonly [P in K]: A }, R> => ({
+  output: OutputType<A, R, Output>
+): Field<{ readonly [P in K]: A }, R, FieldShape<Output, {}>> => ({
   [definition]: {
     args: new Map<string, never>(),
     output: output?.[definition],

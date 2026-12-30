@@ -189,5 +189,221 @@
         "Query.a"
       ]
     }
+  },
+  {
+    "id": "schema.interface.covariant",
+    "schema": "type Query { q: Int a: A } interface I { a: [I] n: Int } type A implements I { a: [A!]! n(more: Int): Int! }",
+    "root": {
+      "q": 1
+    },
+    "document": "{ q }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "q": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.q"
+      ]
+    }
+  },
+  {
+    "id": "schema.interface.hierarchy",
+    "schema": "type Query { q: Int a: A } interface J implements I { a: Int b: Int } interface I { a: Int } type A implements I & J { a: Int b: Int }",
+    "root": {
+      "q": 1
+    },
+    "document": "{ q }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "q": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.q"
+      ]
+    }
+  },
+  {
+    "id": "schema.interface.optionalArgumentWithDefault",
+    "schema": "type Query { q: Int a: A } interface I { a: Int } type A implements I { a(x: Int! = 1): Int }",
+    "root": {
+      "q": 1
+    },
+    "document": "{ q }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "q": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.q"
+      ]
+    }
+  },
+  {
+    "id": "schema.interface.unionMember",
+    "schema": "type Query { q: Int a: A } interface I { u: U } union U = A | B type A implements I { u: B } type B { x: Int }",
+    "root": {
+      "q": 1
+    },
+    "document": "{ q }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "q": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.q"
+      ]
+    }
+  },
+  {
+    "id": "schema.interface.missingField",
+    "schema": "type Query { q: Int a: A } interface I { a: Int b: Int } type A implements I { a: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.interface.wrongFieldType",
+    "schema": "type Query { q: Int a: A } interface I { a: Int } type A implements I { a: String }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.interface.nullableForNonNull",
+    "schema": "type Query { q: Int a: A } interface I { a: Int! } type A implements I { a: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.interface.missingArgument",
+    "schema": "type Query { q: Int a: A } interface I { a(x: Int): Int } type A implements I { a: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.interface.wrongArgumentType",
+    "schema": "type Query { q: Int a: A } interface I { a(x: Int): Int } type A implements I { a(x: Int!): Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.interface.extraRequiredArgument",
+    "schema": "type Query { q: Int a: A } interface I { a: Int } type A implements I { a(x: Int!): Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.interface.missingParent",
+    "schema": "type Query { q: Int a: A } interface I { a: Int } interface J implements I { a: Int } type A implements J { a: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.interface.twice",
+    "schema": "type Query { q: Int a: A } interface I { a: Int } type A implements I & I { a: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.interface.circle",
+    "schema": "type Query { q: Int a: A } interface I implements J { a: Int } interface J implements I { a: Int } type A implements I & J { a: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.interface.objectInterface",
+    "schema": "type Query { q: Int a: A } type I { a: Int } type A implements I { a: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.interface.withoutFields",
+    "schema": "type Query { q: Int i: I } interface I",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.object.withoutFields",
+    "schema": "type Query { q: Int a: A } type A",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.union.member.interface",
+    "schema": "type Query { q: Int u: U } interface I { a: Int } union U = I",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.union.member.twice",
+    "schema": "type Query { q: Int u: U } type A { a: Int } union U = A | A",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.argument.interface",
+    "schema": "type Query { q(i: I): Int } interface I { a: Int } type A implements I { a: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "schema.field.inputObject",
+    "schema": "type Query { q: I } input I { a: Int }",
+    "expected": {
+      "phase": "schema",
+      "errors": [],
+      "calls": []
+    }
   }
 ]
