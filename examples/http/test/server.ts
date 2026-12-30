@@ -4,16 +4,18 @@ import { HttpRouter, HttpServer, type HttpServerRequest } from "effect/http"
 import { connect } from "node:net"
 import { viewerFromHeader } from "../src/app.ts"
 import { graphqlRoute, type RouteOptions } from "../src/route.ts"
-import { schema, type Viewer } from "../src/schema.ts"
+import { schema, UserLoader, type Viewer } from "../src/schema.ts"
 import { type User, Users } from "../src/users.ts"
 
-export const ada: User = { id: "1", name: "Ada", email: "ada@example.com" }
-export const grace: User = { id: "2", name: "Grace", email: "grace@example.com" }
+export const ada: User = { id: "1", name: "Ada", email: "ada@example.com", buddyId: "2" }
+export const grace: User = { id: "2", name: "Grace", email: "grace@example.com", buddyId: "1" }
 
 /** What the server did, seen from outside the route. */
 export class Activity extends Context.Service<Activity, {
   /** How often a resolver asked for users. Every query in these tests that may not run would do that. */
   readonly reads: Ref.Ref<number>
+  /** The ids that each read by id asked for. */
+  readonly ids: Ref.Ref<ReadonlyArray<ReadonlyArray<string>>>
   readonly applicationLayers: Ref.Ref<number>
   readonly requestLayers: Ref.Ref<number>
   /** Has one entry for each request layer that was released. */
@@ -22,6 +24,7 @@ export class Activity extends Context.Service<Activity, {
   static readonly layer = Layer.effect(Activity, Effect.gen(function*() {
     return {
       reads: yield* Ref.make(0),
+      ids: yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]),
       applicationLayers: yield* Ref.make(0),
       requestLayers: yield* Ref.make(0),
       released: yield* Queue.unbounded<"released">()
@@ -37,16 +40,25 @@ interface ServerOptions extends Pick<RouteOptions<never, never>, "maxBodySize"> 
 /** The same schema and route as the application, with another backend. */
 const serve = ({ maxBodySize, onRead = Effect.void }: ServerOptions) => {
   const users = Layer.effect(Users, Effect.gen(function*() {
-    const { applicationLayers, reads } = yield* Activity
+    const { applicationLayers, ids, reads } = yield* Activity
     yield* Ref.update(applicationLayers, (count) => count + 1)
     const read = Effect.andThen(Ref.update(reads, (count) => count + 1), onRead)
+    const stored = yield* Ref.make([ada, grace])
     return {
-      all: Effect.as(read, [ada, grace]),
-      find: (id: string) => Effect.as(read, [ada, grace].find((user) => user.id === id) ?? null)
+      all: Effect.andThen(read, Ref.get(stored)),
+      // Returns the users in another order than that of the ids, as a database may.
+      findMany: (wanted: ReadonlyArray<string>) =>
+        Ref.update(ids, (all) => [...all, wanted]).pipe(
+          Effect.andThen(read),
+          Effect.andThen(Ref.get(stored)),
+          Effect.map((all) => all.filter(({ id }) => wanted.includes(id)))
+        ),
+      rename: (id: string, name: string) => Ref.update(stored, (all) => all.map((user) => user.id === id ? { ...user, name } : user))
     }
   }))
-  const request: Layer.Layer<Viewer, never, Activity | HttpServerRequest.HttpServerRequest> = Layer.merge(
+  const request: Layer.Layer<Viewer | UserLoader, never, Activity | Users | HttpServerRequest.HttpServerRequest> = Layer.mergeAll(
     viewerFromHeader,
+    UserLoader.layer,
     Layer.effectDiscard(Effect.gen(function*() {
       const { released, requestLayers } = yield* Activity
       yield* Effect.acquireRelease(Ref.update(requestLayers, (count) => count + 1), () => Queue.offer(released, "released"))

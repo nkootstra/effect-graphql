@@ -177,6 +177,34 @@ describe("a body with a limit", () => {
     }).pipe(withServer()))
 })
 
+describe("the users of a request", () => {
+  const ids = Effect.flatMap(Activity, (activity) => Ref.get(activity.ids))
+
+  it.effect("are read together, and again for the next request", () =>
+    Effect.gen(function*() {
+      const query = "{ users { buddy { name } } }"
+      const buddies = { data: { users: [{ buddy: { name: "Grace" } }, { buddy: { name: "Ada" } }] } }
+
+      expect(yield* send({ query }, json)).toMatchObject({ status: 200, body: buddies })
+      expect(yield* ids).toEqual([["2", "1"]])
+      expect(yield* send({ query }, json)).toMatchObject({ status: 200, body: buddies })
+      expect(yield* ids).toEqual([["2", "1"], ["2", "1"]])
+    }).pipe(withServer()))
+
+  it.effect("have their new name after a mutation, also for a field that read the old one before", () =>
+    Effect.gen(function*() {
+      const rename = `mutation { a: renameUser(id: 2, name: "G") { name } b: renameUser(id: 1, name: "Ada L") { name buddy { buddy { name } } } c: renameUser(id: 1, name: "Ada K") { name } }`
+
+      const { body, status } = yield* send({ query: rename }, { ...json, "x-user-id": "1" })
+      expect(status).toBe(294)
+      expect(body).toEqual({
+        data: { a: null, b: { name: "Ada L", buddy: { buddy: { name: "Ada L" } } }, c: { name: "Ada K" } },
+        errors: [{ message: "Users can only rename themselves", path: ["a"], locations: [{ line: 1, column: 12 }] }]
+      })
+      expect(yield* send({ query: users }, json)).toMatchObject({ body: { data: { users: [{ name: "Ada K" }, { name: "Grace" }] } } })
+    }).pipe(withServer()))
+})
+
 describe("the services of a request", () => {
   it.effect("are built and released for each request, and those of the application once", () =>
     Effect.gen(function*() {
