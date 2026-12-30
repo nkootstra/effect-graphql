@@ -293,6 +293,9 @@ describe("options", () => {
     ["errors 0", { limits: { errors: 0 } }, "options.limits.errors: is not a whole number of at least 1"],
     ["inputs 0", { limits: { inputs: 0 } }, "options.limits.inputs: is not a whole number of at least 1"],
     ["selections 0", { limits: { selections: 0 } }, "options.limits.selections: is not a whole number of at least 1"],
+    ["work 0", { limits: { work: 0 } }, "options.limits.work: is not a whole number of at least 1"],
+    ["work NaN", { limits: { work: Number.NaN } }, "options.limits.work: is not a whole number of at least 1"],
+    ["listSize 0", { limits: { listSize: 0 } }, "options.limits.listSize: is not a whole number of at least 1"],
     ["depth 0", { limits: { depth: 0 } }, "options.limits.depth: is not a whole number from 1 to 256"],
     ["depth 257", { limits: { depth: 257 } }, "options.limits.depth: is not a whole number from 1 to 256"]
   ])("refuse %s", ([, options, message]) =>
@@ -324,7 +327,7 @@ describe("options", () => {
 
   it.effect("keep their default where they are undefined, as an environment variable may be", () =>
     Effect.gen(function*() {
-      const none = { bytes: undefined, tokens: undefined, depth: undefined, inputs: undefined, errors: undefined }
+      const none = { bytes: undefined, tokens: undefined, depth: undefined, inputs: undefined, work: undefined, listSize: undefined, errors: undefined }
       const schema = yield* Gql.compile(echoing, { concurrency: undefined, limits: none })
       const refusal = Effect.fn(function*(document: string) {
         const { errors = [] } = yield* Gql.execute(schema, { document })
@@ -336,7 +339,7 @@ describe("options", () => {
       expect(yield* refusal(`{ ${"missing ".repeat(101)} }`)).toBe("The document has more than 100 errors")
       expect(yield* Gql.compile(echoing, { limits: undefined })).toBeDefined()
 
-      expect(schema[settings].limits.inputs).toBe(1_000_000)
+      expect(schema[settings].limits).toMatchObject({ inputs: 1_000_000, work: 100_000, listSize: 10 })
     }))
 
   it.effect("refuse a default that has more values than a whole request may have", () =>
@@ -379,7 +382,7 @@ describe("depth", () => {
 
   it.effect("runs a query at the deepest level that can be configured, and refuses one level more", () =>
     Effect.gen(function*() {
-      const schema = yield* Gql.compile(deep, { limits: { depth: 256 } })
+      const schema = yield* Gql.compile(deep, { limits: { depth: 256, work: Number.MAX_SAFE_INTEGER } })
       const { data, errors } = yield* Gql.execute(schema, { document: nested(256) })
       expect(errors).toBeUndefined()
       expect(JSON.stringify(data)).toBe(`{"node":${`{"next":[[[[`.repeat(254)}{}${"]]]]}".repeat(254)}}`)
@@ -391,7 +394,7 @@ describe("depth", () => {
 
   it.effect("does not matter to a failure or an interruption at the deepest level", () =>
     Effect.gen(function*() {
-      const schema = yield* Gql.compile(deep, { limits: { depth: 256 } })
+      const schema = yield* Gql.compile(deep, { limits: { depth: 256, work: Number.MAX_SAFE_INTEGER } })
       const { data, errors } = yield* Gql.execute(schema, { document: nested(256, "fails") })
       expect(data).toEqual({ node: null })
       expect(errors?.map(({ message, path }) => [message, path?.length])).toEqual([["no", 1 + 254 * 5 + 1]])

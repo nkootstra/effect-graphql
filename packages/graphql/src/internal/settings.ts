@@ -25,6 +25,14 @@ export interface CompileOptions {
      * that the operations use through fragments have the same limit of their own. The default is 10,000.
      */
     readonly selections?: number | undefined
+    /**
+     * How much work one request may take: 100,000 by default. Each field of an object and each item of a list counts
+     * as one, and once more for each 100 characters of its key or text. A request that would need more if each list
+     * had `listSize` items is refused before a resolver runs. One that does need more is stopped.
+     */
+    readonly work?: number | undefined
+    /** How many items a list is expected to have, for the work that is known before a request runs. The default is 10. */
+    readonly listSize?: number | undefined
     /** How many errors a response reports about its document or variables: 100 by default. One more entry then says that there are more. */
     readonly errors?: number | undefined
   } | undefined
@@ -35,10 +43,12 @@ export interface Settings {
   readonly limits: DocumentLimits & {
     /** How many values the arguments and the defaults of one request may have, when those of each object count. */
     readonly inputs: number
+    readonly work: number
+    readonly listSize: number
   }
 }
 
-const defaults: Settings = { concurrency: 16, limits: { bytes: 131_072, tokens: 10_000, depth: 64, inputs: 1_000_000, selections: 10_000, errors: 100 } }
+const defaults: Settings = { concurrency: 16, limits: { bytes: 131_072, tokens: 10_000, depth: 64, inputs: 1_000_000, selections: 10_000, work: 100_000, listSize: 10, errors: 100 } }
 
 export const checkOptions = (
   { concurrency = defaults.concurrency, limits = {} }: CompileOptions
@@ -48,8 +58,10 @@ export const checkOptions = (
     depth = defaults.limits.depth,
     errors = defaults.limits.errors,
     inputs = defaults.limits.inputs,
+    listSize = defaults.limits.listSize,
     selections = defaults.limits.selections,
-    tokens = defaults.limits.tokens
+    tokens = defaults.limits.tokens,
+    work = defaults.limits.work
   } = limits
   const checks: ReadonlyArray<readonly [name: string, value: number, maximum?: number]> = [
     ["concurrency", concurrency],
@@ -58,10 +70,12 @@ export const checkOptions = (
     ["limits.depth", depth, maximumDepth],
     ["limits.inputs", inputs],
     ["limits.selections", selections],
+    ["limits.work", work],
+    ["limits.listSize", listSize],
     ["limits.errors", errors]
   ]
   return {
-    settings: { concurrency, limits: { bytes, tokens, depth, inputs, selections, errors } },
+    settings: { concurrency, limits: { bytes, tokens, depth, inputs, selections, work, listSize, errors } },
     diagnostics: checks.flatMap(([name, value, maximum = Number.MAX_SAFE_INTEGER]) =>
       Number.isSafeInteger(value) && value >= 1 && value <= maximum ? [] : [{
         path: `options.${name}`,

@@ -98,6 +98,8 @@ Gql.compile(api, {
     depth: 64, // of selection sets, lists and input objects inside each other with fragments in place, and inside each variable without what your own scalars contain; at most 256
     selections: 10_000, // of all operations, and of the fragments and variables that these use, counting those of a fragment again for each place in the document that uses it
     inputs: 1_000_000, // values in the arguments of a request, counted again for each object that a field is read from, and for each copy of a default
+    work: 100_000, // fields and items of lists in the response, see below
+    listSize: 10, // items that a list is expected to have before the request runs
     errors: 100 // that a response reports about the document or its variables, before it says that there are more
   }
 })
@@ -109,9 +111,20 @@ A field reads its arguments again for each object, so that a resolver that chang
 
 Fields with the same key are compared again for each object type that they can be on. A document may need ten times `selections` of these comparisons. A valid one can go over that when it has fragments on many types, together with very many selections of the interface or with more such fragments inside each other.
 
-The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. Limit the size of a request before you run it. Resolvers that use the same variable can get the same object, so do not change it.
+### Work
 
-Nothing limits the size of a response yet, so do not let clients that you do not trust send their own queries. Lists inside lists multiply, and a small query can then ask for very much work. Lists of an interface or a union cost the most: selections for one of the types make the library plan again for each combination of types, so the work can grow to the objects in the response times the selections in the document. A document of 41 KB with 11 levels of such lists took over 2 seconds of processor time. A request keeps at most 50,000 selections of these plans, or one that is larger, drops the oldest and plans them again when it needs them. The objects that are not finished use at most as many at each depth. Others wait, so such a query can run fewer resolvers at once than `concurrency` allows. A large request does give other requests a turn while it runs, and stops at an interruption, so a deadline with `Effect.timeout` works. Such a request is therefore not synchronous, also when all its resolvers are: `Effect.runSync` works for small ones only.
+A small query can ask for very much, because lists inside lists multiply. `work` limits that. Each field of an object counts as one and each item of a list as one, and both count once more for each 100 characters of the key or the text. The library checks it twice:
+
+- **Before anything runs, by an estimate.** It takes `listSize` items for each list, after the variables decide what `@skip` and `@include` leave out. So `{ users { name } }` counts as 21: `users`, 10 items and 10 names. Fields that merge and fragments for different types all count, so the estimate can be too high for these. A fragment, and a selection that is left out, count as one. A request over the limit gives `errors` without `data`, and no resolver has run.
+- **While it runs, by what resolvers return.** This also counts the values inside your own scalars, where a text counts once more for each 1,000 characters, and an error with its path and the places of its field. For the first object of each type in a place, it counts the selections that the library reads there, if these are more than the fields. The estimate knows nothing of errors, long texts and objects or lists inside your own scalars. A response without these, and with lists of at most `listSize` items, never needs more than the estimate. A request that goes over the limit is stopped. The resolvers that still run are interrupted, and the client gets `data: null` and an error that says so.
+
+A mutation that is stopped has done the writes that ended before that, and nothing undoes them. Its error says that too. The write that runs is interrupted, unless it uses `Effect.uninterruptible`.
+
+Set `listSize` to what your lists usually have at most, and `work` to what your largest real query needs. The query that tools such as GraphiQL send to read the schema has an estimate of about 56,000, and really needs about 12 for each field of your schema, 10 more for each argument, and up to 5 more for each list or `nonNull` around a type. Raise `work` for a schema with more than a few thousand fields. To turn the limit off for clients that you trust, use `Number.MAX_SAFE_INTEGER`.
+
+The limits do not cover what your resolvers do, or the size of the variables before `execute` gets them. Limit the size of a request before you read it. Resolvers that use the same variable can get the same object, so do not change it.
+
+A request gives others a turn while it runs, and stops at an interruption, so a deadline with `Effect.timeout` works. A large request is therefore not synchronous, also when all its resolvers are: `Effect.runSync` works for small ones only. Lists of an interface or a union cost the most, because selections for one of the types make the library plan again for each combination of types. A request keeps at most 50,000 selections of these plans, or one that is larger, drops the oldest and plans them again when it needs them. The objects that are not finished use at most as many at each depth. Others wait, so such a query can run fewer resolvers at once than `concurrency` allows.
 
 ## Mutations
 
@@ -388,7 +401,7 @@ const user = Gql.field({
 
 Every client can read the schema with `__schema` and `__type`, as tools such as GraphiQL do. It has what you declare: names, types, descriptions, defaults and deprecations. It has the names of the values of an enum, but not what your code uses for them. It has no other fields of your domain, and no directives that you apply. It is not a place to hide a field: protect data in the resolver.
 
-A query can nest two lists of the schema, such as the fields of the type of each field. A short query can so ask for as many values as the square of the number of fields, and aliases and fragments multiply that. No limit bounds this yet, as for other responses. Each `includeDeprecated` counts as one value for `inputs`, also when a query leaves it out, so a low limit can make tools fail on a large schema.
+A query can nest two lists of the schema, such as the fields of the type of each field. A short query can so ask for as many values as the square of the number of fields, and aliases and fragments multiply that. `limits.work` bounds this, as for other responses. Each `includeDeprecated` counts as one value for `inputs`, also when a query leaves it out, so a low limit can make tools fail on a large schema.
 
 A default has to fit in the GraphQL language, in at most 1,000,000 characters. When a scalar of your own has a `literal` function, that has to read the default as the same value. `compile` checks both.
 
