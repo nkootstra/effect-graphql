@@ -10,6 +10,7 @@ import {
   type OutputDefinition,
   type ScalarDefinition
 } from "./definition.ts"
+import { builtInScalars } from "./scalars.ts"
 
 export interface Diagnostic {
   /** The declaration that is wrong, such as `User.name` or `User.name(first:)`. */
@@ -41,10 +42,8 @@ export interface ObjectPlan<out R> {
 /** Every named type that the schema reaches, by name. */
 export type Registry<R> = ReadonlyMap<string, ObjectPlan<R> | ScalarDefinition>
 
-const builtInScalars = new Set(["Int", "Float", "String", "Boolean", "ID"])
-
 /** The type inside the lists and the `nonNull`s, or undefined for what is not a type. Code without types can declare that. */
-const namedType = <R>(type: OutputDefinition<R> | InputDefinition | undefined): NamedDefinition<R> | undefined => {
+export const namedType = <R>(type: OutputDefinition<R> | InputDefinition | undefined): NamedDefinition<R> | undefined => {
   let current = type
   let isNonNull = false
   while (current?.kind === "NonNull" || current?.kind === "List") {
