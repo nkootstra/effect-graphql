@@ -9,7 +9,7 @@ import {
 } from "./definition.ts"
 import { toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
-import { recordOf } from "./record.ts"
+import { argumentsOf, recordOf } from "./record.ts"
 
 export type ResponseValue = null | string | number | boolean | ReadonlyArray<ResponseValue> | ResponseMap
 export interface ResponseMap {
@@ -122,7 +122,7 @@ export const execute = Effect.fnUntraced(function*<R>(
           decoded.push([name, value])
         }
       }
-      return recordOf(decoded)
+      return argumentsOf(field.args.keys(), decoded)
     })
 
   /** Reads a part of a value that a resolver returned. That can run code of the application, such as a getter. */
@@ -145,7 +145,8 @@ export const execute = Effect.fnUntraced(function*<R>(
           ))
       case "List":
         return Effect.flatMap(
-          read(() => Arr.isArray(value) ? { list: value, indexes: [...value.keys()] } : undefined, position),
+          // Counts to the length, because a value may have its own `keys` or iterator.
+          read(() => Arr.isArray(value) ? { list: value, indexes: Array.from({ length: value.length }, (_, index) => index) } : undefined, position),
           (found) =>
             found === undefined
               ? fail(position, "The value of this field is not a list")
