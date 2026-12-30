@@ -290,6 +290,48 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
       expect(yield* received({ x: Gql.nonNull(Empty) }, `{ echo(x: "") }`)).toEqual(["1:11 This is not a valid value of type \"Empty!\""])
     }))
 
+  it.effect("gives each use of a default its own copy", () =>
+    Effect.gen(function*() {
+      const start = { n: 1, list: [{ n: 1 }] }
+      const count = Gql.field({
+        args: { any: Gql.withDefault(Any, start) },
+        output: Gql.String,
+        resolve: (_, { any }) =>
+          Effect.sync(() => {
+            const text = JSON.stringify(any)
+            const own = any as unknown as { n: number; list: Array<{ n: number }> }
+            own.n += 100
+            own.list.push({ n: 2 })
+            return text
+          })
+      })
+      const schema = yield* Gql.compile(Gql.schema({ query: { count } }))
+      start.n = 42
+      const text = `{"n":1,"list":[{"n":1}]}`
+      expect(yield* Gql.execute(schema, { document: "{ a: count b: count }" })).toEqual({ data: { a: text, b: text } })
+      expect(yield* Gql.execute(schema, { document: "{ count }" })).toEqual({ data: { count: text } })
+      expect(start).toEqual({ n: 42, list: [{ n: 1 }] })
+    }))
+
+  it.effect("does not read a variable for each literal that uses it, apart from what the codec reads", () =>
+    Effect.gen(function*() {
+      const Blind = Gql.scalar("Blind", { codec: Schema.Any as Schema.Codec<Schema.Json> })
+      const readsOf = (uses: number) =>
+        Effect.gen(function*() {
+          let reads = 0
+          const big = { get a() {
+            reads++
+            return 1
+          } }
+          const field = Gql.field({ args: { x: Blind }, output: Gql.Boolean, resolve: () => Effect.succeed(true) })
+          const schema = yield* Gql.compile(Gql.schema({ query: { field } }))
+          const document = `query ($x: Blind) { field(x: [${"$x ".repeat(uses)}]) }`
+          expect(yield* Gql.execute(schema, { document, variables: { x: big } })).toEqual({ data: { field: true } })
+          return reads
+        })
+      expect(yield* readsOf(100)).toBe(yield* readsOf(1))
+    }))
+
   it.effect("with a default that it does not decode again fails compilation, or else only the field", () =>
     Effect.gen(function*() {
       expect(yield* problems({ x: Gql.withDefault(Limited(0), "a") })).toEqual(["Query.echo(x:): has a default that is not a valid Limited"])

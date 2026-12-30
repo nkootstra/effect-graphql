@@ -11,6 +11,7 @@ import { toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
 import { argumentsOf, recordOf } from "./record.ts"
 import type { FieldPlan } from "./registry.ts"
+import { copyJson } from "./scalars.ts"
 
 export type ResponseValue = null | string | number | boolean | ReadonlyArray<ResponseValue> | ResponseMap
 export interface ResponseMap {
@@ -142,7 +143,7 @@ export const execute = Effect.fnUntraced(function*<R>(
           decoded.push([name, value])
         } else if (defaultInput !== undefined) {
           // Compilation decoded it once, but a codec of the application may change its mind.
-          decoded.push([name, yield* Effect.catch(decodeInput(type, defaultInput.value), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`))])
+          decoded.push([name, yield* Effect.catch(decodeInput(type, copyJson(defaultInput.value)), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`))])
         } else if (type.kind === "NonNull") return yield* fail(position, `Argument "${name}" is required`)
       }
       return argumentsOf(field.args.keys(), decoded)

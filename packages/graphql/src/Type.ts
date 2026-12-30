@@ -119,16 +119,20 @@ export interface ScalarOptions<A, E extends Schema.Json> {
  * A scalar of your own. Resolvers and arguments have values of `A`, and clients
  * see what `codec` encodes. A value that the codec refuses is an error of the
  * request when a client sent it, and a masked error of the field when a
- * resolver returned it.
+ * resolver returned it. A literal with a variable inside is only complete when
+ * the operation runs, and is an error of the field when the codec refuses it.
  */
 export const scalar = <A, E extends Schema.Json>(name: string, options: ScalarOptions<A, E>): ScalarType<A> =>
   scalarType(scalars.customScalar(name, options.codec, options.literal))
+
+/** The values of a record. For a union of records it has those of every member, and `V[keyof V]` only has what they share. */
+type ValueOf<V> = V extends unknown ? V[keyof V] : never
 
 /**
  * An enum. Its keys are the names that clients see, and its values are what
  * resolvers return and receive. Two names cannot have the same value.
  */
-const enumType = <const V extends Readonly<Record<string, string | number | boolean>>>(name: string, values: V): EnumType<V[keyof V]> => ({
+const enumType = <const V extends Readonly<Record<string, string | number | boolean>>>(name: string, values: V): EnumType<ValueOf<V>> => ({
   [definition]: enumDefinition(name, values)
 })
 

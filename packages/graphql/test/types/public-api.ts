@@ -269,6 +269,8 @@ Gql.object("A", Schema.Struct({ role: Schema.Literals(["admin", 0]) }), { a: Gql
 // @ts-expect-error The enum has no value for every role of the domain.
 Gql.object("A", Schema.Struct({ role: Schema.Literals(["admin", "owner"]) }), { a: Gql.property("role", Gql.nonNull(Role)) })
 accept(Gql.enum("E", { A: 1 }))
+declare const eitherValues: { readonly A: "a"; readonly B: 2 } | { readonly A: "a"; readonly C: false }
+is<Gql.EnumType<"a" | 2 | false>>()(Gql.enum("Either", eitherValues), true)
 // @ts-expect-error A value is a string, a number or a boolean.
 accept(Gql.enum("E", { A: null }))
 

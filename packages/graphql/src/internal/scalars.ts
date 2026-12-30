@@ -68,8 +68,11 @@ export const builtInScalars: ReadonlyMap<string, ScalarDefinition> = new Map(
 
 export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScalar as Int, StringScalar as String }
 
+/** A copy, so that a change to one of the two does not reach the other. */
+export const copyJson = (json: unknown): unknown => typeof json === "object" ? structuredClone(json) : json
+
 /** The JSON that a literal looks like. An enum value looks like none, and neither does an integer that a JavaScript number would round. */
-const jsonOf = (literal: Literal): Schema.Json | undefined => {
+const jsonOf = (literal: Literal): unknown => {
   switch (literal.kind) {
     case "Null":
       return null
@@ -84,9 +87,10 @@ const jsonOf = (literal: Literal): Schema.Json | undefined => {
     case "Enum":
       return undefined
     case "Variable":
-      return isJson(literal.value) ? literal.value : undefined
+      // The codec checks it. Doing that here as well would read a large variable again for each use.
+      return literal.value
     case "List": {
-      const items: Array<Schema.Json> = []
+      const items: Array<unknown> = []
       for (const item of literal.items) {
         const json = jsonOf(item)
         if (json === undefined) return undefined
@@ -95,7 +99,7 @@ const jsonOf = (literal: Literal): Schema.Json | undefined => {
       return items
     }
     case "Object": {
-      const fields: Array<readonly [string, Schema.Json]> = []
+      const fields: Array<readonly [string, unknown]> = []
       for (const { name, value } of literal.fields) {
         const json = jsonOf(value)
         if (json === undefined) return undefined
@@ -115,7 +119,7 @@ const jsonOf = (literal: Literal): Schema.Json | undefined => {
 export const customScalar = <A, E extends Schema.Json>(
   name: string,
   codec: Schema.Codec<A, E>,
-  inputOf: (literal: Literal) => Schema.Json | undefined = jsonOf
+  inputOf: (literal: Literal) => unknown = jsonOf
 ): TypedScalar<A> => {
   // The client only learns that the value is wrong, so the log is the place to find a mistake in the codec.
   const refuse = (cause: Cause.Cause<unknown>) =>
@@ -133,7 +137,7 @@ export const customScalar = <A, E extends Schema.Json>(
       Effect.suspend(() => encode(value)).pipe(
         // Whether there is a value is not up to a scalar. The same holds for `decode`.
         Effect.filterOrFail((json): json is E => json !== null && isJson(json), () => "The codec did not return JSON"),
-        Effect.catchCause((cause) => Effect.fail(cause))
+        Effect.sandbox
       ),
     decode: (input) => Effect.catchCause(Effect.suspend(() => decode(input)), refuse),
     decodeLiteral: (literal) =>
