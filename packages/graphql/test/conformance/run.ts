@@ -7,17 +7,18 @@
 import { Effect, Logger, Result } from "effect"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { type ConformanceCase, type EngineReport, type Outcome, readResponse } from "../../../../test/conformance/outcome.ts"
+import { type EngineInput, type EngineReport, type Outcome, readResponse } from "../../../../test/conformance/outcome.ts"
+import { makeRecorder } from "../../../../test/conformance/recorder.ts"
 import * as Gql from "../../src/index.ts"
 import { declareSchema, OutsideSubset } from "./sdl.ts"
 
 const messages = (errors: ReadonlyArray<{ readonly message: string }>): string => errors.map(({ message }) => message).join("\n")
 
 /** The outcome, or why the library cannot run the case: what it says about a feature, or what the schema needs. */
-const runCase = Effect.fn(function*({ document = "", id, operationName, root = {}, schema, variables }: ConformanceCase) {
-  const calls: Array<string> = []
+const runCase = Effect.fn(function*({ document = "", id, operationName, root = {}, schema, variables }: EngineInput) {
+  const recorder = makeRecorder()
   const declared = yield* Effect.result(Effect.try({
-    try: () => declareSchema(schema, root, (call) => calls.push(call)),
+    try: () => declareSchema(schema, root, recorder.onCall),
     catch: (error) => {
       // Anything else is a mistake in the case, and has to stop the run.
       if (!(error instanceof OutsideSubset)) throw error
@@ -30,6 +31,8 @@ const runCase = Effect.fn(function*({ document = "", id, operationName, root = {
   // Runs every document, also one that `prepare` refuses, to see that no resolver runs.
   const result = yield* Gql.execute(compiled, { document, operationName, variables })
   const response = readResponse(id, result)
+  const ran = recorder.take()
+  const { calls } = ran
   if (Result.isFailure(prepared)) {
     const { errors: refused, message, phase, unsupported } = prepared.failure
     if (calls.length > 0 || "data" in result || JSON.stringify(refused) !== JSON.stringify(result.errors)) {
@@ -39,19 +42,19 @@ const runCase = Effect.fn(function*({ document = "", id, operationName, root = {
     return Result.succeed<Outcome>({ phase: phase === "select" ? "request" : phase, reason: message, errors: response.errors, calls })
   }
   // A request that starts with the prepared operation has to do the same.
-  const ran = calls.splice(0)
   const again = yield* Gql.execute(compiled, { operation: prepared.success, variables })
-  if (JSON.stringify([again, calls]) !== JSON.stringify([result, ran])) {
-    return yield* Effect.die(new Error(`${id} gave ${JSON.stringify([result, ran])}, but its prepared operation ${JSON.stringify([again, calls])}`))
+  const both = [[result, ran], [again, recorder.take()]].map((each) => JSON.stringify(each))
+  if (both[0] !== both[1]) {
+    return yield* Effect.die(new Error(`${id} gave ${both[0]}, but its prepared operation ${both[1]}`))
   }
   return Result.succeed<Outcome>(
     "data" in response
-      ? { ...response, phase: "execute", calls }
+      ? { ...response, phase: "execute", ...ran }
       : { ...response, phase: "request", reason: messages(result.errors ?? []), calls }
   )
 })
 
-const cases = JSON.parse(readFileSync(0, "utf8")) as ReadonlyArray<ConformanceCase>
+const cases = JSON.parse(readFileSync(0, "utf8")) as ReadonlyArray<EngineInput>
 const outcomes: Record<string, Outcome> = {}
 const refused: Record<string, string> = {}
 for (const input of cases) {

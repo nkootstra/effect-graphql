@@ -19,7 +19,7 @@ The second command enables the commit message hook. If you already use local hoo
 | `pnpm run check:coverage` | Runs the conformance cases and compares them with the list of rules |
 | `pnpm run check:package` | Packs the library, inspects the archive and uses it from a new project. Needs the npm registry |
 | `pnpm run check` | Runs all of the above |
-| `pnpm run nightly` | Compares the pinned GraphQL.js with its newest commit. Needs the network, and is not part of `check` |
+| `pnpm run nightly` | Compares the library, the pinned GraphQL.js and its newest commit. Needs the network, and is not part of `check` |
 
 ## Commit messages
 
@@ -68,6 +68,8 @@ A test must fail when the behavior it names breaks. Break the code, see the test
 `test/conformance/coverage.json` lists every normative section of both specifications, the capability it belongs to, and its cases. `check:coverage` fails when a case has no section, did not run or was removed. It finds removed cases only when `BASE_SHA` names the commit to compare with, as in CI. To remove a rule or a case, add its ID and a reason to `retired`. A case runs with the library itself when its schema can be declared with the public API. If a case needs a feature that the library does not have, list it in `outside` with the error that names the feature. `check:coverage` then checks that the library refuses the document, or that the test adapter cannot declare the schema with the public API. A capability is `partial` when some of its cases pass, and `supported` only when each of its sections has a case and all of them pass. After a change, copy the printed table to [SUPPORT.md](SUPPORT.md).
 
 GraphQL.js is pinned as a second opinion. If it disagrees with a case, the specification decides. Record the difference in `test/conformance/reference/exceptions.json`, for one case and one version, with an owner and an expiry date. The exception also holds a digest of the case. When you edit that case, check that GraphQL.js still breaks the rule in it before you update the digest. The library itself gets no exceptions.
+
+`test/conformance/generated.ts` makes requests from a seed. They have no expected result, so the library and GraphQL.js have to agree about them, apart from what `agreement.ts` says that the specification leaves open. All locations of an execution error, the place of a syntax error and the wrong variables have to be the same too. That is stricter than the specification, so a new difference in them can also be a valid change upstream. The tests use a fixed seed and the nightly comparison a new one. When it finds a difference, decide from the specification who is right, and add a case to the corpus. The report has the command that repeats the comparison.
 
 Every night a workflow builds the newest GraphQL.js commit and runs the same cases with it. It does not block pull requests. To repeat a run, use the command in its report. It checks out the same commit of this repository and sets `UPSTREAM_SHA`. A difference is a reason to read the upstream change, not to change an expected result. When the run warns that a specification published a new edition, a maintainer opens an issue to review its changed rules, the cases, the migration and the compatibility.
 

@@ -61,6 +61,8 @@ export const controls: ReadonlyArray<{ readonly group: string; readonly title: s
   { group: "harness only: outcome comparison", title: "rejects a dropped alias" },
   { group: "harness only: outcome comparison", title: "tells null data from absent data" },
   { group: "harness only: a wrong fixture server is rejected", title: "mutates-on-get fails http.get.mutation" },
+  { group: "harness only: agreement of two engines", title: "rejects a null without an error, also when both engines do it" },
+  { group: "generated cases", title: "give the same result with the library and GraphQL.js" },
   { group: "native engine: rejected cases", title: "are not accepted for another reason" },
   { group: "harness only: engine selection", title: "does not fall back to the pinned package" },
   { group: "rejected cases", title: "are not accepted for another reason" },

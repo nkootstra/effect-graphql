@@ -4,8 +4,9 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { describe, expect, it, onTestFinished } from "vitest"
 import type { Coverage } from "../../scripts/conformance/coverage.ts"
+import { disagreements, outcomeProblems } from "./agreement.ts"
 import { loadCorpus } from "./corpus.ts"
-import { runReference } from "./engines.ts"
+import { runNative, runReference } from "./engines.ts"
 import {
   caseDigest,
   exceptionProblems,
@@ -15,7 +16,8 @@ import {
   loadReasons,
   type ReferenceException
 } from "./exceptions.ts"
-import { differences } from "./outcome.ts"
+import { generateCases } from "./generated.ts"
+import { differences, type Phase } from "./outcome.ts"
 
 /** Change this only in a reviewed update of the comparator. */
 const pinnedVersion = "17.2.0"
@@ -79,6 +81,72 @@ describe("rejected cases", () => {
     expect(hasExpectedReason("validation.leaf.selection", outcome, reasons)).toBe(false)
     const { reason: _, ...silent } = outcome
     expect(hasExpectedReason("validation.leaf.selection", silent, reasons)).toBe(false)
+  })
+})
+
+describe("generated cases", () => {
+  // Fixed, so that this test gives the same answer each time. The nightly run uses another seed each night.
+  const generated = generateCases(1, 1_500)
+  const [library, reference] = [runNative(generated), runReference(generated)]
+
+  it("give the same result with the library and GraphQL.js", () => {
+    const found = generated.flatMap(({ document, id, variables }) => {
+      const [native, js] = [library.outcomes[id], reference.outcomes[id]]
+      const problems = native === undefined || js === undefined ? [library.refused?.[id] ?? "did not run"]
+        : [...disagreements(native, js), ...outcomeProblems(native, js.complete), ...outcomeProblems(js, js.complete)]
+      return problems.length === 0 ? [] : [{ id, document, variables, problems }]
+    })
+    expect(found).toEqual([])
+  })
+
+  it("reach every phase, with and without errors", () => {
+    const outcomes = Object.values(reference.outcomes)
+    const count = (phase: Phase, failed: boolean) => outcomes.filter((outcome) => outcome.phase === phase && outcome.errors.length > 0 === failed).length
+    expect(count("parse", true)).toBeGreaterThan(100)
+    expect(count("validate", true)).toBeGreaterThan(100)
+    expect(count("request", true)).toBeGreaterThan(50)
+    expect(count("execute", true)).toBeGreaterThan(200)
+    expect(count("execute", false)).toBeGreaterThan(200)
+  })
+
+  it("come with every resolver and error that is possible, also those that an engine may leave out", () => {
+    const schema = "type Query { user: User count: Int! } type User { name: String! friends: [User]! }"
+    const root = { user: { name: null, friends: [{ name: "Ada" }, { name: { $error: "It failed" } }] }, count: 1 }
+    const { outcomes } = runReference([{ id: "one", schema, root, document: "{ count me: user { name friends { name } } }" }])
+    expect(outcomes["one"]).toMatchObject({ data: { count: 1, me: null } })
+    expect(outcomes["one"]?.complete).toEqual({
+      data: { count: 1, me: { name: null, friends: [{ name: "Ada" }, { name: null }] } },
+      needsError: [["me", "name"], ["me", "friends", 1, "name"]],
+      calls: [
+        { call: "Query.count", path: ["count"] },
+        { call: "Query.user", path: ["me"] },
+        { call: "User.name", path: ["me", "name"] },
+        { call: "User.friends", path: ["me", "friends"] },
+        { call: "User.name", path: ["me", "friends", 0, "name"] },
+        { call: "User.name", path: ["me", "friends", 1, "name"] }
+      ],
+      errors: [
+        { path: ["me", "name"], locations: [{ line: 1, column: 20 }], nulls: ["me"] },
+        { path: ["me", "friends", 1, "name"], locations: [{ line: 1, column: 35 }], nulls: ["me", "friends", 1] }
+      ]
+    })
+  })
+
+  it("say which nulls need an error, also where null is allowed", () => {
+    const schema = "type Query { thrown: String null: String leaf: Int items: [Int] echo(n: Int!): String }"
+    const root = { thrown: { $error: "It failed" }, leaf: "x", items: [null, "x", 1] }
+    const document = "query ($n: Int = 1) { thrown null leaf items echo(n: $n) }"
+    const { outcomes } = runReference([{ id: "one", schema, root, document, variables: { n: null } }])
+    expect(outcomes["one"]?.complete?.needsError).toEqual([["thrown"], ["leaf"], ["items", 1], ["echo"]])
+  })
+
+  it("have a list that is null inside a list", () => {
+    expect(generated.some(({ root }) => JSON.stringify(root?.["grid"]).includes("],null"))).toBe(true)
+  })
+
+  it("depend on the seed only", () => {
+    expect(generateCases(1, 20)).toEqual(generated.slice(0, 20))
+    expect(generateCases(2, 20).map(({ document }) => document)).not.toEqual(generated.slice(0, 20).map(({ document }) => document))
   })
 })
 

@@ -109,8 +109,10 @@ const readDocument = (text: string, limits: DocumentLimits): DocumentNode => {
       case "String":
         return { kind, offset, text: take().text }
       case "$":
+        expect("$")
+        // The token after it is read by now, so one that is not valid is the problem and not the variable.
         if (constant) throw new SyntaxProblem("A variable cannot be used here", offset)
-        return { kind: "Variable", offset, name: readVariable() }
+        return { kind: "Variable", offset, name: expect("Name").text }
       case "Name": {
         const { text: name } = take()
         if (name === "true" || name === "false") return { kind: "Boolean", offset, value: name === "true" }
