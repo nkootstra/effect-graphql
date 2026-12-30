@@ -34,7 +34,7 @@ const declare = (concurrency: number, options: {
   const A: Gql.ObjectType<Level, never, "Both"> = Gql.object("A", Level, () => ({ both, leaf, broken: Gql.field({ output: Gql.nonNull(Gql.Int), errors: Gql.mask, resolve: () => broken }) }), { implements: [Both] })
   const B: Gql.ObjectType<Level, never, "Both"> = Gql.object("B", Level, () => ({ both, leaf }), { implements: [Both] })
   const root = Gql.field({ output: Gql.list(Both), resolve: () => Effect.succeed([Gql.as(A, { depth: 1 }), Gql.as(B, { depth: 1 })]) })
-  return Gql.compile(Gql.schema({ query: { both: root }, types: [A, B] }), { concurrency, limits: { bytes: 10_000_000, tokens: 1_000_000, selections: 1_000_000 } })
+  return Gql.compile(Gql.schema({ query: { both: root }, types: [A, B] }), { concurrency, limits: { bytes: 10_000_000, tokens: 1_000_000, selections: 1_000_000, work: Number.MAX_SAFE_INTEGER } })
 }
 
 /** The result, or undefined when the request still runs after many turns. */

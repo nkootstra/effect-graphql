@@ -163,7 +163,7 @@ describe("a small document with a large response", () => {
       const listAt = (depth: number) => A === undefined || B === undefined ? null : [Gql.as(A, { depth }), Gql.as(B, { depth })]
       const below: Gql.Field<{ readonly depth: number }, never> = Gql.field({ output: Gql.list(Both), resolve: ({ depth }: { readonly depth: number }) => Effect.as(waits(depth), listAt(depth + 1)) })
       const both = Gql.field({ output: Gql.list(Both), resolve: () => Effect.sync(() => listAt(1)) })
-      const schema = yield* Gql.compile(Gql.schema({ query: { both }, types: A === undefined || B === undefined ? [] : [A, B] }), { concurrency: 10_000, limits: { selections: 100_000 } })
+      const schema = yield* Gql.compile(Gql.schema({ query: { both }, types: A === undefined || B === undefined ? [] : [A, B] }), { concurrency: 10_000, limits: { selections: 100_000, work: Number.MAX_SAFE_INTEGER } })
       const { data, errors } = yield* Gql.execute(schema, { document })
       expect(errors).toBeUndefined()
       expect(JSON.stringify(data).match(/"__typename"/g)?.length).toBeGreaterThan(256)
@@ -301,7 +301,7 @@ describe("a small document with a large response", () => {
       let resolved = 0
       const schema = yield* Gql.compile(declare(() => {
         resolved++
-      }))
+      }), { limits: { work: Number.MAX_SAFE_INTEGER } })
       yield* Gql.execute(schema, { document })
       const all = resolved
       resolved = 0
@@ -318,6 +318,24 @@ describe("a small document with a large response", () => {
       for (let turn = 0; turn < 10; turn++) yield* Effect.yieldNow
       expect(resolved).toBe(atInterruption)
       expect(resolved).toBeLessThan(all / 2)
+    }))
+
+  it.effect("is refused before it runs, or stopped when its lists are longer than expected", () =>
+    Effect.gen(function*() {
+      const document = combinationsOfTypes(11, 8_000)
+      expect(document.length).toBeLessThan(131_072)
+      let resolved = 0
+      const count = () => {
+        resolved++
+      }
+      const { data, errors } = yield* Gql.execute(yield* Gql.compile(declare(count)), { document })
+      expect([data, errors?.[0]?.message, resolved]).toEqual([undefined, "The operation can need more work than the limit of 100000, if each list has 10 items", 0])
+
+      const expectsOneItem = yield* Gql.compile(declare(count), { limits: { listSize: 1 } })
+      const stopped = yield* Gql.execute(expectsOneItem, { document })
+      expect(stopped).toEqual({ errors: [{ message: "The operation was stopped, because it needs more work than the limit of 100000" }], data: null })
+      // Every object at the end reads the 8,000 selections, and there are 4,096 of these objects.
+      expect(resolved).toBeLessThan(200)
     }))
 
   it.effect("finishes the objects of a list before it starts many more, so that they are not all in memory", () =>

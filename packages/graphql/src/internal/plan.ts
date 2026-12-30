@@ -11,6 +11,7 @@ import { type FieldPlan, isComposite, namedType, type ObjectPlan, type Registry,
 import { sizeOf, sizeOfName, sizeOfText } from "./scalars.ts"
 import { makeSharedPlans } from "./shared.ts"
 import { groupBy, responseKeyOf, variableType } from "./validation.ts"
+import { estimateWork } from "./work.ts"
 
 interface VariablePlan {
   readonly name: string
@@ -26,6 +27,10 @@ export interface OperationPlan extends Pick<Operation, "type"> {
   readonly locate: (offset: number) => Location
   /** Puts the variables in the arguments. */
   readonly bind: (values: VariableValues, budget: InputBudget) => ReadonlyArray<Selection>
+  /** Where the operation starts in the document. */
+  readonly offset: number
+  /** Estimates the work of the operation with these variables, if each list has as many items as the schema expects. */
+  readonly estimate: (values: VariableValues, listSize: number) => number
 }
 
 /** Expects an operation without violations. */
@@ -48,7 +53,13 @@ export const planOperation = <R>(
   // The fields of most operations do not depend on their variables, so these are collected once.
   const isFixed = ![operation, ...fragments.values()].some(({ selectionSet }) => hasCondition(selectionSet))
   const fixed = isFixed ? plan(noVariables) : undefined
-  return { type: operation.type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget) }
+  let estimated: number | undefined
+  const estimate = (values: VariableValues, listSize: number) => {
+    if (root?.kind !== "Object" || (isFixed && estimated !== undefined)) return estimated ?? 0
+    return estimated = estimateWork(operation.selectionSet, root, { fragments, listSize, types, reads: (selection) => isRead(selection, values, () => {}) })
+  }
+  const { offset, type } = operation
+  return { type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget), offset, estimate }
 }
 
 /** Whether a variable decides about a selection or one below it. */

@@ -131,5 +131,10 @@ export const execute = Effect.fn("GraphQL.execute")(function*<R>(
     }))
     return { errors: problems.length > errors.length ? [...errors, { message: `The request has more than ${limits.errors} errors` }] : errors }
   }
-  return yield* run(schema, { type: plan.type, selections: plan.bind(values, budget) }, { concurrency, inputs: budget })
+  // Written so that a limit that is not a number refuses everything, instead of nothing.
+  if (!(plan.estimate(values, limits.listSize) <= limits.work)) {
+    const message = `The operation can need more work than the limit of ${limits.work}, if each list has ${limits.listSize} items`
+    return { errors: [{ message, locations: [plan.locate(plan.offset)] }] }
+  }
+  return yield* run(schema, { type: plan.type, selections: plan.bind(values, budget) }, { concurrency, inputs: budget, work: limits.work })
 })

@@ -12,6 +12,7 @@ import { toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, recordOf } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
+import { workOfError, workOfField, workOfLeaf } from "./work.ts"
 
 export type ResponseValue = null | string | number | boolean | ReadonlyArray<ResponseValue> | ResponseMap
 export interface ResponseMap {
@@ -38,6 +39,8 @@ export interface ExecutionOptions {
   readonly concurrency: number
   /** Shared with the decoding of the variables and arguments of the same request. */
   readonly inputs: InputBudget
+  /** How much work the operation may need, as `limits.work` counts it. */
+  readonly work: number
 }
 
 /**
@@ -59,24 +62,15 @@ interface Position {
 const isPropagated = (reason: Cause.Reason<Propagated>) =>
   Cause.isFailReason(reason) || (Cause.isDieReason(reason) && reason.defect === propagated)
 
-/** Turns a failure into `null`. The response has its error already, and the log gets the defects of cancelled siblings. */
-const propagatedToNull = <A, R>(completion: Effect.Effect<A, Propagated, R>): Effect.Effect<A | null, never, R> =>
+/** Gives a failure to `next`. The response has its error already, and the log gets the defects of cancelled siblings. */
+const catchPropagated = <A, E, R>(completion: Effect.Effect<A, Propagated, R>, next: Effect.Effect<null, E>): Effect.Effect<A | null, E, R> =>
   Effect.catchCause(completion, (cause) => {
     const others = Cause.fromReasons<never>(
       cause.reasons.flatMap((reason) => Cause.isFailReason(reason) || isPropagated(reason) ? [] : [reason])
     )
     if (!cause.reasons.some(isPropagated)) return Effect.failCause(others)
-    return Effect.as(
-      Cause.hasDies(others) ? Effect.logError("A cancelled GraphQL field failed to clean up", others) : Effect.void,
-      null
-    )
+    return Effect.andThen(Cause.hasDies(others) ? Effect.logError("A cancelled GraphQL field failed to clean up", others) : Effect.void, next)
   })
-
-/** Turns a failure below a nullable type into `null`, and lets it pass a type that is not nullable. */
-const catchAtNullable = <R>(
-  type: OutputDefinition<R>,
-  completion: Effect.Effect<ResponseValue, Propagated, R>
-): Effect.Effect<ResponseValue, Propagated, R> => type.kind === "NonNull" ? completion : propagatedToNull(completion)
 
 /** After how much work of one request other requests, deadlines and interruptions get a turn, counted in selections, objects and items of lists. */
 const workPerTurn = 1_000
@@ -171,8 +165,24 @@ const run = Effect.fnUntraced(function*<R>(
   const permits = yield* Semaphore.make(options.concurrency)
   const errors: Array<ResponseError> = []
 
+  // Lists have as many items as resolvers return, so the work is counted when it comes. When it is too much,
+  // the failure does not stop at a nullable value but ends the whole request, and that interrupts all that still runs.
+  // Written so that a limit that is not a number refuses everything, instead of nothing.
+  let left = options.work
+  const isStopped = () => !(left >= 0)
+  const spend = (work: number): Effect.Effect<void, Propagated> => {
+    left -= work
+    return isStopped() ? Effect.fail<Propagated>(propagated) : Effect.void
+  }
+  const nullUnlessStopped = Effect.suspend(() => isStopped() ? Effect.fail<Propagated>(propagated) : Effect.succeed(null))
+  /** Turns a failure below a nullable type into `null`, and lets it pass a type that is not nullable. */
+  const catchAtNullable = (type: OutputDefinition<R>, completion: Effect.Effect<ResponseValue, Propagated, R>) =>
+    type.kind === "NonNull" ? completion : catchPropagated(completion, nullUnlessStopped)
+
   const record = ({ path, selection }: Position, places?: ReadonlyArray<Location>) => ({ message }: PublicError) => {
     const locations = places ?? selection.locations
+    left -= workOfError(message, path, locations?.length ?? 0)
+    if (isStopped()) return
     errors.push({ message, ...(path.length === 0 ? {} : { path }), ...(locations === undefined ? {} : { locations }) })
   }
 
@@ -223,29 +233,36 @@ const run = Effect.fnUntraced(function*<R>(
     switch (type.kind) {
       case "Scalar":
       case "Enum":
-        return Effect.catch(type.encode(value), (issue) =>
-          Effect.logError(`A resolver returned a value that is not a valid ${type.name}`, issue).pipe(
-            Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
-          ))
+        return Effect.matchEffect(type.encode(value), {
+          onFailure: (issue) =>
+            Effect.logError(`A resolver returned a value that is not a valid ${type.name}`, issue).pipe(
+              Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
+            ),
+          onSuccess: (json) => Effect.as(spend(workOfLeaf(json)), json)
+        })
       case "List":
         return Effect.flatMap(
           // Counts to the length, because a value may have its own `keys` or iterator.
-          read(() => Arr.isArray(value) ? { list: value, groups: groupsOf(value.length) } : undefined, position),
+          read(() => Arr.isArray(value) ? { list: value, length: value.length } : undefined, position),
           (found) => {
             if (found === undefined) return fail(position, "The value of this field is not a list")
+            const { length, list } = found
             // An object that selects more than this waits for a turn of its own.
             const counted = Math.min(1 + (position.selection.most?.() ?? 0), workTogether)
-            const completeItems = ({ length, start }: Group) =>
-              Effect.flatMap(takeTurn(position.path.length, length * counted), () => Effect.forEach(Array.from({ length }, (_, offset) => start + offset), (index) => {
+            const completeItems = (group: Group) =>
+              Effect.flatMap(takeTurn(position.path.length, group.length * counted), () => Effect.forEach(Array.from({ length: group.length }, (_, offset) => group.start + offset), (index) => {
                 const itemPosition = { ...position, path: [...position.path, index], counted }
-                return read((): unknown => found.list[index], itemPosition).pipe(
+                return read((): unknown => list[index], itemPosition).pipe(
                   Effect.flatMap((item) => completeUncaught(type.item, item, itemPosition)),
                   (completion) => catchAtNullable(type.item, completion)
                 )
               }, { concurrency: "unbounded" }))
-            const [only, ...others] = found.groups
-            return only !== undefined && others.length === 0 ? completeItems(only)
-              : Effect.map(Effect.forEach(found.groups, completeItems, { concurrency: "unbounded" }), Arr.flatten)
+            return Effect.flatMap(spend(length), () => {
+              const groups = groupsOf(length)
+              const [only, ...others] = groups
+              return only !== undefined && others.length === 0 ? completeItems(only)
+                : Effect.map(Effect.forEach(groups, completeItems, { concurrency: "unbounded" }), Arr.flatten)
+            })
           }
         )
       case "Object":
@@ -330,10 +347,16 @@ const run = Effect.fnUntraced(function*<R>(
     })
   const select = (typeName: string, { counted = 0, path, selection: { selections = () => [], unread = () => 0 } }: Position) =>
     Effect.suspend(() => {
-      const work = 1 + (unread(typeName) || selections(typeName).length) - counted
-      if (work > workTogether || (work > 0 && inTurn >= workPerTurn)) return Effect.map(takeTurn(path.length, work), () => selections(typeName))
+      const toRead = unread(typeName)
+      const work = 1 + (toRead || selections(typeName).length) - counted
+      const selected = Effect.flatMap(spend(toRead), () => {
+        const all = selections(typeName)
+        // Reading the selections of the document for the first time is work too, for which these fields then do not count again.
+        return Effect.as(spend(Math.max(0, all.reduce((sum, { responseKey }) => sum + workOfField(responseKey), 0) - toRead)), all)
+      })
+      if (work > workTogether || (work > 0 && inTurn >= workPerTurn)) return Effect.andThen(takeTurn(path.length, work), selected)
       inTurn += Math.max(work, 0)
-      return Effect.succeed(selections(typeName))
+      return selected
     })
 
   const executeSelections = (
@@ -359,11 +382,15 @@ const run = Effect.fnUntraced(function*<R>(
     return position.selection.using?.(typeName, work) ?? work
   }
 
-  const data = yield* propagatedToNull(executeSelections(
+  const data = yield* catchPropagated(executeSelections(
     rootNames[operation.type],
     undefined,
     { path: [], selection: { responseKey: "", field: "", selections: () => operation.selections } },
     operation.type === "mutation" ? 1 : "unbounded"
-  ))
+  ), Effect.succeed(null))
+  if (isStopped()) {
+    const undone = operation.type === "mutation" ? ". What it wrote before that is not undone" : ""
+    return { errors: [...errors, { message: `The operation was stopped, because it needs more work than the limit of ${options.work}${undone}` }], data: null }
+  }
   return errors.length === 0 ? { data } : { errors, data }
 })
