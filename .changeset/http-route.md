@@ -2,6 +2,6 @@
 "@nkootstra/effect-graphql": minor
 ---
 
-Add `@nkootstra/effect-graphql/http`, which serves a schema over HTTP with the `HttpRouter` of Effect. `route` answers queries with `GET` and `POST` and mutations with `POST`, as the September 2026 edition of GraphQL over HTTP asks. It builds the services of each request separately and interrupts the operation of a client that disconnects.
+Add `@nkootstra/effect-graphql/http`, which serves a schema over HTTP with the `HttpRouter` of Effect. `route` follows the September 2026 edition of GraphQL over HTTP. It answers queries with `GET` and `POST`, and mutations with `POST` only. It builds the services of each request separately and interrupts the operation of a client that disconnects.
 
 A response with both data and errors has the status 294. Set `partialSuccessStatus: 200` for clients or proxies that do not know it.

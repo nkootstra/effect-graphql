@@ -38,4 +38,4 @@ SDL import, federation, persisted operations, file uploads and a GraphQL client 
 | Effect | 4.2.2, the lowest supported version, and 4.2.3, the newest one that is tested |
 | TypeScript | 5.9.3, 6.0.3, 7.1.2 |
 
-The package is ESM only. CI installs the packed library in a new project for each of these Node, Effect and TypeScript versions. The tests over HTTP need Node 22.19 for the server of `@effect/platform-node`, and the import itself does not. The test suites of the library run with 4.2.3. One more job repeats them with 4.2.2, on Node 22.19.0 and 26.15.1.
+The package is ESM only. CI installs the packed library in a new project for each of these Node, Effect and TypeScript versions. Effect marks its HTTP modules as unstable, so a minor release of Effect can change what `@nkootstra/effect-graphql/http` builds on. The main import does not use them. The tests over HTTP need Node 22.19 for the server of `@effect/platform-node`, and the import itself does not. The test suites of the library run with 4.2.3. One more job repeats them with 4.2.2, on Node 22.19.0 and 26.15.1.

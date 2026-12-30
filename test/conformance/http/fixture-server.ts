@@ -50,15 +50,16 @@ const isMap = (value: unknown): boolean => value === undefined || value === null
 /** The quality that an Accept header gives a media type. The most specific range decides. */
 const quality = (accept: string, type: string): number => {
   // This is enough for the headers in the cases, where a quoted text only has to go.
-  const ranges = accept.replaceAll(/"[^"]*"/g, "").split(",").flatMap((text) => {
+  const ranges = accept.replaceAll(/"(\\.|[^"\\])*"/g, "").split(",").flatMap((text) => {
     const [range = "", ...parameters] = text.split(";").map((part) => part.trim().toLowerCase())
     const q = parameters.find((parameter) => parameter.startsWith("q="))
     const weight = q === undefined ? 1 : Number(q.slice(2))
-    return Number.isNaN(weight) || parameters.includes("charset=iso-8859-1") ? [] : [{ range, quality: weight }]
+    return Number.isNaN(weight) || parameters.includes("charset=iso-8859-1") ? [] : [{ range, hasCharset: parameters.some((parameter) => parameter.startsWith("charset=")), quality: weight }]
   })
   for (const range of [type, "application/*", "*/*"]) {
-    const found = ranges.find((candidate) => candidate.range === range)
-    if (found !== undefined) return found.quality
+    const all = ranges.filter((candidate) => candidate.range === range)
+    const withCharset = all.filter(({ hasCharset }) => hasCharset)
+    if (all.length > 0) return Math.max(...(withCharset.length > 0 ? withCharset : all).map((candidate) => candidate.quality))
   }
   return 0
 }

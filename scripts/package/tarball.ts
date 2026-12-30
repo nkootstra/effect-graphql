@@ -48,7 +48,9 @@ const reachedFrom = (entry: string, texts: ReadonlyMap<string, string>): Readonl
   for (const file of reached) {
     for (const specifier of importsOf(texts.get(file) ?? "").filter((name) => name.startsWith("."))) {
       const target = posix.join(posix.dirname(file), specifier)
-      reached.add(entry.endsWith(".d.ts") ? target.replace(/(\.d)?\.[jt]s$/, ".d.ts") : target)
+      // A bundler and the types of an older `moduleResolution` also find a file without its extension.
+      const files = /\.[jt]s$/.test(target) ? [target] : [`${target}.js`, `${target}/index.js`]
+      for (const found of files) reached.add(entry.endsWith(".d.ts") ? found.replace(/(\.d)?\.[jt]s$/, ".d.ts") : found)
     }
   }
   return reached

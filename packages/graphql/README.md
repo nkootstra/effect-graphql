@@ -130,6 +130,8 @@ A request gives others a turn while it runs, and stops at an interruption, so a 
 
 `@nkootstra/effect-graphql/http` adds an endpoint to the `HttpRouter` of Effect. It follows the September 2026 edition of [GraphQL over HTTP](https://http-spec.graphql.org/September2026/). You choose the server and the runtime. The main import loads nothing for HTTP.
 
+**It has no deadline and no protection against requests from other websites yet.** Until it has, put these in front of the route.
+
 This is a whole server for Node. It uses the `api` and `users` from [the first example](#run-a-query), and needs `@effect/platform-node`:
 
 ```ts
@@ -172,7 +174,7 @@ const route = GqlHttp.route(api, { path: "/graphql", request: Layer.merge(viewer
 ```
 
 - Each request has services of its own, also when the rest of the application is built from the same layer. So nothing that a loader remembers reaches another user. Services that all requests share, such as a pool of connections, belong in `HttpRouter.provideRequest`.
-- An error of the layer becomes the response, as an error of any route of Effect does. Give it a `HttpServerRespondable` to choose the status, such as 401. A defect gives an empty response with status 500.
+- An error of the layer becomes the response, as an error of any route of Effect does. Give it a `HttpServerRespondable` to choose the status, such as 401. A request that is refused earlier never gets there, so someone who is not signed in can still learn from the errors which fields the schema has. If that may not happen, authenticate in a middleware around the route. A defect gives an empty response with status 500.
 - When a client disconnects, its resolvers are interrupted, and the finalizers of the resolvers and of this layer run. A write that has started is interrupted too, unless it uses `Effect.uninterruptible`.
 
 ### What a client gets
@@ -198,8 +200,8 @@ The last column says who decides that: the specification with a *must* or a *sho
 | A list of requests | 422, and none of them runs | Library: the specification has no batches |
 | A parameter of the URL more than once | 422 | Library |
 
-- **The type** is `application/graphql-response+json`. A client that accepts only `application/json`, or prefers it, gets that for a response with a 2xx status. Every refusal has the first type, because only that one says that the response comes from GraphQL. All responses have `Vary: Accept`, except the one to `OPTIONS`, which has no body.
-- **Caches** store nothing: each response has `Cache-Control: no-store`, because a cache cannot see that an answer depends on the viewer. For answers that everyone may have, replace the header in a middleware around the route.
+- **The type** is `application/graphql-response+json`. A client that accepts only `application/json`, or prefers it, gets that for a response with a 2xx status. Every refusal has the first type, because only that one says that the response comes from GraphQL.
+- **Caches** store no result: it has `Cache-Control: no-store`, because a cache cannot see that an answer depends on the viewer. It also has `Vary: Accept`. The response to `OPTIONS` has neither, and your services decide about their own responses. For answers that everyone may have, replace the header in a middleware around the route.
 - **Limits of the server** come before the route. Node itself answers 431 when the headers and the URL together are over 16 KiB, so use `POST` for a long query.
 
 ## Mutations

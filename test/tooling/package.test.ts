@@ -90,6 +90,8 @@ describe("archive inspection", () => {
     ["a dynamic import", { "dist/index.js": `export const load = () => import("effect/http")\n` }, "dist/index.js", "dist/index.js"],
     ["a re-export", { "dist/index.js": `export * from "effect/http-api"\n` }, "dist/index.js", "dist/index.js"],
     ["the module for HTTP", { "dist/index.js": `export * from "./http.js"\n` }, "dist/index.js", "dist/http.js"],
+    ["a file without its extension", { "dist/index.js": `export * from "./http"\n` }, "dist/index.js", "dist/http.js"],
+    ["a directory", { "dist/index.d.ts": `export * from "./server"\n`, "dist/server/index.d.ts": `export * from "effect/http"\n` }, "dist/index.d.ts", "dist/server/index.d.ts"],
     ["another file", { "dist/index.js": `import "./internal/a.js"\n`, "dist/internal/a.js": `import "../b.js"\n`, "dist/b.js": `import "effect/http"\n` }, "dist/index.js", "dist/b.js"],
     ["a type", { "dist/index.d.ts": `export declare const route: import("effect/http").HttpRouter.HttpRouter\n` }, "dist/index.d.ts", "dist/index.d.ts"],
     ["a type after a URL", { "dist/index.d.ts": 'export type Route = (url: `https://${string}`, request: import("effect/http").HttpServerRequest.HttpServerRequest) => void\n' }, "dist/index.d.ts", "dist/index.d.ts"],

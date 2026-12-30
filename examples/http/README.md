@@ -128,6 +128,6 @@ The [README of the library](../../packages/graphql/README.md#what-a-client-gets)
 ## What is missing
 
 - **Authentication.** The server believes the `X-User-Id` header.
-- **CORS, and protection against cross-site requests** beyond the `Content-Type` it requires.
+- **CORS, and protection against cross-site requests.** Only a mutation has some, because it needs a `Content-Type` that a page cannot send without asking first.
 - **Limits** on the time a request may take, and on the number of requests.
 - **Metrics and traces** of GraphQL operations.
