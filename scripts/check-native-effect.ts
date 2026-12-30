@@ -59,7 +59,11 @@ const rejectViolations = (violations: ReadonlyArray<Violation>): void => {
  * Every name a consumer can import, types included. Changing this list changes
  * the public API.
  */
-const publicApi: ReadonlyMap<string, ReadonlyArray<string>> = new Map([[join(output, "index.d.ts"), []]])
+const publicApi: ReadonlyMap<string, ReadonlyArray<string>> = new Map([[join(output, "index.d.ts"), [
+  "Arguments", "CompiledSchema", "DecodedArguments", "ErrorPolicy", "Field", "FieldOptions", "FieldServices", "ID",
+  "InputType", "InvalidSchemaError", "NonNullScalarType", "NullableType", "ObjectType", "OutputType", "PublicError",
+  "RecordServices", "ScalarType", "SchemaDefinition", "String", "compile", "field", "list", "mask", "nonNull", "object", "property", "schema"
+]]])
 
 const tsc = join(root, "node_modules/.bin/tsc")
 
@@ -108,7 +112,7 @@ const checkBehavior = (): string => {
     if (numTotalTests === 0 || numPassedTests !== numTotalTests) {
       throw new Error(`${numPassedTests} of ${numTotalTests} contract tests passed; none may be skipped`)
     }
-    return `${numPassedTests} contract tests (harness only: the library has no behavior yet)`
+    return `${numPassedTests} contract tests`
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

@@ -45,6 +45,7 @@ describe("pr:create", () => {
     const fixture = pullRequestFixture()
     git(fixture.root, "branch", "--move", "release/next")
     const manifest = join(fixture.root, "packages/graphql/package.json")
+    const index = readFileSync(join(fixture.root, source, "index.ts"), "utf8")
     writeFiles(fixture.root, {
       "packages/graphql/package.json": readFileSync(manifest, "utf8").replace('"0.0.0"', '"0.1.0-beta.0"'),
       [`${source}/index.ts`]: `import { runFork as start } from "effect/Effect"\nexport const launch = start\n`
@@ -55,7 +56,7 @@ describe("pr:create", () => {
     expect(rejected.stderr).toContain("Effect.runFork starts a runtime")
     expect(fixture.clientCalls()).toEqual([])
 
-    writeFiles(fixture.root, { [`${source}/index.ts`]: "export {}\n" })
+    writeFiles(fixture.root, { [`${source}/index.ts`]: index })
     fixture.commitReviewed()
     expect(fixture.createPullRequest().status).toBe(0)
     expect(fixture.clientCalls()).toHaveLength(1)

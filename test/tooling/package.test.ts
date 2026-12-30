@@ -1,5 +1,5 @@
-import { appendFileSync, chmodSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { appendFileSync, chmodSync, readdirSync, readFileSync } from "node:fs"
+import { join, relative } from "node:path"
 import { describe, expect, it } from "vitest"
 import { checkConsumer } from "../../scripts/package/consumer.ts"
 import { inspectTarball, integrityOf } from "../../scripts/package/tarball.ts"
@@ -155,21 +155,39 @@ describe("check:package pack", () => {
 })
 
 describe("isolated consumer", () => {
+  let compiled: Readonly<Record<string, string>> | undefined
+  /** The compiled library, because the consumer uses the real one. */
+  const library = () => {
+    if (compiled !== undefined) return compiled
+    const directory = temporaryDirectory()
+    const compiler = join(repositoryRoot, "node_modules/typescript/bin/tsc")
+    const { status, stdout } = run(repositoryRoot, process.execPath, [compiler, "-p", "packages/graphql/tsconfig.build.json", "--outDir", directory])
+    if (status !== 0) throw new Error(stdout)
+    compiled = Object.fromEntries(
+      readdirSync(directory, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => join(entry.parentPath, entry.name))
+        .map((file) => [`dist/${relative(directory, file)}`, readFileSync(file, "utf8")])
+    )
+    return compiled
+  }
+
   it("accepts the library", { timeout: 120_000 }, () => {
-    expect(() => checkConsumer(archive(), versions)).not.toThrow()
+    expect(() => checkConsumer(archive(library()), versions)).not.toThrow()
   })
 
   it("rejects an export that the public surface does not list", { timeout: 120_000 }, () => {
-    const library = archive({
-      "dist/index.js": "export const parse = 1\n",
-      "dist/index.d.ts": "export declare const parse: number\n"
+    const extended = archive({
+      ...library(),
+      "dist/index.js": `${library()["dist/index.js"]}\nexport const parse = 1\n`,
+      "dist/index.d.ts": `${library()["dist/index.d.ts"]}\nexport declare const parse: number\n`
     })
-    expect(() => checkConsumer(library, versions)).toThrow("not assignable to type 'false'")
+    expect(() => checkConsumer(extended, versions)).toThrow("not assignable to type 'false'")
   })
 
   it("rejects a package whose metadata cannot be read", { timeout: 120_000 }, () => {
     const { ["./package.json"]: _, ...exports } = manifest["exports"] as Record<string, unknown>
-    expect(() => checkConsumer(archive({}, { exports }), versions)).toThrow("ERR_PACKAGE_PATH_NOT_EXPORTED")
+    expect(() => checkConsumer(archive(library(), { exports }), versions)).toThrow("ERR_PACKAGE_PATH_NOT_EXPORTED")
   })
 
   it("rejects a package that does not support the running Node version", { timeout: 120_000 }, () => {

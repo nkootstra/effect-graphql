@@ -9,11 +9,32 @@ export interface ConsumerVersions {
 }
 
 /** The public surface a release must have. Change it in the pull request that changes the surface. */
-const program = `import * as Library from "@nkootstra/effect-graphql"
-import { Effect } from "effect"
+const names = ["ID", "InvalidSchemaError", "String", "compile", "field", "list", "mask", "nonNull", "object", "property", "schema"]
+
+const program = `import * as Gql from "@nkootstra/effect-graphql"
+import { Context, Effect, Schema } from "effect"
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
-const exportsNothing: Equal<keyof typeof Library, never> = true
+
+const User = Schema.Struct({ id: Schema.String, name: Schema.String })
+class NotAllowed extends Schema.TaggedError<NotAllowed>()("NotAllowed", {}) {}
+class Users extends Context.Service<Users, {
+  readonly find: (id: string) => Effect.Effect<typeof User.Type | null, NotAllowed>
+}>()("Users") {}
+
+const UserType = Gql.object("User", User, {
+  id: Gql.property("id", Gql.nonNull(Gql.ID)),
+  shout: Gql.field({ output: Gql.nonNull(Gql.String), resolve: (user) => Effect.succeed(user.name.toUpperCase()) })
+})
+const user = Gql.field({
+  args: { id: Gql.nonNull(Gql.ID) },
+  output: UserType,
+  resolve: (_, { id }) => Users.use((users) => users.find(id)),
+  errors: (error) => ({ message: error._tag })
+})
+const api = Gql.schema({ query: { user } })
+const needsUsers: Equal<typeof api, Gql.SchemaDefinition<Users>> = true
+const wrong = Gql.schema({ query: { user: Gql.field({ output: Gql.object("Empty", User, {}), resolve: () => Effect.succeed(null) }) } })
 
 const refused = (specifier: string) =>
   import(specifier).then(
@@ -23,10 +44,13 @@ const refused = (specifier: string) =>
 
 // A variable, so that the compiler does not need \`resolveJsonModule\`.
 const metadata: string = "@nkootstra/effect-graphql/package.json"
+const declaresOnlyListedNames: Equal<keyof typeof Gql, ${names.map((name) => JSON.stringify(name)).join(" | ")}> = true
 const outcome = {
-  exportsNothing,
-  names: Object.keys(Library),
-  effect: Effect.runSync(Effect.succeed("runs")),
+  declaresOnlyListedNames,
+  names: Object.keys(Gql).toSorted(),
+  needsUsers,
+  compiles: Effect.runSync(Effect.as(Gql.compile(api), true)),
+  problem: Effect.runSync(Effect.flip(Gql.compile(wrong))).message,
   metadata: (await import(metadata, { with: { type: "json" } })).default.name,
   http: await refused("@nkootstra/effect-graphql/http"),
   deep: await refused("@nkootstra/effect-graphql/dist/index.js"),
@@ -36,9 +60,11 @@ console.log(JSON.stringify(outcome))
 `
 
 const expected = {
-  exportsNothing: true,
-  names: [],
-  effect: "runs",
+  declaresOnlyListedNames: true,
+  names,
+  needsUsers: true,
+  compiles: true,
+  problem: "Empty: has no fields",
   metadata: "@nkootstra/effect-graphql",
   http: "ERR_PACKAGE_PATH_NOT_EXPORTED",
   deep: "ERR_PACKAGE_PATH_NOT_EXPORTED",
