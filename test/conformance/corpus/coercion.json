@@ -539,5 +539,183 @@
         "Query.echo"
       ]
     }
+  },
+  {
+    "id": "coercion.enum.literal",
+    "schema": "enum Role { ADMIN GUEST } type Query { echo(role: Role, roles: [Role] = [GUEST]): String role: Role roles: [Role] }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(role: ADMIN) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"role\":\"ADMIN\",\"roles\":[\"GUEST\"]}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.enum.variable",
+    "schema": "enum Role { ADMIN GUEST } type Query { echo(role: Role, roles: [Role] = [GUEST]): String role: Role roles: [Role] }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($role: Role) { echo(role: $role, roles: [$role, ADMIN]) }",
+    "variables": {
+      "role": "GUEST"
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"role\":\"GUEST\",\"roles\":[\"GUEST\",\"ADMIN\"]}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.enum.fromString",
+    "schema": "enum Role { ADMIN GUEST } type Query { echo(role: Role, roles: [Role] = [GUEST]): String role: Role roles: [Role] }",
+    "document": "{ echo(role: \"ADMIN\") }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 14
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.enum.unknownValue",
+    "schema": "enum Role { ADMIN GUEST } type Query { echo(role: Role, roles: [Role] = [GUEST]): String role: Role roles: [Role] }",
+    "document": "{ echo(role: OWNER) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 14
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.enum.variable.unknownValue",
+    "schema": "enum Role { ADMIN GUEST } type Query { echo(role: Role, roles: [Role] = [GUEST]): String role: Role roles: [Role] }",
+    "document": "query ($role: Role) { echo(role: $role) }",
+    "variables": {
+      "role": "OWNER"
+    },
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 8
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coercion.scalar.custom.literal",
+    "schema": "scalar Any type Query { echo(any: Any, n: Int): String any: Any }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($n: Int) { echo(any: {n: $n, list: [1.5, true, null]}) }",
+    "variables": {
+      "n": 3
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"any\":{\"list\":[1.5,true,null],\"n\":3}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.scalar.custom.variable",
+    "schema": "scalar Any type Query { echo(any: Any, n: Int): String any: Any }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "query ($any: Any) { echo(any: $any) }",
+    "variables": {
+      "any": {
+        "a": [
+          1,
+          "x"
+        ]
+      }
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "echo": "{\"any\":{\"a\":[1,\"x\"]}}"
+      },
+      "errors": [],
+      "calls": [
+        "Query.echo"
+      ]
+    }
+  },
+  {
+    "id": "coercion.scalar.custom.underflow",
+    "schema": "scalar Any type Query { echo(any: Any): String }",
+    "root": {
+      "echo": {
+        "$arguments": true
+      }
+    },
+    "document": "{ echo(any: 1e-999) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 13
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
   }
 ]

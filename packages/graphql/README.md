@@ -2,7 +2,7 @@
 
 A type-safe GraphQL server engine built natively on [Effect](https://effect.website) v4.
 
-**This package is under development and has no npm release.** It runs text queries over a schema of objects, lists and scalars. Follow progress in the [repository](https://github.com/nkootstra/effect-graphql).
+**This package is under development and has no npm release.** It runs text queries over a schema of objects, lists, enums and scalars. Follow progress in the [repository](https://github.com/nkootstra/effect-graphql).
 
 ## Run a query
 
@@ -70,11 +70,11 @@ The library has no HTTP support yet. The repository has [an example](https://git
 | Supported | Refused with an error for now |
 |---|---|
 | Queries with names, more than one operation in a document, aliases | Mutations and subscriptions |
-| Arguments with literals, lists and variables, and defaults of both | Input objects and enums |
-| Objects, lists and the five built-in scalars | Interfaces, unions and custom scalars |
+| Arguments with literals, lists and variables, and defaults of both | Input objects |
+| Objects, lists, enums, the five built-in scalars and your own | Interfaces and unions |
 | Merging of fields with the same response key | Fragments, directives, and introspection such as `__typename` |
 
-The whole document is checked before anything runs. When a feature that is not supported yet is the reason for a refusal, the error says so. An enum value or an input object for an argument of another type is an ordinary validation error.
+The whole document is checked before anything runs. When a feature that is not supported yet is the reason for a refusal, the error says so. An input object for an argument of another type is an ordinary validation error.
 
 To check a document early or run it more than once, use `prepare`. It fails with an `InvalidRequestError`, which has the errors for the client, the `phase` that found them, and `unsupported`:
 
@@ -99,15 +99,32 @@ Gql.compile(api, {
 })
 ```
 
-The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results.
+The limits do not cover the number of resolvers that a valid query runs, or the size of variables and results. A variable inside the literal of a scalar of your own is read by the codec once for each place that uses it, so a small document can make a large variable cost much time. Limit the size of a request before you run it. Resolvers that use the same variable can get the same object, so do not change it.
 
 ## Declare a schema
 
 - Clients see only declared fields. `internalNote` is not one of them.
-- The scalars are `Int`, `Float`, `String`, `Boolean` and `ID`, and `list` makes a list of any type.
+- The built-in scalars are `Int`, `Float`, `String`, `Boolean` and `ID`, and `list` makes a list of any type.
 - A type accepts `null` unless you wrap it in `nonNull`. An argument without `nonNull` is optional.
 - An argument with a default always has a value: `first: Gql.withDefault(Gql.nonNull(Gql.Int), 10)`. A client that sends `null` does not get the default.
 - A resolver that can fail needs `errors`: a function that returns what clients may see, or `Gql.mask` to tell them nothing. Defects are always masked. The cause of a masked error goes to the log.
 - The services that resolvers need stay in the type of the schema, `Users` in this example. They come from the type of the record of fields, so do not give that record a type with fewer fields than it has.
 - For types that refer to each other, pass the fields as a function and annotate the constant: `const Person: Gql.ObjectType<Domain, Services> = Gql.object("Person", Domain, () => ({ ... }))`.
 - These checks need `strict` in your `tsconfig.json`.
+
+### Enums and your own scalars
+
+```ts
+const Role = Gql.enum("Role", { ADMIN: "admin", GUEST: "guest" })
+const DateTime = Gql.scalar("DateTime", { codec: Schema.DateTimeUtcFromString })
+
+const joined = Gql.field({
+  args: { role: Gql.withDefault(Gql.nonNull(Role), "guest"), since: DateTime },
+  output: Gql.list(DateTime),
+  resolve: (_, { role, since }) => findJoined(role, since) // role is "admin" | "guest", since is DateTime.Utc | null | undefined
+})
+```
+
+- Clients see the names of an enum, such as `ADMIN`. Resolvers return and receive the values, such as `"admin"`. TypeScript widens a literal inside `Effect.succeed` to `string`, so write `Effect.succeed("admin" as const)` there.
+- The codec of a scalar decodes what a client sends and encodes what a resolver returns. It cannot need services. A value that it refuses is an error of the request when it comes from the client, and a masked error of the field when it comes from a resolver. A literal with a variable inside, such as `{ from: $day }`, is only complete when the operation runs, so refusing that is an error of the field. Without a `literal` function, it is still an error of the request when it has a part that no JSON looks like, such as an enum value.
+- A value that is written in the document reaches the codec as the JSON that it looks like. For another reading, such as an integer that is too large for a JavaScript number, pass `literal`: `Gql.scalar("Big", { codec: Schema.BigIntFromString, literal: (value) => value.kind === "Int" ? value.text : undefined })`.

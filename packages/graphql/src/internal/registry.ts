@@ -1,16 +1,17 @@
 import { Effect, Formatter } from "effect"
-import { encodeInput, typeName } from "./coercion.ts"
+import { decodeInput, encodeInput, typeName } from "./coercion.ts"
 import {
   type ArgumentDefinition,
   definition,
   type FieldDefinition,
+  type EnumDefinition,
   type InputDefinition,
+  type LeafDefinition,
   type NamedDefinition,
   type ObjectDefinition,
-  type OutputDefinition,
-  type ScalarDefinition
+  type OutputDefinition
 } from "./definition.ts"
-import { builtInScalars } from "./scalars.ts"
+import { builtInScalars, copyJson } from "./scalars.ts"
 
 export interface Diagnostic {
   /** The declaration that is wrong, such as `User.name` or `User.name(first:)`. */
@@ -21,9 +22,8 @@ export interface Diagnostic {
 export interface ArgumentPlan {
   readonly type: InputDefinition
   /**
-   * The default as a client would send it. It is decoded for each use, so that
-   * a resolver that changes its arguments changes no other request. That cannot
-   * fail, because the type itself encoded it.
+   * The default as a client would send it. A copy is decoded for each use, so
+   * that a resolver that changes its arguments changes no other request.
    */
   readonly defaultInput?: { readonly value: unknown }
 }
@@ -40,7 +40,7 @@ export interface ObjectPlan<out R> {
 }
 
 /** Every named type that the schema reaches, by name. */
-export type Registry<R> = ReadonlyMap<string, ObjectPlan<R> | ScalarDefinition>
+export type Registry<R> = ReadonlyMap<string, ObjectPlan<R> | LeafDefinition>
 
 /** The type inside the lists and the `nonNull`s, or undefined for what is not a type. Code without types can declare that. */
 export const namedType = <R>(type: OutputDefinition<R> | InputDefinition | undefined): NamedDefinition<R> | undefined => {
@@ -52,7 +52,7 @@ export const namedType = <R>(type: OutputDefinition<R> | InputDefinition | undef
     isNonNull = current.kind === "NonNull"
     current = current.kind === "List" ? current.item : current.inner
   }
-  return current?.kind === "Scalar" || current?.kind === "Object" ? current : undefined
+  return current?.kind === "Scalar" || current?.kind === "Enum" || current?.kind === "Object" ? current : undefined
 }
 
 /**
@@ -70,6 +70,21 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
     else if (name.startsWith("__")) report(path, `${JSON.stringify(name)} is reserved, because it starts with "__"`)
   }
 
+  const checkEnum = ({ name, values }: EnumDefinition) => {
+    if (values.length === 0) report(name, "has no values")
+    const names = new Map<unknown, string>()
+    for (const [key, value] of values) {
+      const path = `${name}.${key}`
+      checkName(path, key)
+      if (key === "true" || key === "false" || key === "null") report(path, `${JSON.stringify(key)} cannot be the name of an enum value`)
+      // Code without types can declare this. An object would only equal itself, and not a copy of it.
+      if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") report(path, "has a value that is not a string, a number or a boolean")
+      const other = names.get(value)
+      if (other === undefined) names.set(value, key)
+      else report(path, `has the same value as ${JSON.stringify(other)}`)
+    }
+  }
+
   const named = new Map<string, NamedDefinition<R>>()
   /** Names the type that `path` refers to. */
   const intern = (type: NamedDefinition<R>, path: string) => {
@@ -81,6 +96,8 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
   /** Encodes the default, so that later changes to it have no effect. */
   const planArgument = (declared: ArgumentDefinition, type: InputDefinition, place: string): Effect.Effect<ArgumentPlan> =>
     declared.kind !== "Default" ? Effect.succeed({ type }) : Effect.suspend(() => encodeInput(type, declared.value)).pipe(
+      // A codec of the application may refuse what it encoded itself.
+      Effect.tap((value) => decodeInput(type, copyJson(value))),
       Effect.map((value) => ({ type, defaultInput: { value } })),
       // Reading the default can run code of the application, such as a getter.
       Effect.catchCause(() => {
@@ -89,18 +106,21 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
       })
     )
 
-  const types = new Map<string, ObjectPlan<R> | ScalarDefinition>()
+  const types = new Map<string, ObjectPlan<R> | LeafDefinition>()
   intern(query, query.name)
   // A Map also visits the entries that are added during the loop. A second type
   // with a known name is not visited: a function that creates its type again
   // each time would never end.
   for (const [name, type] of named) {
-    if (type.kind === "Scalar") {
+    if (type !== builtInScalars.get(name)) {
+      checkName(name, name)
+      if (builtInScalars.has(name)) report(name, "has the name of a built-in scalar")
+    }
+    if (type.kind !== "Object") {
+      if (type.kind === "Enum") checkEnum(type)
       types.set(name, type)
       continue
     }
-    checkName(name, name)
-    if (builtInScalars.has(name)) report(name, "has the name of a built-in scalar")
     const fields = yield* Effect.sync(() =>
       new Map(Object.entries(type.fields()).map(([field, value]) => [field, value?.[definition]] as const))
     ).pipe(
@@ -129,12 +149,12 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
         const place = `${path}(${arg}:)`
         checkName(place, arg)
         const inputType = input?.kind === "Default" ? input.type : input
-        const scalar = namedType(inputType)
-        if (scalar?.kind !== "Scalar") {
+        const leaf = namedType(inputType)
+        if (leaf === undefined || leaf.kind === "Object") {
           report(place, "is not an input type")
           continue
         }
-        intern(scalar, place)
+        intern(leaf, place)
         argPlans.set(arg, yield* planArgument(input, inputType, place))
       }
       plans.set(field, { args: argPlans, output, resolve })

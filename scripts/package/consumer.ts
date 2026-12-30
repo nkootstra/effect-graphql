@@ -10,10 +10,11 @@ export interface ConsumerVersions {
 
 /** The public surface a release must have. Change it in the pull request that changes the surface. */
 const names = [
-  "Boolean", "Float", "ID", "Int", "InvalidRequestError", "InvalidSchemaError", "String", "compile", "execute", "field", "list", "mask", "nonNull", "object", "prepare", "property", "schema", "withDefault"
+  "Boolean", "Float", "ID", "Int", "InvalidRequestError", "InvalidSchemaError", "String", "compile", "enum", "execute", "field", "list", "mask", "nonNull", "object", "prepare", "property", "scalar", "schema", "withDefault"
 ]
 
 const program = `import * as Gql from "@nkootstra/effect-graphql"
+import { enum as enumType } from "@nkootstra/effect-graphql"
 import { Context, Effect, Schema } from "effect"
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
@@ -28,8 +29,11 @@ const UserType = Gql.object("User", User, {
   id: Gql.property("id", Gql.nonNull(Gql.ID)),
   shout: Gql.field({ output: Gql.nonNull(Gql.String), resolve: (user) => Effect.succeed(user.name.toUpperCase()) })
 })
+const Role = enumType("Role", { ADMIN: "admin", GUEST: 0 })
+const Uuid = Gql.scalar("Uuid", { codec: Schema.String })
+const hasValues: Equal<typeof Role, Gql.EnumType<"admin" | 0>> = true
 const user = Gql.field({
-  args: { id: Gql.nonNull(Gql.ID), tags: Gql.list(Gql.Int), limit: Gql.withDefault(Gql.Float, 0.5), strict: Gql.withDefault(Gql.Boolean, null) },
+  args: { role: Role, uuid: Uuid, id: Gql.nonNull(Gql.ID), tags: Gql.list(Gql.Int), limit: Gql.withDefault(Gql.Float, 0.5), strict: Gql.withDefault(Gql.Boolean, null) },
   output: UserType,
   resolve: (_, { id }) => Users.use((users) => users.find(id)),
   errors: (error) => ({ message: error._tag })
@@ -51,6 +55,7 @@ const outcome = {
   declaresOnlyListedNames,
   names: Object.keys(Gql).toSorted(),
   needsUsers,
+  hasValues,
   compiles: Effect.runSync(Effect.as(Gql.compile(api), true)),
   problem: Effect.runSync(Effect.flip(Gql.compile(wrong))).message,
   metadata: (await import(metadata, { with: { type: "json" } })).default.name,
@@ -65,6 +70,7 @@ const expected = {
   declaresOnlyListedNames: true,
   names,
   needsUsers: true,
+  hasValues: true,
   compiles: true,
   problem: "Empty: has no fields",
   metadata: "@nkootstra/effect-graphql",

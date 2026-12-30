@@ -1,4 +1,4 @@
-import type { Effect } from "effect"
+import type { Effect, Schema } from "effect"
 import type { ValueNode } from "./language/ast.ts"
 
 /**
@@ -22,15 +22,48 @@ export interface PublicError {
   readonly message: string
 }
 
-export interface ScalarDefinition {
-  readonly kind: "Scalar"
+/**
+ * A value that is written in a document. Numbers keep their text, because a
+ * JavaScript number could round it.
+ */
+export type Literal =
+  | { readonly kind: "Int" | "Float" | "String"; readonly text: string }
+  | { readonly kind: "Boolean"; readonly value: boolean }
+  | { readonly kind: "Null" }
+  | { readonly kind: "Enum"; readonly name: string }
+  /** A variable inside a list or an object, with the value that the client sent. In a default of the variable, enum values have this kind too, with their name. */
+  | { readonly kind: "Variable"; readonly value: unknown }
+  | { readonly kind: "List"; readonly items: ReadonlyArray<Literal> }
+  | { readonly kind: "Object"; readonly fields: ReadonlyArray<{ readonly name: string; readonly value: Literal }> }
+
+/** What the types without parts have in common. */
+interface Leaf {
   readonly name: string
-  readonly encode: (value: unknown) => Effect.Effect<string | number | boolean, unknown>
+  readonly encode: (value: unknown) => Effect.Effect<Schema.Json, unknown>
   /** Reads a value that arrived as data, such as a variable. */
   readonly decode: (input: unknown) => Effect.Effect<unknown, unknown>
-  /** Reads a value that is written in a document. The result is undefined when it does not fit. */
-  readonly decodeLiteral: (literal: ValueNode) => unknown
+  /** Reads a value that is written in a document. */
+  readonly decodeLiteral: (literal: Literal) => Effect.Effect<unknown, unknown>
+  /**
+   * Whether `decodeLiteral` accepts a value. Absent when that takes code of the
+   * application, which only `decodeLiteral` runs.
+   */
+  readonly acceptsLiteral?: (literal: ValueNode) => boolean
+  /** Whether a literal with variables in it can fit for some value of these. Absent when only code of the application knows. */
+  readonly mayAccept?: (literal: ValueNode) => boolean
 }
+
+export interface ScalarDefinition extends Leaf {
+  readonly kind: "Scalar"
+}
+
+export interface EnumDefinition extends Leaf {
+  readonly kind: "Enum"
+  /** The names that clients see, each with the value that the application uses for it. */
+  readonly values: ReadonlyArray<readonly [name: string, value: unknown]>
+}
+
+export type LeafDefinition = ScalarDefinition | EnumDefinition
 
 export interface ObjectDefinition<out R> {
   readonly kind: "Object"
@@ -56,10 +89,10 @@ export interface QueryDefinition<out R> {
   readonly query: ObjectDefinition<R>
 }
 
-export type NamedDefinition<R> = ScalarDefinition | ObjectDefinition<R>
+export type NamedDefinition<R> = LeafDefinition | ObjectDefinition<R>
 export type NullableDefinition<R> = NamedDefinition<R> | ListDefinition<OutputDefinition<R>>
 export type OutputDefinition<R> = NullableDefinition<R> | NonNullDefinition<NullableDefinition<R>>
-export type NullableInputDefinition = ScalarDefinition | ListDefinition<InputDefinition>
+export type NullableInputDefinition = LeafDefinition | ListDefinition<InputDefinition>
 export type InputDefinition = NullableInputDefinition | NonNullDefinition<NullableInputDefinition>
 
 /** An argument with the value that it has when the client leaves it out. */

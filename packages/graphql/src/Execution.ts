@@ -6,7 +6,7 @@ import { parseDocument } from "./internal/language/parser.ts"
 import { makeLocator } from "./internal/language/source.ts"
 import type { Location } from "./internal/operation.ts"
 import { decodeVariables, type OperationPlan, planOperation } from "./internal/plan.ts"
-import { validate } from "./internal/validation.ts"
+import { validate, validateLiterals } from "./internal/validation.ts"
 import type { CompiledSchema } from "./Schema.ts"
 
 export type { ExecutionResult, ResponseError, ResponseMap, ResponseValue } from "./internal/execution.ts"
@@ -84,8 +84,9 @@ export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
     const { message, offset } = parsed.failure
     return yield* refuse("parse", [{ message, offsets: offset === undefined ? [] : [offset] }])
   }
-  const { unsupported, violations } = validate(parsed.success, schema[definition], limits.errors)
-  if (violations.length > 0) return yield* refuse("validate", violations, unsupported)
+  const found = validate(parsed.success, schema[definition], limits.errors)
+  const violations = yield* validateLiterals(found, limits.errors)
+  if (violations.length > 0) return yield* refuse("validate", violations, found.unsupported)
 
   const operation = selectOperation(parsed.success, operationName ?? undefined)
   if (Result.isFailure(operation)) return yield* refuse("select", [{ message: operation.failure, offsets: [] }])
