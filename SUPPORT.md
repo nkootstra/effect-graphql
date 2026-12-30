@@ -35,7 +35,7 @@ SDL import, federation, persisted operations, file uploads and a GraphQL client 
 | Dependency | Tested versions |
 |---|---|
 | Node | 22.18.0, 22.24.0, 24.11.0, 24.24.0, 26.0.0, 26.15.1 |
-| Effect | 4.2.2, which is both the lowest supported and the newest release |
+| Effect | 4.2.2, the lowest supported version, and 4.2.3, the newest one that is tested |
 | TypeScript | 5.9.3, 6.0.3, 7.1.2 |
 
-The package is ESM only. CI installs the packed library in a new project for each of these Node, Effect and TypeScript versions.
+The package is ESM only. CI installs the packed library in a new project for each of these Node, Effect and TypeScript versions. The test suites of the library run with 4.2.3. One more job repeats them with 4.2.2, on Node 22.19.0 and 26.15.1.

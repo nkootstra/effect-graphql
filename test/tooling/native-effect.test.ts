@@ -266,7 +266,7 @@ describe("manifest inspection", () => {
   it("rejects an installation that is behind the lockfile", () => {
     const root = library({ "dist/index.js": "", "dist/index.d.ts": "", "lock.yaml": "packages:\n  effect@4.9.0: {}\n" })
     expect(inspectManifest(root, join(root, "lock.yaml")).map(formatViolation).join("\n"))
-      .toBe("[manifest] package.json: effect 4.2.2 is installed, but 4.9.0 is locked; run pnpm install")
+      .toBe("[manifest] package.json: effect 4.2.3 is installed, but 4.9.0 is locked; run pnpm install")
   })
 
   it("rejects a lockfile with two Effect versions", () => {
