@@ -1,7 +1,10 @@
 import { Effect, Formatter } from "effect"
+import { encodeInput, typeName } from "./coercion.ts"
 import {
+  type ArgumentDefinition,
   definition,
   type FieldDefinition,
+  type InputDefinition,
   type NamedDefinition,
   type ObjectDefinition,
   type OutputDefinition,
@@ -14,11 +17,25 @@ export interface Diagnostic {
   readonly message: string
 }
 
+export interface ArgumentPlan {
+  readonly type: InputDefinition
+  /**
+   * The default as a client would send it. It is decoded for each use, so that
+   * a resolver that changes its arguments changes no other request. That cannot
+   * fail, because the type itself encoded it.
+   */
+  readonly defaultInput?: { readonly value: unknown }
+}
+
+export interface FieldPlan<out R> extends Omit<FieldDefinition<never, R>, "args"> {
+  readonly args: ReadonlyMap<string, ArgumentPlan>
+}
+
 /** An object type with its fields read once, so that later changes to the declaration have no effect. */
 export interface ObjectPlan<out R> {
   readonly kind: "Object"
   readonly name: string
-  readonly fields: ReadonlyMap<string, FieldDefinition<never, R>>
+  readonly fields: ReadonlyMap<string, FieldPlan<R>>
 }
 
 /** Every named type that the schema reaches, by name. */
@@ -26,10 +43,17 @@ export type Registry<R> = ReadonlyMap<string, ObjectPlan<R> | ScalarDefinition>
 
 const builtInScalars = new Set(["Int", "Float", "String", "Boolean", "ID"])
 
-const namedType = <R>(type: OutputDefinition<R>): NamedDefinition<R> => {
+/** The type inside the lists and the `nonNull`s, or undefined for what is not a type. Code without types can declare that. */
+const namedType = <R>(type: OutputDefinition<R> | InputDefinition | undefined): NamedDefinition<R> | undefined => {
   let current = type
-  while (current.kind === "NonNull" || current.kind === "List") current = current.kind === "List" ? current.item : current.inner
-  return current
+  let isNonNull = false
+  while (current?.kind === "NonNull" || current?.kind === "List") {
+    // The grammar has no type with two exclamation marks.
+    if (isNonNull && current.kind === "NonNull") return undefined
+    isNonNull = current.kind === "NonNull"
+    current = current.kind === "List" ? current.item : current.inner
+  }
+  return current?.kind === "Scalar" || current?.kind === "Object" ? current : undefined
 }
 
 /**
@@ -55,6 +79,17 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
     else if (known !== type) report(path, `refers to a second type with the name ${JSON.stringify(type.name)}`)
   }
 
+  /** Encodes the default, so that later changes to it have no effect. */
+  const planArgument = (declared: ArgumentDefinition, type: InputDefinition, place: string): Effect.Effect<ArgumentPlan> =>
+    declared.kind !== "Default" ? Effect.succeed({ type }) : Effect.suspend(() => encodeInput(type, declared.value)).pipe(
+      Effect.map((value) => ({ type, defaultInput: { value } })),
+      // Reading the default can run code of the application, such as a getter.
+      Effect.catchCause(() => {
+        report(place, `has a default that is not a valid ${typeName(type)}`)
+        return Effect.succeed({ type })
+      })
+    )
+
   const types = new Map<string, ObjectPlan<R> | ScalarDefinition>()
   intern(query, query.name)
   // A Map also visits the entries that are added during the loop. A second type
@@ -77,25 +112,35 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
     )
     if (fields === undefined) continue
     if (fields.size === 0) report(name, "has no fields")
+    const plans = new Map<string, FieldPlan<R>>()
     for (const [field, declaration] of fields) {
       const path = `${name}.${field}`
       checkName(path, field)
       // A record can have more entries than its type says.
-      if (declaration?.output === undefined) {
+      if (declaration?.resolve === undefined) {
         report(path, "is not a field")
         continue
       }
-      const { args, output } = declaration
-      intern(namedType(output), path)
+      const { args, output, resolve } = declaration
+      const outputType = namedType(output)
+      if (outputType === undefined) report(path, "does not have an output type")
+      else intern(outputType, path)
+      const argPlans = new Map<string, ArgumentPlan>()
       for (const [arg, input] of args) {
         const place = `${path}(${arg}:)`
         checkName(place, arg)
-        const scalar = input?.kind === "NonNull" ? input.inner : input
-        if (scalar?.kind === "Scalar") intern(scalar, place)
-        else report(place, "is not an input type")
+        const inputType = input?.kind === "Default" ? input.type : input
+        const scalar = namedType(inputType)
+        if (scalar?.kind !== "Scalar") {
+          report(place, "is not an input type")
+          continue
+        }
+        intern(scalar, place)
+        argPlans.set(arg, yield* planArgument(input, inputType, place))
       }
+      plans.set(field, { args: argPlans, output, resolve })
     }
-    types.set(name, { kind: "Object", name, fields })
+    types.set(name, { kind: "Object", name, fields: plans })
   }
   return { diagnostics, types }
 })

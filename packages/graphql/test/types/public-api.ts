@@ -184,7 +184,7 @@ Gql.nonNull(Gql.nonNull(Gql.list(Gql.String)))
 Gql.field({ args: { id: Gql.nonNull(Gql.ID) }, output: Gql.String, resolve: (_, { id }) => Effect.succeed(id.trim()) })
 // @ts-expect-error An optional argument may be absent or null.
 Gql.field({ args: { id: Gql.ID }, output: Gql.String, resolve: (_, { id }) => Effect.succeed(id.trim()) })
-declare const sometimes: typeof Gql.ID | Gql.NonNullScalarType<string>
+declare const sometimes: typeof Gql.ID | Gql.InputOutputType<string>
 Gql.field({
   args: { id: sometimes },
   output: Gql.String,
@@ -194,8 +194,8 @@ Gql.field({
   }
 })
 // Holds without `noUncheckedIndexedAccess` too, because it does not read a key.
-is<{ readonly [x: string]: string | undefined }>()({} as Gql.DecodedArguments<Record<string, Gql.NonNullScalarType<string>>>, true)
-declare const maybe: { readonly id?: Gql.NonNullScalarType<string> }
+is<{ readonly [x: string]: string | undefined }>()({} as Gql.DecodedArguments<Record<string, Gql.InputOutputType<string>>>, true)
+declare const maybe: { readonly id?: Gql.InputOutputType<string> }
 Gql.field({
   args: maybe,
   output: Gql.String,
@@ -210,6 +210,38 @@ Gql.field({
 })
 // @ts-expect-error An ID decodes to a string.
 Gql.field({ args: { id: Gql.nonNull(Gql.ID) }, output: Gql.String, resolve: (_, { id }) => Effect.succeed(id.toFixed()) })
+Gql.field({
+  args: {
+    ids: Gql.nonNull(Gql.list(Gql.nonNull(Gql.ID))),
+    sizes: Gql.list(Gql.Float),
+    first: Gql.withDefault(Gql.Int, 10),
+    last: Gql.withDefault(Gql.nonNull(Gql.Int), 10),
+    deep: Gql.withDefault(Gql.list(Gql.nonNull(Gql.Boolean)), [true])
+  },
+  output: Gql.list(Gql.nonNull(Gql.ID)),
+  resolve: (_, args) => {
+    is<{
+      readonly ids: ReadonlyArray<string>
+      readonly sizes?: ReadonlyArray<number | null> | null
+      readonly first: number | null
+      readonly last: number
+      readonly deep: ReadonlyArray<boolean> | null
+    }>()(args, true)
+    return Effect.succeed(args.ids)
+  }
+})
+Gql.withDefault(Gql.Int, null)
+// @ts-expect-error The type does not allow null.
+Gql.withDefault(Gql.nonNull(Gql.Int), null)
+// @ts-expect-error The default is not a number.
+Gql.withDefault(Gql.Int, "10")
+// @ts-expect-error A default belongs to an argument, not to a type inside it.
+Gql.list(Gql.withDefault(Gql.Int, 10))
+// @ts-expect-error A list of an output type is not an input type.
+Gql.field({ args: { users: Gql.list(UserType) }, output: Gql.String, resolve: () => Effect.succeed("") })
+Gql.field({ output: Gql.nonNull(Gql.list(Gql.Int)), resolve: () => Effect.succeed([1, null]) })
+// @ts-expect-error An item may not be null.
+Gql.field({ output: Gql.nonNull(Gql.list(Gql.nonNull(Gql.Int))), resolve: () => Effect.succeed([1, null]) })
 // @ts-expect-error Only declared arguments exist.
 Gql.field({ args: { id: Gql.nonNull(Gql.ID) }, output: Gql.String, resolve: (_, { key }) => Effect.succeed(key) })
 declare const symbol: unique symbol
@@ -218,7 +250,7 @@ Gql.field({ args: { [symbol]: Gql.nonNull(Gql.ID) }, output: Gql.String, resolve
 // @ts-expect-error An object type is not an input type.
 Gql.field({ args: { id: UserType }, output: Gql.String, resolve: () => Effect.succeed("") })
 
-type Identified = { readonly id: Gql.NonNullScalarType<string> }
+type Identified = { readonly id: Gql.InputOutputType<string> }
 const trims = (_: unknown, { id }: Gql.DecodedArguments<Identified>) => Effect.succeed(id.trim())
 accept<Gql.FieldOptions<unknown, Identified, string, never, never, never>>({ args: { id: Gql.nonNull(Gql.ID) }, output: Gql.nonNull(Gql.String), resolve: trims })
 // @ts-expect-error The resolver expects an argument that is not declared.

@@ -21,7 +21,7 @@ export interface PublicError {
 export interface ScalarDefinition {
   readonly kind: "Scalar"
   readonly name: string
-  readonly encode: (value: unknown) => Effect.Effect<string | number, unknown>
+  readonly encode: (value: unknown) => Effect.Effect<string | number | boolean, unknown>
   readonly decode: (input: unknown) => Effect.Effect<unknown, unknown>
 }
 
@@ -34,9 +34,9 @@ export interface ObjectDefinition<out R> {
 
 export type FieldDeclarations<R> = Readonly<Record<string, { readonly [definition]: FieldDefinition<never, R> }>>
 
-export interface ListDefinition<out R> {
+export interface ListDefinition<out Item> {
   readonly kind: "List"
-  readonly item: OutputDefinition<R>
+  readonly item: Item
 }
 
 export interface NonNullDefinition<out Inner> {
@@ -50,12 +50,22 @@ export interface QueryDefinition<out R> {
 }
 
 export type NamedDefinition<R> = ScalarDefinition | ObjectDefinition<R>
-export type NullableDefinition<R> = NamedDefinition<R> | ListDefinition<R>
+export type NullableDefinition<R> = NamedDefinition<R> | ListDefinition<OutputDefinition<R>>
 export type OutputDefinition<R> = NullableDefinition<R> | NonNullDefinition<NullableDefinition<R>>
-export type InputDefinition = ScalarDefinition | NonNullDefinition<ScalarDefinition>
+export type NullableInputDefinition = ScalarDefinition | ListDefinition<InputDefinition>
+export type InputDefinition = NullableInputDefinition | NonNullDefinition<NullableInputDefinition>
+
+/** An argument with the value that it has when the client leaves it out. */
+export interface DefaultDefinition {
+  readonly kind: "Default"
+  readonly type: InputDefinition
+  /** As the application declares it. Compilation checks it. */
+  readonly value: unknown
+}
+export type ArgumentDefinition = InputDefinition | DefaultDefinition
 
 export interface FieldDefinition<in Parent, out R> {
-  readonly args: ReadonlyMap<string, InputDefinition>
+  readonly args: ReadonlyMap<string, ArgumentDefinition>
   readonly output: OutputDefinition<R>
   /** Every failure has become a public error, and `report` has received it. Interrupting the request has not. */
   readonly resolve: (

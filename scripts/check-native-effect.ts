@@ -60,9 +60,10 @@ const rejectViolations = (violations: ReadonlyArray<Violation>): void => {
  * the public API.
  */
 const publicApi: ReadonlyMap<string, ReadonlyArray<string>> = new Map([[join(output, "index.d.ts"), [
-  "Arguments", "CompiledSchema", "DecodedArguments", "ErrorPolicy", "Field", "FieldOptions", "FieldServices", "ID",
-  "InputType", "InvalidSchemaError", "NonNullScalarType", "NullableType", "ObjectType", "OutputType", "PublicError",
-  "RecordServices", "ScalarType", "SchemaDefinition", "String", "compile", "field", "list", "mask", "nonNull", "object", "property", "schema"
+  "ArgumentType", "Arguments", "Boolean", "CompiledSchema", "DecodedArguments", "DefaultedType", "ErrorPolicy", "Field", "FieldOptions",
+  "FieldServices", "Float", "ID", "InputType", "Int", "InvalidSchemaError", "InputOutputType", "NullableInputOutputType", "NullableType", "ObjectType",
+  "OutputType", "PublicError", "RecordServices", "ScalarType", "SchemaDefinition", "String", "compile", "field", "list", "mask", "nonNull",
+  "object", "property", "schema", "withDefault"
 ]]])
 
 const tsc = join(root, "node_modules/.bin/tsc")

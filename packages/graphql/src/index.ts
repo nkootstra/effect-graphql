@@ -14,5 +14,15 @@ export { field, mask, property } from "./Field.ts"
 export type { Arguments, DecodedArguments, ErrorPolicy, Field, FieldOptions, FieldServices, PublicError, RecordServices } from "./Field.ts"
 export { compile, InvalidSchemaError, schema } from "./Schema.ts"
 export type { CompiledSchema, SchemaDefinition } from "./Schema.ts"
-export { ID, list, nonNull, object, String } from "./Type.ts"
-export type { InputType, NonNullScalarType, NullableType, ObjectType, OutputType, ScalarType } from "./Type.ts"
+export { Boolean, Float, ID, Int, list, nonNull, object, String, withDefault } from "./Type.ts"
+export type {
+  ArgumentType,
+  DefaultedType,
+  InputType,
+  InputOutputType,
+  NullableInputOutputType,
+  NullableType,
+  ObjectType,
+  OutputType,
+  ScalarType
+} from "./Type.ts"
