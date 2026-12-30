@@ -212,11 +212,18 @@ export interface SignatureDefinition<out R> extends Annotated {
   readonly output: OutputDefinition<R>
 }
 
+export interface Report {
+  /** Takes the error into the response. It runs in one step with the policy, so no interruption can come between them. */
+  readonly add: (error: PublicError) => void
+  /** The name of the field in the schema, for the log, such as `Query.user`. */
+  readonly field: () => string
+}
+
 export interface FieldDefinition<in Parent, out R> extends SignatureDefinition<R> {
   /** Every failure has become a public error, and `report` has received it. Interrupting the request has not. */
   readonly resolve: (
     parent: Parent,
     args: Readonly<Record<string, unknown>>,
-    report: (error: PublicError) => void
+    report: Report
   ) => Effect.Effect<unknown, PublicError, R>
 }

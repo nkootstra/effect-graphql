@@ -14,8 +14,11 @@ const failed = (reason: string) => Effect.fail(new Failed({ reason }))
 const resolve = <Parent>(field: Gql.Field<Parent>, parent: Parent) =>
   Effect.suspend(() => {
     const reported: Array<Gql.PublicError> = []
-    return field[definition].resolve(parent, {}, (error) => {
-      reported.push(error)
+    return field[definition].resolve(parent, {}, {
+      add: (error) => {
+        reported.push(error)
+      },
+      field: () => "Query.field"
     }).pipe(
       // The response takes what is reported, so it has to be the same.
       Effect.tapError((error) => Effect.sync(() => expect(reported).toStrictEqual([error])))

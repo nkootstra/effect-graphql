@@ -22,6 +22,7 @@ interface VariablePlan {
 
 /** An operation that is valid for its schema and waits for its variables. */
 export interface OperationPlan extends Pick<Operation, "type"> {
+  readonly name: string | undefined
   readonly types: InputContext["types"]
   readonly variables: ReadonlyArray<VariablePlan>
   readonly locate: (offset: number) => Location
@@ -59,7 +60,7 @@ export const planOperation = <R>(
     return estimated = estimateWork(operation.selectionSet, root, { fragments, listSize, types, reads: (selection) => isRead(selection, values, () => {}) })
   }
   const { offset, type } = operation
-  return { type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget), offset, estimate }
+  return { name: operation.name?.text, type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget), offset, estimate }
 }
 
 /** Whether a variable decides about a selection or one below it. */

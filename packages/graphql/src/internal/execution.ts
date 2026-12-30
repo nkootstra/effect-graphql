@@ -6,12 +6,14 @@ import {
   type InstanceDefinition,
   type NullableDefinition,
   type OutputDefinition,
-  type PublicError
+  type PublicError,
+  type Report
 } from "./definition.ts"
-import { toPublicError } from "./failure.ts"
+import { logField, toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, recordOf } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
+import { observeOperation, type Outcome } from "./telemetry.ts"
 import { workOfError, workOfField, workOfLeaf } from "./work.ts"
 
 export type ResponseValue = null | string | number | boolean | ReadonlyArray<ResponseValue> | ResponseMap
@@ -35,6 +37,8 @@ export interface ExecutionResult {
 }
 
 export interface ExecutionOptions {
+  /** What the client calls the operation, for its span. */
+  readonly name?: string | undefined
   /** How many resolvers of one request may run at the same time, at least 1. */
   readonly concurrency: number
   /** Shared with the decoding of the variables and arguments of the same request. */
@@ -54,9 +58,13 @@ type Propagated = typeof propagated
 interface Position {
   readonly path: ReadonlyArray<string | number>
   readonly selection: Selection
+  /** The object type that `selection` is selected from. */
+  readonly parent: string
   /** The work of this value that its list has counted already. */
   readonly counted?: number
 }
+
+const fieldOf = ({ parent, selection }: Position) => `${parent}.${selection.field}`
 
 /** Effect turns a failure into a defect when a sibling that it cancelled adds one, by a finalizer that dies. */
 const isPropagated = (reason: Cause.Reason<Propagated>) =>
@@ -152,7 +160,7 @@ const withFreshStack = <A, E, R>(path: Position["path"], completion: Effect.Effe
  * the client, and therefore a defect.
  */
 export const execute = <R>(schema: CompiledSchema<R>, operation: Operation, options: ExecutionOptions): Effect.Effect<ExecutionResult, never, R> =>
-  Effect.scopedWith((scope) => run(schema, operation, options, scope))
+  observeOperation({ name: options.name, type: operation.type }, Effect.scopedWith((scope) => run(schema, operation, options, scope)))
 
 const run = Effect.fnUntraced(function*<R>(
   schema: CompiledSchema<R>,
@@ -160,7 +168,7 @@ const run = Effect.fnUntraced(function*<R>(
   options: ExecutionOptions,
   /** Ends with the request. */
   scope: Scope.Scope
-): Effect.fn.Return<ExecutionResult, never, R> {
+): Effect.fn.Return<readonly [Outcome, ExecutionResult], never, R> {
   const { types } = schema[definition]
   // One request cannot use the permits of another.
   const permits = yield* Semaphore.make(options.concurrency)
@@ -186,6 +194,8 @@ const run = Effect.fnUntraced(function*<R>(
     if (isStopped()) return
     errors.push({ message, ...(path.length === 0 ? {} : { path }), ...(locations === undefined ? {} : { locations }) })
   }
+
+  const reportOf = (position: Position): Report => ({ add: record(position), field: () => fieldOf(position) })
 
   // Siblings that are ready to continue may fail in the same turn of the
   // scheduler. They get to record that before this failure interrupts them.
@@ -222,7 +232,7 @@ const run = Effect.fnUntraced(function*<R>(
   /** Reads a part of a value that a resolver returned. That can run code of the application, such as a getter. */
   const read = <A>(part: () => A, position: Position) =>
     Effect.sync(part).pipe(
-      Effect.catchCause(toPublicError(undefined, record(position))),
+      Effect.catchCause(toPublicError(undefined, reportOf(position))),
       Effect.catch(() => propagate)
     )
 
@@ -236,7 +246,7 @@ const run = Effect.fnUntraced(function*<R>(
       case "Enum":
         return Effect.matchEffect(type.encode(value), {
           onFailure: (issue) =>
-            Effect.logError(`A resolver returned a value that is not a valid ${type.name}`, issue).pipe(
+            logField(fieldOf(position), `A resolver returned a value that is not a valid ${type.name}`, issue).pipe(
               Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
             ),
           onSuccess: (json) => Effect.as(spend(workOfLeaf(json)), json)
@@ -280,7 +290,7 @@ const run = Effect.fnUntraced(function*<R>(
             const isMember = object?.kind === "Object" && object.definition === instance.object
               && (abstract?.kind === "Interface" || abstract?.kind === "Union") && abstract.possible.has(object.name)
             if (isMember) return executeSelections(object.name, instance.inner, position)
-            return Effect.logError(`A resolver returned a value that is not a valid ${type.name}`, instance.name ?? "It was not made with `as`").pipe(
+            return logField(fieldOf(position), `A resolver returned a value that is not a valid ${type.name}`, instance.name ?? "It was not made with `as`").pipe(
               Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
             )
           }
@@ -300,7 +310,7 @@ const run = Effect.fnUntraced(function*<R>(
       Effect.flatMap((args) =>
         // A type only selects from values that its fields accept. The permit
         // covers the resolver and not its children, which need permits too.
-        permits.withPermit(field.resolve(parent as never, args, record(position))).pipe(Effect.catch(() => propagate))
+        permits.withPermit(field.resolve(parent as never, args, reportOf(position))).pipe(Effect.catch(() => propagate))
       ),
       Effect.flatMap((value) => completeUncaught(field.output, value, position)),
       (completion) => catchAtNullable(field.output, completion)
@@ -377,7 +387,7 @@ const run = Effect.fnUntraced(function*<R>(
         const field = type?.kind === "Object" ? resolvedField(type, selection.field) : undefined
         if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
         return Effect.map(
-          executeField(field, parent, { path: [...position.path, selection.responseKey], selection }),
+          executeField(field, parent, { path: [...position.path, selection.responseKey], selection, parent: typeName }),
           (value) => [selection.responseKey, value] as const
         )
       },
@@ -389,12 +399,12 @@ const run = Effect.fnUntraced(function*<R>(
   const data = yield* catchPropagated(executeSelections(
     rootNames[operation.type],
     undefined,
-    { path: [], selection: { responseKey: "", field: "", selections: () => operation.selections } },
+    { path: [], parent: "", selection: { responseKey: "", field: "", selections: () => operation.selections } },
     operation.type === "mutation" ? 1 : "unbounded"
   ), Effect.succeed(null))
   if (isStopped()) {
     const undone = operation.type === "mutation" ? ". What it wrote before that is not undone" : ""
-    return { errors: [...errors, { message: `The operation was stopped, because it needs more work than the limit of ${options.work}${undone}` }], data: null }
+    return ["stopped", { errors: [...errors, { message: `The operation was stopped, because it needs more work than the limit of ${options.work}${undone}` }], data: null }]
   }
-  return errors.length === 0 ? { data } : { errors, data }
+  return errors.length === 0 ? ["success", { data }] : [data === null ? "failed" : "partial", { errors, data }]
 })

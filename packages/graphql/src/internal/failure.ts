@@ -1,18 +1,18 @@
 import { Cause, Effect } from "effect"
-import type { PublicError } from "./definition.ts"
+import type { PublicError, Report } from "./definition.ts"
 
 /** Turns a declared error into what a client may see, or into nothing that a client may see. */
 export type Expose<E> = ((error: E) => PublicError) | undefined
 
 const internalError: PublicError = { message: "Internal error" }
 
-/** Takes the error into the response. It runs in one step with the policy, so no interruption can come between them. */
-export type Report = (error: PublicError) => void
+export const logField = (field: string, message: string, detail: unknown): Effect.Effect<void> =>
+  Effect.annotateLogs(Effect.logError(message, detail), "graphql.field", field)
 
 /** The application sees the cause in its log, and the client does not see it at all. */
 const mask = (cause: Cause.Cause<unknown>, report: Report): Effect.Effect<never, PublicError> => {
-  report(internalError)
-  return Effect.andThen(Effect.logError("A GraphQL field failed", cause), Effect.fail(internalError))
+  report.add(internalError)
+  return Effect.andThen(logField(report.field(), "A GraphQL field failed", cause), Effect.fail(internalError))
 }
 
 /**
@@ -30,7 +30,7 @@ export const toPublicError = <E>(expose: Expose<E>, report: Report) => (cause: C
   try {
     // Only the message, because a policy may return an object that has more, such as the error itself.
     const { message } = expose(failure.error)
-    report({ message })
+    report.add({ message })
     return Effect.fail({ message })
   } catch (defect) {
     return mask(Cause.combine(cause, Cause.die(defect)), report)

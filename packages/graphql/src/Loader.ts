@@ -1,4 +1,5 @@
 import { Cache, Context, Effect, Exit, Fiber, type Request, RequestResolver } from "effect"
+import { recordBatch } from "./internal/telemetry.ts"
 
 export interface LoaderOptions {
   /** How many results it keeps. When it is full, it drops the one that nothing has asked for the longest. Without it, it keeps all of them as long as it exists. */
@@ -62,7 +63,7 @@ export const loader = <A extends Request.Any>(
             return waiting.size === 0 ? Fiber.interrupt(batch) : Effect.void
           })
         }
-        return resolver.runAll(entries, key)
+        return Effect.andThen(recordBatch(entries.length), resolver.runAll(entries, key))
       })
     })
     return Cache.make({
