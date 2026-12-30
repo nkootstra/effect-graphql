@@ -1,8 +1,8 @@
 import { Array as Arr, Cause, Effect, Semaphore } from "effect"
 import type { CompiledSchema } from "../Schema.ts"
+import { decodeInput, describeProblem } from "./coercion.ts"
 import {
   definition,
-  type FieldDefinition,
   type NullableDefinition,
   type OutputDefinition,
   type PublicError
@@ -10,6 +10,7 @@ import {
 import { toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
 import { argumentsOf, recordOf } from "./record.ts"
+import type { FieldPlan } from "./registry.ts"
 
 export type ResponseValue = null | string | number | boolean | ReadonlyArray<ResponseValue> | ResponseMap
 export interface ResponseMap {
@@ -105,22 +106,17 @@ export const execute = Effect.fnUntraced(function*<R>(
       return propagate
     })
 
-  const decodeArguments = (field: FieldDefinition<never, R>, position: Position) =>
+  const decodeArguments = (field: FieldPlan<R>, position: Position) =>
     Effect.gen(function*() {
       const decoded: Array<readonly [string, unknown]> = []
-      for (const [name, type] of field.args) {
+      for (const [name, { defaultInput, type }] of field.args) {
         const given = position.selection.args
-        const input = given?.get(name)
-        if (type.kind === "NonNull" && (input === undefined || input === null)) {
-          return yield* fail(position, `Argument "${name}" is required`)
-        }
-        if (input === null) decoded.push([name, null])
-        else if (given?.has(name) === true) {
-          const scalar = type.kind === "NonNull" ? type.inner : type
-          const value = yield* Effect.catch(scalar.decode(input), () =>
-            fail(position, `Argument "${name}" is not a valid ${scalar.name}`))
+        if (given?.has(name) === true) {
+          const value = yield* Effect.catch(decodeInput(type, given.get(name)), (problem) =>
+            fail(position, `Argument ${describeProblem(name, problem)}`))
           decoded.push([name, value])
-        }
+        } else if (defaultInput !== undefined) decoded.push([name, yield* Effect.orDie(decodeInput(type, defaultInput.value))])
+        else if (type.kind === "NonNull") return yield* fail(position, `Argument "${name}" is required`)
       }
       return argumentsOf(field.args.keys(), decoded)
     })
@@ -168,7 +164,7 @@ export const execute = Effect.fnUntraced(function*<R>(
     return type.kind === "NonNull" ? fail(position, "The value of this field may not be null") : Effect.succeed(null)
   }
 
-  const executeField = (field: FieldDefinition<never, R>, parent: unknown, position: Position) =>
+  const executeField = (field: FieldPlan<R>, parent: unknown, position: Position) =>
     decodeArguments(field, position).pipe(
       Effect.flatMap((args) =>
         // A type only selects from values that its fields accept. The permit

@@ -1,7 +1,7 @@
 import { Effect, type Types } from "effect"
 import { definition, type FieldDefinition, type PublicError } from "./internal/definition.ts"
 import { toPublicError } from "./internal/failure.ts"
-import type { InputType, OutputType } from "./Type.ts"
+import type { ArgumentType, DefaultedType, OutputType } from "./Type.ts"
 
 export type { PublicError }
 
@@ -17,18 +17,20 @@ export type FieldServices<F> = F extends Field<never, infer R> ? R : never
 export type RecordServices<Fields> = Fields extends unknown ? FieldServices<Fields[keyof Fields]> : never
 
 /** The declared arguments of a field. */
-export type Arguments = Readonly<Record<string, InputType<unknown>>>
+export type Arguments = Readonly<Record<string, ArgumentType<unknown>>>
 
 /** An argument that a record may not declare is `undefined` for the resolver when it does not. */
-type Decoded<T> = T extends InputType<infer A> ? A : T
+type Decoded<T> = T extends ArgumentType<infer A> ? A : T
 
-/** Not distributive: a type that is only sometimes nullable makes the argument optional. */
-type Optional<T> = [T] extends [InputType<infer A>] ? null extends A ? true : false : never
+/** Not distributive: a type that is only sometimes nullable makes the argument optional. A default never does. */
+type Optional<T> = [T] extends [DefaultedType<unknown>] ? false
+  : [T] extends [ArgumentType<infer A>] ? null extends A ? true : false
+  : never
 
 /** The keys with a known name. A key such as `string` does not say what a record has. */
 type LiteralKey<K extends string> = K extends unknown ? {} extends Record<K, unknown> ? never : K : never
 
-/** A required argument with a known name always has a value. */
+/** An argument with a known name always has a value when it is required or has a default. */
 type RequiredKey<K extends string, T> = Optional<T> extends true ? never : LiteralKey<K>
 
 /**
@@ -76,8 +78,8 @@ export function field<A, OutputServices, E, R, Parent, Args extends Arguments = 
   const expose = errors === mask ? undefined : errors
   return {
     [definition]: {
-      args: new Map(Object.entries<InputType<unknown>>(args ?? {}).map(([name, type]) => [name, type?.[definition]] as const)),
-      output: output[definition],
+      args: new Map(Object.entries<ArgumentType<unknown>>(args ?? {}).map(([name, type]) => [name, type?.[definition]] as const)),
+      output: output?.[definition],
       // The executor decodes each argument with the type declared here, which TypeScript cannot follow.
       resolve: (parent, decoded, report) =>
         Effect.suspend(() => resolve(parent, decoded as DecodedArguments<Args>)).pipe(Effect.catchCause(toPublicError(expose, report)))
@@ -92,7 +94,7 @@ export const property = <const K extends string, A, R>(
 ): Field<{ readonly [P in K]: A }, R> => ({
   [definition]: {
     args: new Map<string, never>(),
-    output: output[definition],
+    output: output?.[definition],
     resolve: (parent, _, report) =>
       Effect.sync(() => parent[key]).pipe(Effect.catchCause(toPublicError(undefined, report)))
   }

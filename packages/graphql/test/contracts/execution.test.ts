@@ -287,6 +287,82 @@ describe("arguments", () => {
     }))
 })
 
+/** The arguments that a resolver receives, as text, or the messages of the errors. */
+const received = (args: Gql.Arguments, given: ReadonlyArray<readonly [string, unknown]>) => {
+  const echo = Gql.field({ args, output: NonNullString, resolve: (_, decoded) => Effect.succeed(JSON.stringify(decoded)) })
+  return Effect.map(run(Gql.schema({ query: { echo } }), [{ responseKey: "echo", field: "echo", args: new Map(given) }]), ({ data, errors }) =>
+    errors === undefined ? data?.["echo"] : errors.map(({ message }) => message))
+}
+
+/** How many lists of one item are around a value. */
+const depthOf = (value: unknown): number => {
+  let depth = 0
+  for (let inner = value; Array.isArray(inner); inner = inner[0]) depth++
+  return depth
+}
+
+describe("lists and defaults of arguments", () => {
+  const { Boolean, Int, ID, list, nonNull, withDefault } = Gql
+  it.effect.each<readonly [string, Gql.InputType<unknown>, unknown, string]>([
+    ["a list", list(Int), [1, 2], "[1,2]"],
+    ["an empty list", list(nonNull(Int)), [], "[]"],
+    ["null instead of a list", list(nonNull(Int)), null, "null"],
+    ["a list with null", list(Int), [1, null], "[1,null]"],
+    ["one item without a list", nonNull(list(nonNull(Int))), 1, "[1]"],
+    ["one item for a list of lists", list(list(Int)), 1, "[[1]]"],
+    ["items for a list of lists", list(list(Int)), [1, [2, 3], null], "[[1],[2,3],null]"],
+    ["items that are decoded", list(ID), [1, "b"], `["1","b"]`]
+  ])("accept %s", ([, type, input, output]) =>
+    Effect.gen(function*() {
+      expect(yield* received({ a: type }, [["a", input]])).toBe(`{"a":${output}}`)
+    }))
+
+  it.effect.each<readonly [string, Gql.InputType<unknown>, unknown, string]>([
+    ["an item of the wrong type", list(Int), [1, "2"], `Argument "a[1]" is not a valid Int`],
+    ["a wrong item in a list of lists", list(list(Int)), [[1], [2, true]], `Argument "a[1][1]" is not a valid Int`],
+    ["null for a non-null item", list(nonNull(Int)), [1, null], `Argument "a[1]" is required`],
+    ["null for a non-null list", nonNull(list(Int)), null, `Argument "a" is required`],
+    ["one item of the wrong type", list(Boolean), 1, `Argument "a" is not a valid Boolean`],
+    ["a list where one value belongs", Int, [1], `Argument "a" is not a valid Int`]
+  ])("refuse %s", ([, type, input, message]) =>
+    Effect.gen(function*() {
+      expect(yield* received({ a: type }, [["a", input]])).toEqual([message])
+    }))
+
+  it.effect("accept one item for any number of lists", () =>
+    Effect.gen(function*() {
+      let type: Gql.InputType<unknown> = Gql.Int
+      for (let depth = 0; depth < 50_000; depth++) type = Gql.list(type as Gql.InputOutputType<unknown>)
+      const depth = Gql.field({ args: { a: type }, output: Gql.Int, resolve: (_, { a }) => Effect.succeed(depthOf(a)) })
+      const selection = { responseKey: "depth", field: "depth", args: new Map([["a", 1]]) }
+      expect(text(yield* run(Gql.schema({ query: { depth } }), [selection]))).toBe(`{"data":{"depth":50000}}`)
+    }))
+
+  it.effect("give each request its own default, also after a resolver changes one", () =>
+    Effect.gen(function*() {
+      const add = Gql.field({
+        args: { to: Gql.withDefault(nonNull(list(nonNull(Int))), [1]) },
+        output: NonNullString,
+        resolve: (_, { to }) => {
+          const changed = to as Array<number>
+          changed.push(2)
+          return Effect.succeed(JSON.stringify(changed))
+        }
+      })
+      const compiled = yield* Gql.compile(Gql.schema({ query: { add } }))
+      const request = execute(compiled, { selections: [select("add")] }, { concurrency: 1 })
+      expect([text(yield* request), text(yield* request)]).toEqual([`{"data":{"add":"[1,2]"}}`, `{"data":{"add":"[1,2]"}}`])
+    }))
+
+  it.effect("use a default only for an argument that the client leaves out", () =>
+    Effect.gen(function*() {
+      const args = { first: withDefault(Int, 2), last: withDefault(nonNull(list(ID)), ["x"]), none: withDefault(Int, null), plain: Int }
+      expect(yield* received(args, [])).toBe(`{"first":2,"last":["x"],"none":null}`)
+      expect(yield* received(args, [["first", null], ["last", ["y"]], ["none", 1], ["plain", 3]])).toBe(`{"first":null,"last":["y"],"none":1,"plain":3}`)
+      expect(yield* received(args, [["last", null]])).toEqual([`Argument "last" is required`])
+    }))
+})
+
 describe("concurrency", () => {
   /** A tree of three levels, whose resolvers count how many of them run at the same time. */
   const countingTree = Effect.gen(function*() {

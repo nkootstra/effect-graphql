@@ -7,6 +7,15 @@ const Domain = Schema.Struct({ id: Schema.String })
 type Domain = typeof Domain.Type
 const id = Gql.property("id", Gql.ID)
 const returns = <R>(output: Gql.OutputType<Domain, R>) => Gql.field({ output, resolve: () => Effect.succeed({ id: "1" }) })
+const accepting = (args: Gql.Arguments) => Gql.field({ args, output: Gql.String, resolve: () => Effect.succeed("") })
+
+const one = (output: Gql.OutputType<number>) => Gql.field({ output, resolve: () => Effect.succeed(1) })
+
+const revoked = (): ReadonlyArray<number> => {
+  const { proxy, revoke } = Proxy.revocable([1], {})
+  revoke()
+  return proxy
+}
 
 /** The problems that compilation reports. */
 const problems = <R>(query: Readonly<Record<string, Gql.Field<unknown, R>>>) =>
@@ -93,6 +102,70 @@ describe("compile", () => {
       const args: { readonly id: Gql.ScalarType<string> } = more
       expect(yield* problems({ a: Gql.field({ args, output: Gql.String, resolve: () => Effect.succeed("") }) }))
         .toEqual(["Query.a(junk:): is not an input type", "Query.a(nothing:): is not an input type", "Query.a(object:): is not an input type"])
+    }))
+
+  it.effect("finds the types and the kinds inside the lists of arguments", () =>
+    Effect.gen(function*() {
+      const compiled = yield* Gql.compile(Gql.schema({ query: { a: accepting({ ids: Gql.nonNull(Gql.list(Gql.nonNull(Gql.list(Gql.Int)))) }) } }))
+      expect([...compiled[definition].keys()].toSorted()).toEqual(["Int", "Query", "String"])
+
+      // The types refuse these, so they only get here through a record or a type that hides them.
+      const objects = Gql.list(Gql.object("A", Domain, { id })) as unknown as Gql.InputType<unknown>
+      expect(yield* problems({ a: accepting({ objects, inDefault: Gql.withDefault(objects, null) }) }))
+        .toEqual(["Query.a(objects:): is not an input type", "Query.a(inDefault:): is not an input type"])
+    }))
+
+  it.effect("rejects nonNull around nonNull, which only code without types can declare", () =>
+    Effect.gen(function*() {
+      const twice = Gql.nonNull(Gql.nonNull(Gql.Int) as unknown as typeof Gql.Int)
+      const untyped = Gql.nonNull({} as unknown as typeof Gql.Int)
+      expect(yield* problems({ a: accepting({ x: twice, y: Gql.list(twice) }), b: one(twice), c: one(untyped) })).toEqual([
+        "Query.a(x:): is not an input type",
+        "Query.a(y:): is not an input type",
+        "Query.b: does not have an output type",
+        "Query.c: does not have an output type"
+      ])
+      const missing = undefined as unknown as typeof Gql.Int
+      const args = { x: Gql.nonNull(missing), y: Gql.list(missing), z: Gql.withDefault(missing, 1) }
+      expect(yield* problems({ a: accepting(args), b: one(missing), c: Gql.property("c", missing) as Gql.Field<unknown> })).toEqual([
+        "Query.a(x:): is not an input type",
+        "Query.a(y:): is not an input type",
+        "Query.a(z:): is not an input type",
+        "Query.b: does not have an output type",
+        "Query.c: does not have an output type"
+      ])
+      // The arguments of a field with such an output are checked too.
+      const both = Gql.field({ args: { x: twice }, output: twice, resolve: () => Effect.succeed(1) })
+      expect(yield* problems({ both })).toEqual(["Query.both: does not have an output type", "Query.both(x:): is not an input type"])
+    }))
+
+  it.effect.each<readonly [string, Gql.ArgumentType<unknown>, string]>([
+    ["is too large", Gql.withDefault(Gql.Int, 2 ** 31), "Int"],
+    ["is not a number", Gql.withDefault(Gql.nonNull(Gql.Float), Number.NaN), "Float!"],
+    ["has an item that does not fit", Gql.withDefault(Gql.nonNull(Gql.list(Gql.nonNull(Gql.Int))), [1, 1.5]), "[Int!]!"],
+    ["is null for a non-null type", Gql.withDefault(Gql.nonNull(Gql.Int), null as unknown as number), "Int!"],
+    ["is undefined", Gql.withDefault(Gql.Int, undefined as unknown as null), "Int"],
+    ["has a position without a value", Gql.withDefault(Gql.list(Gql.Int), Array.from<number>({ length: 1 })), "[Int]"],
+    ["cannot be read", Gql.withDefault(Gql.list(Gql.Int), Object.defineProperty([1], 0, {
+      get: () => {
+        throw new Error("private")
+      }
+    })), "[Int]"],
+    ["shows another value to an iterator", Gql.withDefault(Gql.list(Gql.Int), Object.assign([1.5], { [Symbol.iterator]: () => [1].values() })), "[Int]"],
+    ["is a proxy that is revoked", Gql.withDefault(Gql.list(Gql.Int), revoked()), "[Int]"],
+    ["is one item for a list", Gql.withDefault(Gql.list(Gql.Int), 1 as unknown as null), "[Int]"]
+  ])("rejects a default that %s", ([, type, name]) =>
+    Effect.gen(function*() {
+      expect(yield* problems({ a: accepting({ x: type }) })).toEqual([`Query.a(x:): has a default that is not a valid ${name}`])
+    }))
+
+  it.effect("keeps the default that was declared, also when the application changes it later", () =>
+    Effect.gen(function*() {
+      const value = [1]
+      const types = (yield* Gql.compile(Gql.schema({ query: { a: accepting({ x: Gql.withDefault(Gql.list(Gql.Int), value) }) } })))[definition]
+      value.push(2)
+      const query = types.get("Query")
+      expect(query?.kind === "Object" && query.fields.get("a")?.args.get("x")?.defaultInput).toEqual({ value: [1] })
     }))
 
   it.effect("finds the type inside any number of lists", () =>

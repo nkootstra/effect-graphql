@@ -9,7 +9,9 @@ export interface ConsumerVersions {
 }
 
 /** The public surface a release must have. Change it in the pull request that changes the surface. */
-const names = ["ID", "InvalidSchemaError", "String", "compile", "field", "list", "mask", "nonNull", "object", "property", "schema"]
+const names = [
+  "Boolean", "Float", "ID", "Int", "InvalidSchemaError", "String", "compile", "field", "list", "mask", "nonNull", "object", "property", "schema", "withDefault"
+]
 
 const program = `import * as Gql from "@nkootstra/effect-graphql"
 import { Context, Effect, Schema } from "effect"
@@ -27,7 +29,7 @@ const UserType = Gql.object("User", User, {
   shout: Gql.field({ output: Gql.nonNull(Gql.String), resolve: (user) => Effect.succeed(user.name.toUpperCase()) })
 })
 const user = Gql.field({
-  args: { id: Gql.nonNull(Gql.ID) },
+  args: { id: Gql.nonNull(Gql.ID), tags: Gql.list(Gql.Int), limit: Gql.withDefault(Gql.Float, 0.5), strict: Gql.withDefault(Gql.Boolean, null) },
   output: UserType,
   resolve: (_, { id }) => Users.use((users) => users.find(id)),
   errors: (error) => ({ message: error._tag })
