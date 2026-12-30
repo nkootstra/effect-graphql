@@ -11,7 +11,7 @@ import {
   type ObjectDefinition,
   type OutputDefinition
 } from "./definition.ts"
-import { builtInScalars } from "./scalars.ts"
+import { builtInScalars, copyJson } from "./scalars.ts"
 
 export interface Diagnostic {
   /** The declaration that is wrong, such as `User.name` or `User.name(first:)`. */
@@ -97,7 +97,7 @@ export const makeRegistry = Effect.fnUntraced(function*<R>(query: ObjectDefiniti
   const planArgument = (declared: ArgumentDefinition, type: InputDefinition, place: string): Effect.Effect<ArgumentPlan> =>
     declared.kind !== "Default" ? Effect.succeed({ type }) : Effect.suspend(() => encodeInput(type, declared.value)).pipe(
       // A codec of the application may refuse what it encoded itself.
-      Effect.tap((value) => decodeInput(type, value)),
+      Effect.tap((value) => decodeInput(type, copyJson(value))),
       Effect.map((value) => ({ type, defaultInput: { value } })),
       // Reading the default can run code of the application, such as a getter.
       Effect.catchCause(() => {

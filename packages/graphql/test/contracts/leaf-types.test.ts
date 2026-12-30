@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "@effect/vitest"
-import { Deferred, Effect, Exit, Fiber, Logger, Schema, SchemaTransformation } from "effect"
+import { Deferred, Effect, Exit, Fiber, Logger, Schema, SchemaGetter, SchemaTransformation } from "effect"
 import * as Gql from "../../src/index.ts"
 
 /** A field that returns the arguments it received. */
@@ -278,7 +278,26 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
     Effect.gen(function*() {
       const value = { public: 1 }
       Object.defineProperty(value, "toJSON", { value: () => ({ private: 1 }) })
-      expect((yield* returning(Any, [value])).response).toEqual({ data: { value: [{ public: 1 }] } })
+      // An array can hide an index, and the item is still in the response.
+      const items: Array<Schema.Json> = []
+      Object.defineProperty(items, "0", { value })
+      for (const list of [[value], items]) {
+        expect(JSON.stringify((yield* returning(Any, list)).response)).toBe(`{"data":{"value":[{"public":1}]}}`)
+      }
+    }))
+
+  it.effect("keeps a default as it is, also when the codec changes what it decodes", () =>
+    Effect.gen(function*() {
+      const Items = Gql.scalar("Items", {
+        codec: Schema.Json.pipe(Schema.decode({
+          decode: SchemaGetter.transform((items) => {
+            ;(items as Array<Schema.Json>).push("changed")
+            return items
+          }),
+          encode: SchemaGetter.passthrough()
+        }))
+      })
+      expect(yield* received({ items: Gql.withDefault(Items, ["a"]) }, "{ echo }")).toEqual({ items: ["a", "changed"] })
     }))
 
   it.effect("checks what it returns, also when reading a value again gives something else", () =>

@@ -86,7 +86,8 @@ export const copyJson = <A>(json: A): A => {
   const copies = new Map<object, object>([[root, root]])
   // A Map also visits the copies that are added during the loop.
   for (const [original, copy] of copies) {
-    for (const key of Object.keys(original)) {
+    // An index of an array can be hidden, and still be part of its JSON.
+    for (const key of Arr.isArray(original) ? original.keys() : Object.keys(original)) {
       const part = Reflect.get(copy, key) as unknown
       if (!Predicate.isObjectOrArray(part) || !(Arr.isArray(part) || isPlain(part))) continue
       const known = copies.get(part)
