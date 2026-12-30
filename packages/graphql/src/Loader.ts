@@ -29,7 +29,8 @@ const Waiter = Context.Reference<Waiter | undefined>("@nkootstra/effect-graphql/
  * The result is a `Cache` of Effect, so `Cache.get`, `Cache.invalidate` and
  * `Cache.refresh` work with it. `RequestResolver.asCache` makes one too, but a
  * batch of that goes on after the operation is interrupted. This one interrupts
- * a batch as soon as nothing waits for it.
+ * a batch as soon as nothing waits for it. The exception is a read that two
+ * lookups shared through `RequestResolver.withCache`: Effect lets that one end.
  */
 export const loader = <A extends Request.Any>(
   resolver: RequestResolver.RequestResolver<A>,

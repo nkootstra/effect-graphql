@@ -188,6 +188,8 @@ None of these is a maximum that a backend can rely on. `RequestResolver.batchN` 
 
 When nothing waits for a batch any more, because its operation is interrupted or a failure made its fields useless, the loader interrupts it. That is what it adds to `RequestResolver.asCache`, where the batch goes on. `RequestResolver.withCache` is not a replacement: it remembers for all operations together, and cannot forget one key after a write. The interrupted operation ends after the batch has cleaned up, so a read that is `Effect.uninterruptible` holds it up.
 
+There is one exception. When a second operation has waited for a read of the first one, through a resolver that both share and that `RequestResolver.withCache` made, Effect lets that read go on until the backend answers, also when both operations are gone. Give the backend a deadline of its own there, with `Effect.timeout` inside the resolver.
+
 ### After a write
 
 A loader keeps what it has read until the operation ends. The root fields of a mutation share it, so a field that writes has to say what changed:
