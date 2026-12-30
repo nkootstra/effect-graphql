@@ -77,11 +77,12 @@ export const isPlain = (value: object): boolean => {
 
 /**
  * A copy with arrays and plain objects of its own, so that a change to one of
- * the two does not reach the other. What is no JSON stays what it is. It does
- * not call itself, because JSON can be deeper than calls can be, and it copies
- * a part once that is in more than one place.
+ * the two does not reach the other. An object of another kind becomes undefined,
+ * which is no JSON: such an object can look like a plain one when it is read
+ * again. It does not call itself, because JSON can be deeper than calls can be,
+ * and it copies a part once that is in more than one place.
  */
-export const copyJson = <A>(json: A): A => {
+export const copyJson = (json: unknown): unknown => {
   const root = { json }
   const copies = new Map<object, object>([[root, root]])
   // A Map also visits the copies that are added during the loop.
@@ -89,10 +90,10 @@ export const copyJson = <A>(json: A): A => {
     // The copy says what there is to visit. The original can hide an item, or have a `keys` of its own.
     for (const key of Object.keys(copy)) {
       const part = Reflect.get(copy, key) as unknown
-      if (!Predicate.isObjectOrArray(part) || !(Arr.isArray(part) || isPlain(part))) continue
+      if (!Predicate.isObjectOrArray(part)) continue
       const known = copies.get(part)
-      const own = known ?? (Arr.isArray(part) ? Array.from({ length: part.length }, (_, index): unknown => part[index]) : Object.fromEntries(Object.entries(part)))
-      if (known === undefined) copies.set(part, own)
+      const own = known ?? (Arr.isArray(part) ? Array.from({ length: part.length }, (_, index): unknown => part[index]) : isPlain(part) ? Object.fromEntries(Object.entries(part)) : undefined)
+      if (known === undefined && own !== undefined) copies.set(part, own)
       Reflect.set(copy, key, own)
     }
   }
