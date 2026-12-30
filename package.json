@@ -20,6 +20,7 @@
     "test:core-conformance": "vitest run --project core-conformance",
     "test:reference-parity": "vitest run --project reference-parity",
     "test:http-conformance": "vitest run --project http-conformance",
+    "measure": "node --expose-gc packages/graphql/test/measure/run.ts",
     "nightly": "bash scripts/nightly/run.sh",
     "check:commits": "node scripts/check-commits.ts",
     "check:native-effect": "node scripts/check-native-effect.ts",

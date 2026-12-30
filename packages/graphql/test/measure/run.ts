@@ -1,0 +1,215 @@
+/**
+ * Measures the library and compares the result with `budgets.json`:
+ *
+ *     pnpm run measure
+ *
+ * The times say something about this machine only, so their budgets are wide.
+ * What a machine does not change is exact: reads of the backend and fibers that are left.
+ */
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
+import { Cache, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Metric, Request, RequestResolver, Schema } from "effect"
+import { HttpClient, HttpClientRequest, HttpRouter } from "effect/http"
+import { readFileSync } from "node:fs"
+import { cpus, totalmem } from "node:os"
+import * as Gql from "../../src/index.ts"
+import * as GqlHttp from "../../src/http.ts"
+
+class GetAuthor extends Request.TaggedClass("GetAuthor")<{ readonly id: string }, { readonly id: string }> {}
+class Authors extends Context.Service<Authors, Cache.Cache<GetAuthor, { readonly id: string }>>()("measure/Authors") {}
+
+const Author = Gql.object("Author", Schema.Struct({ id: Schema.String }), { id: Gql.property("id", Gql.nonNull(Gql.ID)) })
+const Post = Gql.object("Post", Schema.Struct({ id: Schema.String, title: Schema.String, authorId: Schema.String }), {
+  id: Gql.property("id", Gql.nonNull(Gql.ID)),
+  title: Gql.property("title", Gql.nonNull(Gql.String)),
+  author: Gql.field({ output: Author, resolve: ({ authorId }) => Authors.use((authors) => Cache.get(authors, new GetAuthor({ id: authorId }))) })
+})
+const posts = Array.from({ length: 1_000 }, (_, index) => ({ id: `${index}`, title: `Post ${index}`, authorId: `${index % 50}` }))
+
+/** What a run counts besides its time. */
+const reads = { batches: 0, keys: 0 }
+const findAuthors = RequestResolver.make<GetAuthor>((entries) =>
+  Effect.sync(() => {
+    reads.batches++
+    reads.keys += entries.length
+    for (const entry of entries) entry.completeUnsafe(Exit.succeed({ id: entry.request.id }))
+  }))
+const authors = Effect.provideServiceEffect(Authors, Gql.loader(findAuthors))
+
+/** An object type with 10 fields. */
+const makeType = (index: number, next: () => Gql.ObjectType<object>) =>
+  Gql.object(`Type${index}`, Schema.Struct({}), () => ({
+    next: Gql.field({ output: next(), resolve: () => Effect.succeed({}) }),
+    ...Object.fromEntries(Array.from({ length: 9 }, (_, field) => [
+      `field${field}`,
+      Gql.field({ args: { first: Gql.Int }, output: Gql.String, resolve: () => Effect.succeed("") })
+    ]))
+  }))
+/** 100 object types. Each refers to the one before it, and the first to the last. */
+const large = () => {
+  const last: Gql.ObjectType<object> = Array.from({ length: 99 }).reduce<Gql.ObjectType<object>>(
+    (before, _, index) => makeType(index + 1, () => before),
+    makeType(0, () => last)
+  )
+  return Gql.schema({ query: { start: Gql.field({ output: last, resolve: () => Effect.succeed({}) }) } })
+}
+
+const waiting = Latch.makeUnsafe(false)
+let hasStarted = Deferred.makeUnsafe<void>()
+let started = 0
+let released = 0
+/** The default `concurrency`. */
+const waiters = 16
+
+const api = Gql.schema({
+  query: {
+    posts: Gql.field({ args: { first: Gql.nonNull(Gql.Int) }, output: Gql.nonNull(Gql.list(Gql.nonNull(Post))), resolve: (_, { first }) => Effect.succeed(posts.slice(0, first)) }),
+    slow: Gql.field({ args: { id: Gql.ID }, output: Gql.Int, resolve: () => Effect.as(Effect.sleep("20 millis"), 1) }),
+    wait: Gql.field({
+      args: { id: Gql.ID },
+      output: Gql.Int,
+      resolve: () =>
+        Effect.suspend(() => {
+          if (++started === waiters) Deferred.doneUnsafe(hasStarted, Effect.void)
+          return Effect.as(waiting.await, 1)
+        }).pipe(Effect.onInterrupt(() => Effect.sync(() => {
+          released++
+        })))
+    })
+  }
+})
+const repeated = (field: string, length: number) => `{ ${Array.from({ length }, (_, index) => `f${index}: ${field}(id: "${index}")`).join(" ")} }`
+const page = "query Page($first: Int!) { posts(first: $first) { id title } }"
+const pageWithAuthors = "query Page($first: Int!) { posts(first: $first) { id title author { id } } }"
+const largeDocument = `{ ${Array.from({ length: 200 }, (_, index) => `p${index}: posts(first: ${index}) { ...Card author { id } }`).join(" ")} } fragment Card on Post { id title author { id } }`
+
+const expect = (holds: boolean, what: string) => holds ? Effect.void : Effect.die(new Error(what))
+const succeeds = (result: Gql.ExecutionResult) => expect(result.errors === undefined && result.data != null, JSON.stringify(result.errors))
+
+interface Measured {
+  readonly runs: number
+  readonly first: number
+  readonly p50: number
+  readonly p95: number
+  readonly batches: number
+  readonly keys: number
+}
+const round = (value: number) => Number(value.toPrecision(3))
+
+/** Runs an effect many times, one after the other. The first run is cold and is shown apart. */
+const measure = Effect.fnUntraced(function*<E, R>(runs: number, effect: Effect.Effect<unknown, E, R>) {
+  reads.batches = 0
+  reads.keys = 0
+  const times: Array<number> = []
+  for (let run = 0; run <= runs; run++) {
+    const start = performance.now()
+    yield* effect
+    times.push(performance.now() - start)
+  }
+  const [first = 0, ...others] = times
+  const sorted = others.toSorted((a, b) => a - b)
+  const at = (part: number) => round(sorted[Math.floor(sorted.length * part)] ?? 0)
+  return { runs, first: round(first), p50: at(0.5), p95: at(0.95), batches: reads.batches / (runs + 1), keys: reads.keys / (runs + 1) } satisfies Measured
+})
+
+const megabyte = 1024 * 1024
+const heapUsed = () => {
+  if (global.gc === undefined) throw new Error("Run this with --expose-gc")
+  global.gc()
+  return process.memoryUsage().heapUsed / megabyte
+}
+
+/** Repeats requests, and says what they leave behind. The first requests fill caches of the runtime, so these are not counted. */
+const leftBy = Effect.fnUntraced(function*<E, R>(requests: number, concurrency: number, effect: Effect.Effect<unknown, E, R>) {
+  // Found by its name in all metrics, because a metric with another description would be another one.
+  // A client has its response a moment before the fiber of the server ends, so this waits first.
+  const activeFibers = Effect.map(Effect.andThen(Effect.sleep("100 millis"), Metric.snapshot), (metrics) => {
+    const found = metrics.find(({ id }) => id === "child_fibers_active")
+    if (found?.type !== "Gauge") throw new Error("Effect does not count its fibers")
+    return Number(found.state.value)
+  })
+  const work = Effect.forEach(Array.from({ length: requests }), () => effect, { concurrency, discard: true })
+  yield* work
+  const fibersBefore = yield* activeFibers
+  const heapBefore = heapUsed()
+  let peak = 0
+  yield* Effect.forEach(Array.from({ length: 5 }), () =>
+    Effect.andThen(work, Effect.sync(() => {
+      peak = Math.max(peak, process.memoryUsage().heapUsed / megabyte)
+    })))
+  const fibersAfter = yield* activeFibers
+  return { requests: requests * 5, heapGrowth: round(Math.max(0, heapUsed() - heapBefore)), peakHeap: round(peak), fibersLeft: fibersAfter - fibersBefore }
+})
+
+const program = Effect.gen(function*() {
+  const compiled = yield* Gql.compile(api)
+  const small = yield* Gql.prepare(compiled, page)
+  const joined = yield* Gql.prepare(compiled, pageWithAuthors)
+  const slow = yield* Gql.prepare(compiled, repeated("slow", 100))
+  const wait = yield* Gql.prepare(compiled, repeated("wait", 1_000))
+  const run = (operation: Gql.PreparedOperation, first = 0) => Effect.flatMap(Gql.execute(compiled, { operation, variables: { first } }), succeeds)
+  const cancel = Effect.gen(function*() {
+    hasStarted = Deferred.makeUnsafe()
+    started = 0
+    released = 0
+    const fiber = yield* Effect.forkChild(Gql.execute(compiled, { operation: wait }))
+    yield* Deferred.await(hasStarted)
+    yield* Fiber.interrupt(fiber)
+    yield* expect(released === waiters, `${released} of ${waiters} resolvers were interrupted`)
+  }).pipe(authors)
+  const request = HttpClientRequest.post("/graphql").pipe(HttpClientRequest.bodyJsonUnsafe({ query: pageWithAuthors, variables: { first: 10 } }))
+  const overHttp = Effect.flatMap(HttpClient.execute(request), (response) => Effect.andThen(expect(response.status === 200, `status ${response.status}`), response.json))
+
+  const times: Record<string, Measured> = {
+    "compile 100 types with 1,000 fields": yield* measure(30, Effect.suspend(() => Gql.compile(large()))),
+    "parse and check a document with 1,000 fields": yield* measure(100, Gql.prepare(compiled, largeDocument)),
+    "run a prepared operation, 100 objects": yield* measure(500, authors(run(small, 100))),
+    "run a prepared operation, 1,000 objects": yield* measure(100, authors(run(small, 1_000))),
+    "1,000 objects that need 50 keys": yield* measure(100, authors(run(joined, 1_000))),
+    "100 fields that wait 20 ms": yield* measure(20, authors(run(slow))),
+    "interrupt 1,000 fields that wait": yield* measure(100, cancel),
+    "a request over HTTP, 10 objects": yield* measure(1_000, overHttp)
+  }
+  const left = {
+    "without HTTP": yield* leftBy(2_000, 10, authors(run(joined, 20))),
+    "interrupted": yield* leftBy(200, 1, cancel),
+    "over HTTP": yield* leftBy(2_000, 10, overHttp)
+  }
+  return { times, left }
+})
+
+const { left, times } = await program.pipe(
+  Effect.provide(
+    HttpRouter.serve(GqlHttp.route(api, { path: "/graphql", request: Layer.effect(Authors, Gql.loader(findAuthors)) }), { disableLogger: true, disableListenLog: true }).pipe(
+      Layer.provideMerge(NodeHttpServer.layerTest)
+    )
+  ),
+  Metric.enableRuntimeMetrics,
+  Effect.runPromise
+)
+
+interface Budgets {
+  readonly times: Readonly<Record<string, { readonly p50: number; readonly batches: number; readonly keys: number }>>
+  readonly left: { readonly heapGrowth: number; readonly fibersLeft: number }
+}
+const budgets: Budgets = JSON.parse(readFileSync(new URL("budgets.json", import.meta.url), "utf8"))
+
+console.log(`Node ${process.version}, ${process.platform} ${process.arch}, ${cpus()[0]?.model}, ${cpus().length} cores, ${Math.round(totalmem() / 1024 / megabyte)} GB\n`)
+console.table(times)
+console.table(left)
+
+const problems: Array<string> = []
+const atMost = (what: string, value: number, budget: number | undefined) => {
+  if (budget === undefined || !(value <= budget)) problems.push(`${what}: ${value} is more than ${budget ?? "a budget that is missing"}`)
+}
+for (const [name, { batches, keys, p50 }] of Object.entries(times)) {
+  const budget = budgets.times[name]
+  atMost(`${name}, p50 in ms`, p50, budget?.p50)
+  atMost(`${name}, batches`, batches, budget?.batches)
+  atMost(`${name}, keys`, keys, budget?.keys)
+}
+for (const [name, { fibersLeft, heapGrowth }] of Object.entries(left)) {
+  atMost(`${name}, growth of the heap in MB`, heapGrowth, budgets.left.heapGrowth)
+  atMost(`${name}, fibers left`, fibersLeft, budgets.left.fibersLeft)
+}
+for (const problem of problems) console.error(problem)
+process.exit(problems.length === 0 ? 0 : 1)
