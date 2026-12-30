@@ -12,7 +12,7 @@ interface Workflow {
 interface Job {
   readonly if?: string
   readonly name?: string
-  readonly needs?: ReadonlyArray<string>
+  readonly needs?: string | ReadonlyArray<string>
   readonly strategy?: unknown
   readonly "continue-on-error"?: unknown
   readonly steps: ReadonlyArray<{ readonly if?: string; readonly uses?: string; readonly with?: Readonly<Record<string, unknown>>; readonly run?: string; readonly "continue-on-error"?: unknown }>
@@ -28,6 +28,8 @@ const others = [
 ]
 
 const commands = (job: string) => workflow.jobs[job]?.steps.flatMap((step) => step.run ?? [])
+
+const isAbout = (action: string) => (step: Job["steps"][number]) => step.uses?.startsWith(`actions/${action}@`)
 
 const requireSuccess = (needs: unknown, ...required: ReadonlyArray<string>) =>
   run(repositoryRoot, process.execPath, ["scripts/ci/require-success.ts", ...required], { NEEDS: JSON.stringify(needs) })
@@ -47,12 +49,23 @@ describe("the conformance workflow", () => {
     for (const job of ["core-conformance", "reference-parity", "http-conformance"]) {
       expect(commands(job)).toContain(`pnpm run test:${job}`)
     }
-    expect(commands("http-conformance")).toContain("pnpm run test:example")
+    expect(commands("http-conformance")).toEqual(expect.arrayContaining([
+      "pnpm run test:example", 'pnpm run check:package example --from "$RUNNER_TEMP/package"'
+    ]))
     expect(commands("native-effect")).toContain("node scripts/check-native-effect.ts")
     expect(commands("package")).toContain('pnpm run check:package pack --out "$RUNNER_TEMP/package"')
     expect(commands("effect-contracts")).toEqual(expect.arrayContaining([
       "pnpm run test:contracts", 'pnpm run check:package consume --from "$RUNNER_TEMP/package"'
     ]))
+  })
+
+  it.each(["effect-contracts", "http-conformance"])("gives %s the archive that the package job made", (job) => {
+    const archive = { name: "package", path: "${{ runner.temp }}/package" }
+
+    expect(workflow.jobs["package"]?.steps.find(isAbout("upload-artifact"))?.with).toMatchObject(archive)
+    expect(workflow.jobs[job]?.needs).toBe("package")
+    expect(workflow.jobs[job]?.steps.find(isAbout("download-artifact"))?.with).toEqual(archive)
+    expect(commands(job)?.join("\n")).not.toContain("check:package pack")
   })
 
   it("tests the lowest and the newest reviewed version of each supported Node line", () => {
@@ -62,6 +75,11 @@ describe("the conformance workflow", () => {
     expect(workflow.jobs["effect-contracts"]?.strategy).toEqual({
       "fail-fast": false,
       matrix: { node: ["22.18.0", "22.24.0", "24.11.0", "24.24.0", "26.0.0", "26.15.1"] }
+    })
+    // The example needs a newer Node 22 than the library, for its platform package.
+    expect(workflow.jobs["http-conformance"]?.strategy).toEqual({
+      "fail-fast": false,
+      matrix: { node: ["22.19.0", "22.24.0", "24.11.0", "24.24.0", "26.0.0", "26.15.1"] }
     })
   })
 

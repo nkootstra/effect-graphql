@@ -17,7 +17,7 @@ The second command enables the commit message hook. If you already use local hoo
 | `pnpm run build` | Builds ESM and declarations into `packages/graphql/dist` |
 | `pnpm run check:native-effect` | Checks that the library stays a native Effect library |
 | `pnpm run check:coverage` | Runs the conformance cases and compares them with the list of rules |
-| `pnpm run check:package` | Packs the library, inspects the archive and uses it from a new project. Needs the npm registry |
+| `pnpm run check:package` | Packs the library, inspects the archive, and uses it from a new project and from a copy of `examples/http`. Needs the npm registry, and Node 22.19 or later in the 22 line |
 | `pnpm run check` | Runs all of the above |
 | `pnpm run nightly` | Compares the library, the pinned GraphQL.js and its newest commit. Needs the network, and is not part of `check` |
 

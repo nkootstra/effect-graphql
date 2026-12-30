@@ -63,6 +63,8 @@ This prints:
 
 `execute` never fails. A document that is not valid, an operation that does not exist or a variable that does not fit gives a result with `errors` and without `data`, and then no resolver runs. An error in a resolver gives `errors` next to the `data` of the other fields. Interrupting `execute` interrupts its resolvers.
 
+The library has no HTTP support yet. The repository has [an example](https://github.com/nkootstra/effect-graphql/tree/main/examples/http) of a server with one route that you can run. It is not part of this package and not for production.
+
 ## What a query can use
 
 | Supported | Refused with an error for now |
