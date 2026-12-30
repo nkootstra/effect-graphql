@@ -24,18 +24,24 @@ export const listen = async (listener: RequestListener, calls: Endpoint["calls"]
   }
 }
 
-/** Sends one case over a real connection and describes what differs from its expectation. */
-export const httpDifferences = async (endpoint: Endpoint, input: HttpCase): Promise<ReadonlyArray<string>> => {
-  const { expected } = input
-  const before = endpoint.calls().length
+/** Sends the request of one case over a real connection. */
+export const exchange = (endpoint: Endpoint, input: HttpCase): Promise<Response> => {
   const url = new URL(endpoint.url)
   for (const [name, value] of Object.entries(input.query ?? {})) url.searchParams.set(name, value)
-  const response = await fetch(url, {
+  return fetch(url, {
     method: input.method,
     redirect: "manual",
     headers: { ...input.headers },
-    ...(input.body === undefined ? {} : { body: input.body })
+    // Bytes, because `fetch` adds a Content-Type of its own to text.
+    ...(input.body === undefined ? {} : { body: new TextEncoder().encode(input.body) })
   })
+}
+
+/** Sends one case and describes what differs from its expectation. */
+export const httpDifferences = async (endpoint: Endpoint, input: HttpCase): Promise<ReadonlyArray<string>> => {
+  const { expected } = input
+  const before = endpoint.calls().length
+  const response = await exchange(endpoint, input)
   const text = await response.text()
 
   const found: Array<string> = []
@@ -66,6 +72,8 @@ export const httpDifferences = async (endpoint: Endpoint, input: HttpCase): Prom
   compare("mutations", expected.mutations, calls.filter((kind) => kind === "mutation").length)
   // A request that is refused must not have read anything either.
   if (expected.errors === "request") compare("resolvers", 0, calls.length)
+  // Otherwise a counter that never counts would make the check above pass. A result without fields needs no resolver.
+  else if (calls.length === 0 && JSON.stringify(expected.data) !== "{}") found.push("resolvers: expected some, got 0")
   return found
 }
 

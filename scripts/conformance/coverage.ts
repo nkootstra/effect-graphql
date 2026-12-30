@@ -15,6 +15,13 @@ export interface Coverage {
    * API cannot express, what the test adapter says. Every other case has to pass.
    */
   readonly outside: ReadonlyArray<{ readonly case: string; readonly needs: string }>
+  /**
+   * The HTTP cases that the route in examples/http does not cover, because it or the library lacks a feature. `needs`
+   * is the error in the response, or `Accept` when the case is about that header, which the route ignores. Some of these
+   * get the expected answer for another reason. The route passes every other HTTP case. That says nothing about the
+   * library, which has no HTTP support.
+   */
+  readonly outsideExample: ReadonlyArray<{ readonly case: string; readonly needs: string }>
   /** Rules and cases that a reviewed change removed, so that the removal is not silent. */
   readonly retired: ReadonlyArray<{ readonly id: string; readonly reason: string }>
 }
@@ -52,6 +59,8 @@ export interface TestResult {
 export const groups = {
   reference: "reference only: GraphQL.js agrees with the specification, or differs as recorded",
   http: "harness only: a correct fixture server",
+  example: "example only: the route in examples/http",
+  outsideExample: "example only: cases that need a feature it does not have",
   native: "native engine",
   outside: "native engine: cases that need a feature it does not have"
 } as const
@@ -89,6 +98,7 @@ export const reconcile = (
   const listed = coverage.rules.flatMap(({ cases }) => cases)
   const existing = [...known.corpus, ...known.http]
   const outside = coverage.outside.map((item) => item.case)
+  const outsideExample = coverage.outsideExample.map((item) => item.case)
   const nativeCases = known.corpus.filter((id) => !outside.includes(id))
 
   if (JSON.stringify(coverage.editions) !== JSON.stringify(adoptedEditions)) {
@@ -118,6 +128,9 @@ export const reconcile = (
   for (const { case: id, needs } of coverage.outside) if (needs.trim() === "") problems.push(`case ${id} is listed as outside without a reason`)
   for (const id of duplicates(outside)) problems.push(`case ${id} is listed as outside twice`)
   for (const id of outside) if (!known.corpus.includes(id)) problems.push(`case ${id} is listed as outside but does not exist`)
+  for (const { case: id, needs } of coverage.outsideExample) if (needs.trim() === "") problems.push(`case ${id} is listed as outside the example without a reason`)
+  for (const id of duplicates(outsideExample)) problems.push(`case ${id} is listed as outside the example twice`)
+  for (const id of outsideExample) if (!known.http.includes(id)) problems.push(`case ${id} is listed as outside the example but does not exist`)
   for (const id of listed) if (!existing.includes(id)) problems.push(`case ${id} is listed but does not exist`)
   for (const id of existing) if (!listed.includes(id)) problems.push(`case ${id} belongs to no rule`)
   for (const { id, milestone, status } of coverage.capabilities) {
@@ -134,7 +147,10 @@ export const reconcile = (
     requirePass(groups.reference, id)
     requirePass(outside.includes(id) ? groups.outside : groups.native, id)
   }
-  for (const id of known.http) requirePass(groups.http, id)
+  for (const id of known.http) {
+    requirePass(groups.http, id)
+    requirePass(outsideExample.includes(id) ? groups.outsideExample : groups.example, id)
+  }
   for (const { group, title } of controls) requirePass(group, title)
   for (const rule of coverage.rules) {
     const capability = capabilities.get(rule.capability)
@@ -157,7 +173,7 @@ export const reconcile = (
 }
 
 /** Finds coverage that a branch lost compared with its base. */
-export const compareWithBase = (base: Coverage, current: Coverage): ReadonlyArray<string> => {
+export const compareWithBase = (base: Omit<Coverage, "outsideExample"> & Partial<Pick<Coverage, "outsideExample">>, current: Coverage): ReadonlyArray<string> => {
   const problems: Array<string> = []
   // A reason explains one change. An earlier one does not cover what this branch removes.
   const earlier = new Set(base.retired.map(({ id, reason }) => `${id}: ${reason}`))
@@ -194,6 +210,13 @@ export const compareWithBase = (base: Coverage, current: Coverage): ReadonlyArra
   const passed = base.rules.flatMap(({ cases }) => cases).filter((id) => !refused.includes(id))
   for (const { case: id } of current.outside) {
     if (passed.includes(id)) problems.push(`case ${id} passed with the library before, and is now listed as outside`)
+  }
+  // The base has no such list before the first run with the example.
+  const missed = base.outsideExample?.map((item) => item.case)
+  for (const { case: id } of current.outsideExample) {
+    if (missed !== undefined && !missed.includes(id) && base.rules.some(({ cases }) => cases.includes(id))) {
+      problems.push(`case ${id} passed with the example before, and is now listed as outside it`)
+    }
   }
   return problems
 }

@@ -148,6 +148,7 @@ describe("a body with a limit", () => {
 
   it.effect.each([
     ["has no Content-Length", `Transfer-Encoding: chunked\r\n\r\n65\r\n${tooLarge}\r\n`],
+    ["has only chunks that fit", `Transfer-Encoding: chunked\r\n\r\n${`3c\r\n${"x".repeat(60)}\r\n`.repeat(2)}`],
     ["is smaller than its Content-Length", `Content-Length: 1000\r\n\r\n${tooLarge}`]
   ])("is refused while it arrives when it %s", ([, rest]) =>
     Effect.gen(function*() {
