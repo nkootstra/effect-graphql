@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Effect, Logger, Schema, SchemaGetter } from "effect"
+import { Deferred, Effect, Logger, Schema, SchemaGetter } from "effect"
 import * as Gql from "../../src/index.ts"
 
 const quiet = Logger.layer([])
@@ -142,6 +142,56 @@ describe("a list", () => {
         expect(reads, name).toEqual(Array.from({ length: 101 }, (_, index) => index))
       }
     }).pipe(Effect.provide(quiet)))
+})
+
+describe("a list that another resolver changes", () => {
+  const changes: Readonly<Record<string, (rows: Array<Row | null>) => void>> = {
+    "sets its items to null": (rows) => {
+      rows.fill(null)
+    },
+    "replaces its objects": (rows) => {
+      for (const index of rows.keys()) rows[index] = { id: "other", title: null }
+    },
+    "empties it": (rows) => {
+      rows.length = 0
+    },
+    "adds to it": (rows) => {
+      rows.push({ id: "other", title: null })
+    }
+  }
+
+  // The items are read before anything of the list waits for a permit. When exactly is not part of this,
+  // so the change comes many turns later. A list of many hundreds of objects also waits for turns of its own.
+  it.effect.each(Object.keys(changes).flatMap((change) => [1, 2, 16].map((concurrency) => ({ change, concurrency }))))(
+    "is in the response as its resolver returned it: one that $change, with $concurrency resolvers at a time",
+    ({ change, concurrency }) =>
+      Effect.gen(function*() {
+        for (const length of [1, 2, 50, 51, 101]) for (const selection of ["id", "__typename id", "id label(end: \"!\")"]) {
+          const rows: Array<Row | null> = rowsOf(length)
+          const changed = yield* Deferred.make<void>()
+          const schema = Gql.schema({
+            query: {
+              rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.as(Effect.yieldNow, rows) }),
+              // It starts when the list is there, because the others have every other permit until it ends.
+              change: Gql.field({ output: Gql.Boolean, resolve: () => Effect.gen(function*() {
+                for (let turn = 0; turn < 50; turn++) yield* Effect.yieldNow
+                changes[change]?.(rows)
+                yield* Deferred.succeed(changed, undefined)
+                return true
+              }) }),
+              holds: Gql.field({ output: Gql.Boolean, resolve: () => Effect.as(Deferred.await(changed), true) })
+            }
+          })
+          const holding = Array.from({ length: concurrency - 1 }, (_, index) => `h${index}: holds`).join(" ")
+          const { result } = yield* run(schema, `{ rows { ${selection} } ${holding} change }`, { concurrency })
+          expect(result.errors).toBeUndefined()
+          expect(result.data?.["rows"], `${length} with ${selection}`).toEqual(rowsOf(length).map(({ id }) => ({
+            id, ...(selection.startsWith("__typename") ? { __typename: "Row" } : {}), ...(selection.includes("label") ? { label: `${id}!` } : {})
+          })))
+          expect(rows).not.toEqual(rowsOf(length))
+        }
+      })
+  )
 })
 
 const Loud = Gql.scalar("Loud", {
