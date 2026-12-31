@@ -1,7 +1,7 @@
 /**
  * Runs the cases with one build, and prints what each does as a line of JSON:
  *
- *     node trace.ts <directory with index.js> <seed> <number of random cases>
+ *     node trace.ts <directory with index.js> <seed> <number of random cases> [start of the names]
  *
  * It takes the copy of Effect that the build itself uses, and starts in a process
  * of its own, so that two builds share nothing.
@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url"
 import type * as Library from "../../src/index.ts"
 import { type Case, type Fields, makeCases } from "./cases.ts"
 
-const [, , directory = "", seed = "1", count = "0"] = process.argv
+const [, , directory = "", seed = "1", count = "0", only = ""] = process.argv
 const entry = join(resolve(directory), "index.js")
 const load = (path: string): Promise<unknown> => import(pathToFileURL(path).href)
 const Gql = await load(entry) as typeof Library
@@ -32,7 +32,7 @@ const show = (value: unknown): string => JSON.stringify(value, (_, part: unknown
 })
 
 /** What a run did, besides its result. */
-const makeRecord = () => ({ events: [] as Array<string>, logs: [] as Array<string>, spans: [] as Array<string>, reads: 0, afterInterruption: 0, running: 0, mostRunning: 0, entered: 0, left: 0 })
+const makeRecord = () => ({ events: [] as Array<string>, logs: [] as Array<string>, spans: [] as Array<string>, reads: 0, afterInterruption: 0, running: 0, mostRunning: 0, entered: 0, left: 0, rows: [] as Array<unknown>, changed: false })
 type Recorded = ReturnType<typeof makeRecord>
 
 const Loud = Schema.String.check(Schema.isMinLength(1)).pipe(Schema.decode({
@@ -67,6 +67,19 @@ const declare = (input: Case, current: Current) => {
     if (run.interruptAt !== undefined && record.reads > run.interruptAt) record.afterInterruption++
     if (record.reads === run.interruptAt) current.interrupt()
   }
+  const defineItem = (list: Array<unknown>, index: number, place: string, type: string) => Object.defineProperty(list, index, { configurable: true, enumerable: true, get: () => {
+    read(place)
+    return valueAt(place, type)
+  } })
+  const change = (list: Array<unknown>, how: NonNullable<NonNullable<Fields[string]["resolver"]>["changes"]>) => {
+    if (how === "empty") list.length = 0
+    else if (how === "add") defineItem(list, list.length, `added[${list.length}]`, "Row")
+    // The first and the last one are in two groups when there is more than one.
+    else for (const index of new Set([0, list.length - 1])) {
+      if (how === "null") Object.defineProperty(list, index, { configurable: true, enumerable: true, value: null })
+      else defineItem(list, index, `replaced[${index + 1}]`, "Row")
+    }
+  }
   /** What the application has at a place. Reading a part of it leaves a trace. */
   const valueAt = (place: string, declared: string): unknown => {
     const type = declared.replace(/!$/, "")
@@ -75,13 +88,8 @@ const declare = (input: Case, current: Current) => {
     if ("value" in given) return given.value
     if ("length" in given) {
       const list: Array<unknown> = Array.from({ length: given.length })
-      for (let index = 0; index < given.length; index++) {
-        const item = `${place}[${index}]`
-        Object.defineProperty(list, index, { enumerable: true, get: () => {
-          read(item)
-          return valueAt(item, type.slice(1, -1))
-        } })
-      }
+      for (let index = 0; index < given.length; index++) defineItem(list, index, `${place}[${index}]`, type.slice(1, -1))
+      if (place === "rows") current.record.rows = list
       return list
     }
     const object = {}
@@ -113,6 +121,12 @@ const declare = (input: Case, current: Current) => {
       yield* Effect.never
     }
     for (let turn = 0; turn < (resolver?.turns ?? 0); turn++) yield* Effect.yieldNow
+    if (resolver?.changes !== undefined) {
+      record.events.push(`change ${resolver.changes}`)
+      change(record.rows, resolver.changes)
+      record.changed = true
+    }
+    if (resolver?.waitsForChange === true) yield* Effect.repeat(Effect.yieldNow, { until: () => record.changed, times: 1_000 })
     return valueAt(place, type)
   }).pipe(Effect.ensuring(Effect.sync(() => {
     const { record } = current
@@ -166,7 +180,7 @@ const start = async (input: Case, limits: { readonly work?: number; readonly inp
   const variables = input.variables ?? {}
   const program = input.document.startsWith("subscription")
     ? Effect.scoped(Effect.flatMap(Gql.subscribe(compiled, { operation, variables }), (started) => Result.isSuccess(started) ? Stream.runCollect(started.success) : Effect.succeed([started.failure])))
-    : Effect.map(Gql.execute(compiled, { operation, variables }), (result) => [result])
+    : Effect.forEach([variables, ...(input.together === undefined ? [] : [input.together])], (own) => Gql.execute(compiled, { operation, variables: own }), { concurrency: "unbounded" })
   const run = async (change: Partial<Run> = {}) => {
     const record = makeRecord()
     current.record = record
@@ -257,7 +271,7 @@ const trace = async (input: Case): Promise<Readonly<Record<string, string>>> => 
   }
 }
 
-for (const input of makeCases(Number(seed), Number(count))) {
+for (const input of makeCases(Number(seed), Number(count), only)) {
   const line = `${JSON.stringify([input.id, await trace(input)])}\n`
   if (!process.stdout.write(line)) await new Promise((resume) => {
     process.stdout.once("drain", resume)

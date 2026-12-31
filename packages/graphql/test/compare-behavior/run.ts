@@ -1,7 +1,7 @@
 /**
  * Compares what two builds of the library do, before a change of the engine is merged:
  *
- *     node packages/graphql/test/compare-behavior/run.ts <old dist> <new dist> [seed] [number of random cases]
+ *     node packages/graphql/test/compare-behavior/run.ts <old dist> <new dist> [seed] [number of random cases] [start of the names]
  *
  * It fails when they differ in the data, the errors, the order in which values are read,
  * the resolvers that run, the logs, the spans or the work that they count. Some of that,
@@ -13,14 +13,14 @@ import { join, relative } from "node:path"
 import { createInterface } from "node:readline"
 import { makeCases } from "./cases.ts"
 
-const [, , before, after, seed = "1", count = "1500"] = process.argv
+const [, , before, after, seed = "1", count = "1500", only = ""] = process.argv
 if (before === undefined || after === undefined) throw new Error("Give the directories of two builds, each with an index.js")
 
 type Traced = readonly [id: string, parts: Readonly<Record<string, string>>]
 
 /** Each build has a process of its own, and the pipe between them keeps one from running far ahead. */
 const start = (directory: string) => {
-  const child = spawn(process.execPath, [join(import.meta.dirname, "trace.ts"), directory, seed, count], { stdio: ["ignore", "pipe", "inherit"] })
+  const child = spawn(process.execPath, [join(import.meta.dirname, "trace.ts"), directory, seed, count, only], { stdio: ["ignore", "pipe", "inherit"] })
   const ended = new Promise<number | null>((resolve) => {
     child.once("close", resolve)
   })
@@ -38,7 +38,8 @@ const firstDifference = (one: string, other: string) => {
   return { line: line + 1, before: cut(a), after: cut(b) }
 }
 
-const cases = makeCases(Number(seed), Number(count))
+const cases = makeCases(Number(seed), Number(count), only)
+if (cases.length === 0) throw new Error(`No case has a name that starts with ${only}`)
 const [old, next] = [start(before), start(after)]
 const differences = new Map<string, Array<{ readonly id: string; readonly before: string; readonly after: string }>>()
 let refused = 0

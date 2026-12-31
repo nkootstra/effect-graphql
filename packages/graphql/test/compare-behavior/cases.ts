@@ -22,6 +22,10 @@ export interface FieldSpec {
     /** Starts something that goes on until its fiber ends. */
     readonly leaves?: boolean
     readonly blocks?: boolean
+    /** Changes the list that the field `rows` returned, as an application should not do. */
+    readonly changes?: "null" | "replace" | "empty" | "add"
+    /** Ends when the list has changed. */
+    readonly waitsForChange?: boolean
   }
 }
 export type Fields = Readonly<Record<string, FieldSpec>>
@@ -35,6 +39,8 @@ export interface Case {
   readonly root: Fields
   readonly document: string
   readonly variables?: Readonly<Record<string, unknown>>
+  /** The variables of a second request, which runs the same prepared operation at the same time. */
+  readonly together?: Readonly<Record<string, unknown>>
   readonly concurrency: number
   /** `place` is such as `rows[3].id`, `type` is the type there without `!`, and `reads` counts what was read before. */
   readonly give: (place: string, type: string, reads: number) => Given
@@ -173,6 +179,41 @@ const siblingCases = (): ReadonlyArray<Case> => {
   return cases
 }
 
+/** One field changes a list that another returned. It shows when the items are read, which can otherwise only be seen in the order. */
+const changeCases = (): ReadonlyArray<Case> => {
+  const cases: Array<Case> = []
+  for (const concurrency of [1, 2, 16]) for (const changes of ["null", "replace", "empty", "add"] as const) for (const turns of [0, 1, 5]) {
+    const root: Fields = { rows: { type: "[Row]", resolver: { turns: 1 } }, change: { type: "Int", resolver: { changes, turns } }, holds: { type: "Int", resolver: { waitsForChange: true } } }
+    // The change needs the permit of the list when the others have the rest, and can also come at any time.
+    const held = Array.from({ length: concurrency - 1 }, (_, index) => `h${index}: holds`).join(" ")
+    for (const [name, others] of [["held", held], ["free", ""]] as const) for (const selection of ["id", "__typename", "id title", "id slow"]) for (const length of [1, 2, 50, 51, 101, 1_050]) {
+      if (name === "free" && concurrency === 1) continue
+      cases.push({ ...base, id: `changes ${concurrency} ${changes} ${turns} ${name} ${length} {${selection}}`, concurrency, root, document: `{ rows { ${selection} } ${others} change }`, give: giving(length) })
+    }
+  }
+  return cases
+}
+
+/** Two requests at the same time, which share the compiled schema and the prepared operation and nothing else. */
+const togetherCases = (): ReadonlyArray<Case> => {
+  const cases: Array<Case> = []
+  const documents = [
+    "query ($on: Boolean!) { rows { id @include(if: $on) title @skip(if: $on) } }",
+    "query ($on: Boolean!) { rows { id ...F @include(if: $on) } } fragment F on Row { title slow }",
+    "query ($of: String) { rows { id label(of: $of) } }",
+    "query ($on: Boolean!, $of: String) { rows { label(of: $of) @include(if: $on) title } }",
+    "{ rows { id id id id id id } }", "{ rows { id title } }"
+  ]
+  for (const concurrency of [1, 16]) for (const document of documents) for (const length of [1, 2, 51, 120]) for (const mode of ["good", "wrong"]) {
+    const variables = (on: boolean, of: string) => ({ ...(document.includes("$on") ? { on } : {}), ...(document.includes("$of") ? { of } : {}) })
+    cases.push({
+      ...base, id: `together ${concurrency} ${length} ${mode} ${document}`, concurrency, root: { rows: { type: "[Row]" } }, document, variables: variables(true, "a"), together: variables(false, "b"), findsLimits: true,
+      give: giving(length, (place, type) => mode === "wrong" && isLeaf(type) && indexOf(place) % 20 === 1 ? { value: null } : undefined)
+    })
+  }
+  return cases
+}
+
 const limitCases = (): ReadonlyArray<Case> => {
   const cases: Array<Case> = []
   const root: Fields = { rows: { type: "[Row]" }, ids: { type: "[ID]" }, after: { type: "String", resolver: { args: { ns: "[Int]" }, turns: 3 } } }
@@ -290,6 +331,9 @@ const randomCase = (seed: number): Case => {
   }
 }
 
-export const makeCases = (seed: number, count: number): ReadonlyArray<Case> => [
-  ...listCases(), ...leafCases(), ...siblingCases(), ...limitCases(), ...interruptionCases(), ...Array.from({ length: count }, (_, index) => randomCase(seed + index))
+const allCases = (seed: number, count: number): ReadonlyArray<Case> => [
+  ...listCases(), ...leafCases(), ...siblingCases(), ...changeCases(), ...togetherCases(), ...limitCases(), ...interruptionCases(), ...Array.from({ length: count }, (_, index) => randomCase(seed + index))
 ]
+
+/** All cases, or only those whose name starts with a text. */
+export const makeCases = (seed: number, count: number, only = ""): ReadonlyArray<Case> => allCases(seed, count).filter(({ id }) => id.startsWith(only))
