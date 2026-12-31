@@ -40,6 +40,10 @@ export declare const directiveArguments: unique symbol
 /** What a response may say about a failed field. */
 export interface PublicError {
   readonly message: string
+  /** Lets the program of a client tell errors apart, such as `NOT_ALLOWED`. The response has it as `extensions.code`. */
+  readonly code?: string | undefined
+  /** Only `code` can be in the `extensions` of an error, and it belongs next to `message`. */
+  readonly extensions?: never
 }
 
 /**

@@ -414,7 +414,7 @@ const secrets = ({ onBatch = Effect.void, onField = Effect.void }: { readonly on
       forbidden: Gql.field({
         output: Gql.String,
         resolve: () => Effect.andThen(onField, Viewer.use(({ id }) => Effect.fail(id))),
-        errors: (id) => ({ message: `${id} may not see this` })
+        errors: (id) => ({ message: `${id} may not see this`, code: "FORBIDDEN" })
       })
     }
   })
@@ -496,8 +496,8 @@ describe("the services of a request", () => {
       const { bodies } = yield* together("{ forbidden }", ({ route }) => route)
 
       expect(bodies).toMatchObject([
-        { data: { forbidden: null }, errors: [{ message: "ada may not see this" }] },
-        { data: { forbidden: null }, errors: [{ message: "bob may not see this" }] }
+        { data: { forbidden: null }, errors: [{ message: "ada may not see this", extensions: { code: "FORBIDDEN" } }] },
+        { data: { forbidden: null }, errors: [{ message: "bob may not see this", extensions: { code: "FORBIDDEN" } }] }
       ])
     }))
 

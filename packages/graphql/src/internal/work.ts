@@ -1,5 +1,5 @@
 import { Array as Arr } from "effect"
-import type { OutputDefinition } from "./definition.ts"
+import type { OutputDefinition, PublicError } from "./definition.ts"
 import type { Fragments } from "./fragments.ts"
 import type { NameNode, SelectionNode, SelectionSetNode } from "./language/ast.ts"
 import { type CompositePlan, fieldOf, isComposite, namedType, type Registry } from "./registry.ts"
@@ -16,8 +16,8 @@ export const workOfLeaf = (json: unknown): number =>
   typeof json === "string" ? workOfText(json) : typeof json === "object" && json !== null ? sizeOf(json) - 1 : 0
 
 /** The work of an error. Every one repeats its path and all places of its field in the document. */
-export const workOfError = (message: string, path: ReadonlyArray<string | number>, places: number): number =>
-  path.reduce<number>((sum, part) => sum + (typeof part === "string" ? workOfField(part) : 1), 1 + workOfText(message) + places)
+export const workOfError = ({ code = "", message }: PublicError, path: ReadonlyArray<string | number>, places: number): number =>
+  path.reduce<number>((sum, part) => sum + (typeof part === "string" ? workOfField(part) : 1), 1 + workOfText(message) + workOfText(code) + places)
 
 /** Larger numbers are not exact. No limit is larger, and a sum of these stays finite. */
 const most = Number.MAX_SAFE_INTEGER

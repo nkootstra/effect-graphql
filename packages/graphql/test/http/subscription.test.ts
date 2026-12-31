@@ -41,7 +41,7 @@ const schemaOf = <R = never>({ counts, source }: Source, resolve: (tick: number)
     query: { one: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1) }) },
     mutation: { touch: Gql.field({ output: Gql.Int, resolve: () => Effect.sync(() => counts.ran++) }) },
     subscription: {
-      ticks: Gql.subscription({ output: Gql.Int, subscribe: () => source, resolve, errors: ({ reason }) => ({ message: reason }) })
+      ticks: Gql.subscription({ output: Gql.Int, subscribe: () => source, resolve, errors: ({ reason }) => ({ message: reason, code: "BROKEN" }) })
     }
   })
 
@@ -170,7 +170,7 @@ describe("the end of a subscription", () => {
       const source = yield* makeSource
       const failing = { ...source, source: Effect.andThen(source.source, new Broken({ reason: "No topic" })) }
       yield* Effect.gen(function*() {
-        const errors = [{ message: "No topic", locations: [{ line: 1, column: 16 }] }]
+        const errors = [{ message: "No topic", locations: [{ line: 1, column: 16 }], extensions: { code: "BROKEN" } }]
         expect(yield* (yield* listen({ query })).rest).toEqual([next({ errors }), complete])
         // A client that also reads JSON gets a status.
         expect(yield* send({ query })).toMatchObject({ status: 422, body: { errors } })
@@ -186,7 +186,7 @@ describe("the end of a subscription", () => {
         yield* Queue.offer(source.queue, 1)
         expect(yield* event).toBe(next({ data: { ticks: 1 } }))
         yield* Queue.fail(source.queue, new Broken({ reason: "Gone" }))
-        expect(yield* rest).toEqual([next({ errors: [{ message: "Gone", locations: [{ line: 1, column: 16 }] }] }), complete])
+        expect(yield* rest).toEqual([next({ errors: [{ message: "Gone", locations: [{ line: 1, column: 16 }], extensions: { code: "BROKEN" } }] }), complete])
         yield* source.released
         expect(source.counts).toMatchObject({ opened: 1, released: 1 })
       }).pipe(withServer(GqlHttp.route(schemaOf(source), { path: "/graphql" })))

@@ -6,6 +6,9 @@ export type Expose<E> = ((error: E) => PublicError) | undefined
 
 const internalError: PublicError = { message: "Internal error" }
 
+/** What a response has of the code of an error. */
+export const extensionsOf = ({ code }: PublicError): { readonly extensions?: { readonly code: string } } => code === undefined ? {} : { extensions: { code } }
+
 export const logField = (field: string, message: string, detail: unknown): Effect.Effect<void> =>
   Effect.annotateLogs(Effect.logError(message, detail), "graphql.field", field)
 
@@ -28,12 +31,14 @@ export const toPublicError = <E>(expose: Expose<E>, report: Report) => (cause: C
   const failure = cause.reasons.find(Cause.isFailReason)
   if (expose === undefined || failure === undefined || !cause.reasons.every(Cause.isFailReason)) return mask(cause, report)
   try {
-    // Only the message, because a policy may return an object that has more, such as the error itself.
-    const { message } = expose(failure.error)
+    // Only these two, because a policy may return an object that has more, such as the error itself.
+    const { code, message } = expose(failure.error)
     // A cast or `any` can hide that this is not a string, and the response may only have a string.
     if (typeof message !== "string") throw new TypeError("The errors policy of the field returned a message that is not a string")
-    report.add({ message })
-    return Effect.fail({ message })
+    // The code of an error that a library made can be a number. It is left out, as everything else of that error is.
+    const error: PublicError = typeof code === "string" ? { message, code } : { message }
+    report.add(error)
+    return Effect.fail(error)
   } catch (defect) {
     return mask(Cause.combine(cause, Cause.die(defect)), report)
   }

@@ -816,6 +816,12 @@ Gql.annotate(UserType, { description: "Text" })
 const fails = Effect.fail(new NotFound({ id: "1" }))
 Gql.field({ output: Gql.String, resolve: () => fails, errors: Gql.mask })
 Gql.field({ output: Gql.String, resolve: () => fails, errors: ({ id }) => ({ message: id }) })
+Gql.field({ output: Gql.String, resolve: () => fails, errors: () => ({ message: "No", code: "NOT_FOUND" }) })
+Gql.field({ output: Gql.String, resolve: () => fails, errors: ({ id }) => ({ message: "No", code: id === "1" ? "FIRST" : undefined }) })
+// @ts-expect-error A code is text.
+Gql.field({ output: Gql.String, resolve: () => fails, errors: () => ({ message: "No", code: 404 }) })
+// @ts-expect-error The code goes next to the message, and the response has nothing else.
+Gql.field({ output: Gql.String, resolve: () => fails, errors: () => ({ message: "No", extensions: { code: "NOT_FOUND" } }) })
 // @ts-expect-error Nothing says what clients learn about `NotFound`.
 Gql.field({ output: Gql.String, resolve: () => fails })
 // @ts-expect-error The policy handles another error.
@@ -863,7 +869,7 @@ accept<(subscribed: Subscribed<never, never>) => Result.Result<Stream.Stream<Gql
 // @ts-expect-error A schema has to be compiled first.
 Gql.subscribe(Gql.schema({ query: {} }), { document: "subscription { a }" })
 declare const failure: Gql.SubscriptionError
-is<ReadonlyArray<{ readonly message: string; readonly locations?: ReadonlyArray<Gql.Location> }>>()(failure.errors, true)
+is<ReadonlyArray<{ readonly message: string; readonly locations?: ReadonlyArray<Gql.Location>; readonly extensions?: { readonly code: string } }>>()(failure.errors, true)
 
 declare const result: Gql.ExecutionResult
 // A request that did not run has no `data`, which differs from `null`.
