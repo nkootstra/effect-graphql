@@ -322,7 +322,7 @@ type PlanArguments = (field: FieldNode, declaration: Pick<FieldPlan<never>, "arg
 const makeArguments = (types: InputContext["types"], locate: (offset: number) => Location): PlanArguments => {
   const known = new WeakMap<Pick<FieldPlan<never>, "args">, WeakMap<FieldNode, BindArguments>>()
   // One table for the operation, with a map for each request. A table for each field would grow with
-  // the requests between two garbage collections, and V8 does not make it smaller again.
+  // the requests between two garbage collections, and stay that large after them.
   const requests = new WeakMap<InputBudget, Map<BindArguments, ReturnType<BindArguments>>>()
   const onceForEachRequest = (bind: BindArguments): BindArguments => (values, budget) => {
     const prepared = requests.get(budget) ?? new Map<BindArguments, ReturnType<BindArguments>>()

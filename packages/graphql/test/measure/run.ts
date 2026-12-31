@@ -146,7 +146,7 @@ const heapUsed = Effect.gen(function*() {
  * Repeats requests, and says what they leave behind. The first requests fill caches of the runtime, so these are not counted.
  * Few of them show what grows with the requests between two garbage collections and then stays.
  */
-const leftBy = Effect.fnUntraced(function*<E, R>(requests: number, concurrency: number, effect: Effect.Effect<unknown, E, R>, first = requests) {
+const leftBy = Effect.fnUntraced(function*<E, R>(requests: number, concurrency: number, effect: Effect.Effect<unknown, E, R>, warmup = requests) {
   // Found by its name in all metrics, because a metric with another description or other attributes would be another one.
   const activeFibers = Effect.map(Metric.snapshot, (metrics) => {
     const found = metrics.filter((metric) => metric.type === "Gauge" && metric.id === "child_fibers_active")
@@ -159,7 +159,7 @@ const leftBy = Effect.fnUntraced(function*<E, R>(requests: number, concurrency: 
   const repeat = (times: number) => Effect.forEach(Array.from({ length: times }), () => effect, { concurrency, discard: true })
   const work = repeat(requests)
   const fibersBefore = yield* activeFibers
-  yield* repeat(first)
+  yield* repeat(warmup)
   yield* settled(fibersBefore)
   const heapBefore = yield* heapUsed
   let peak = 0
