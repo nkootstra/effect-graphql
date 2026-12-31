@@ -101,7 +101,7 @@ export const route = <R, Services = never, E = never, Needs = never>(
     const wrong = allowedOrigins === "*" ? undefined : allowedOrigins.find((origin) => !isOrigin(origin))
     if (wrong !== undefined) return yield* invalidOption("allowedOrigins", `has ${JSON.stringify(wrong)}, which is not an origin such as "https://app.example.com"`)
     const timeout = Duration.fromInputUnsafe(allowedTime)
-    // Anything else, also a text that is not a duration, would end every request at once.
+    // Such a duration would end every request at once. A number that is not a number becomes zero.
     if (!(Duration.toMillis(timeout) > 0)) return yield* invalidOption("timeout", "is not longer than zero")
     const compiled = yield* compile(schema, options)
 

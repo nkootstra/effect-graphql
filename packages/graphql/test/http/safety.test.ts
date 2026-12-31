@@ -271,7 +271,7 @@ describe("CORS", () => {
     }).pipe(server)
   })
 
-  it.effect.each(["https://app.example.com/", "app.example.com", "https://App.example.com", "*", "null", "https://app.example.com/graphql"])(
+  it.effect.each(["https://app.example.com/", "app.example.com", "https://App.example.com", "*", "null", "https://app.example.com/graphql", "https://app.example.com:443", "http://app.example.com:80", "https://app.example.com:", "https://[::1]:443", "https://é.example"])(
     "refuses to start with %s, which no browser sends as an origin",
     (origin) => Effect.gen(function*() {
       const { schema } = counting()
@@ -279,6 +279,18 @@ describe("CORS", () => {
 
       expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain(`options.allowedOrigins: has "${origin}", which is not an origin`)
     })
+  )
+
+  it.effect.each(["http://localhost:3000", "https://app.example.com:8443", "http://app.example.com:443", "http://[::1]:3000", "http://[::1]", "chrome-extension://abcdef"])(
+    "starts with %s, and answers its pages",
+    (origin) => {
+      const { server } = endpoint({ allowedOrigins: [origin] })
+      return Effect.gen(function*() {
+        const { headers, status } = yield* send({ query: "{ greeting }" }, { headers: { ...json, origin, "sec-fetch-site": "cross-site" } })
+
+        expect([status, headers["access-control-allow-origin"]]).toEqual([200, origin])
+      }).pipe(server)
+    }
   )
 
   it.effect.each([[[app]], [[app, other]]])("answers only the origins %o, without cookies", ([allowedOrigins]) => {

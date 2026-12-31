@@ -3,8 +3,12 @@ import type { Headers } from "effect/http"
 /** The websites that may send requests: a list of origins, or all of them. */
 export type AllowedOrigins = ReadonlyArray<string> | "*"
 
-/** Whether a text can be an origin as a browser writes it: a scheme and a host in small letters, and maybe a port. */
-export const isOrigin = (text: string): boolean => /^[a-z][a-z\d+.-]*:\/\/[^\s/?#@A-Z]+$/.test(text)
+/**
+ * Whether a text can be an origin as a browser writes it: a scheme, a host in
+ * small letters of ASCII, and the port when it is not the usual one.
+ */
+export const isOrigin = (text: string): boolean =>
+  /^[a-z][a-z\d+.-]*:\/\/([a-z\d._-]+|\[[\da-f:.]+\])(:[1-9]\d*)?$/.test(text) && !/^(http:.*[^:]:80|https:.*[^:]:443)$/.test(text)
 
 /**
  * Whether a browser sends the request for a page of another origin that is not

@@ -197,7 +197,7 @@ const route = GqlHttp.route(api, {
 })
 ```
 
-The route then also answers the question of the browser with the headers of CORS, so do not put `HttpRouter.cors` around it. Write an origin as the browser does: the scheme, the host and a port that is not the usual one, without a path or a slash at the end. The server does not start with anything else. Use `"*"` only for data that everyone may read. Cookies are never allowed with it, whatever `allowCredentials` says.
+The route then also answers the question of the browser with the headers of CORS, so do not put `HttpRouter.cors` around it. Write an origin as the browser does: the scheme, the host and a port that is not the usual one, without a path or a slash at the end. The server does not start when an origin is written in another way. Use `"*"` only for data that everyone may read. Cookies are never allowed with it, whatever `allowCredentials` says.
 
 This does not say who the user is. Do that in the `request` layer, and [check in the resolver](#authorization) what the user may see. A schema that a client cannot read is not a protection either, because names can be guessed. The library therefore has no option to turn introspection off.
 
