@@ -10,7 +10,7 @@ export const withServer = <E, R>(route: Layer.Layer<never, E, R>) => <A, E2, R2>
     Effect.provide(HttpRouter.serve(route, { disableLogger: true, disableListenLog: true }).pipe(Layer.provideMerge(NodeHttpServer.layerTest)))
   )
 
-const origin = Effect.map(HttpServer.HttpServer, ({ address }) => HttpServer.formatAddress(address))
+export const origin = Effect.map(HttpServer.HttpServer, ({ address }) => HttpServer.formatAddress(address))
 
 export interface Reply {
   readonly status: number
@@ -53,6 +53,37 @@ export const send = Effect.fn(function*(body: string | object | undefined, { hea
 
 export const json = { "content-type": "application/json" }
 
+/** Reads a response with server-sent events, one block of lines at a time. The client disconnects with the scope. */
+export const listen = Effect.fn(function*(body: object | undefined, { headers = {}, method = "POST", url = "/graphql" }: Sent = {}) {
+  const base = yield* origin
+  const connection = yield* Effect.acquireRelease(Effect.sync(() => new AbortController()), (controller) => Effect.sync(() => controller.abort()))
+  const response = yield* Effect.promise(() =>
+    fetch(base + url, {
+      method,
+      signal: connection.signal,
+      headers: { ...json, accept: "text/event-stream", ...headers },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    })
+  )
+  const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
+  let received = ""
+  /** The next block, or undefined after the last one. */
+  const block = Effect.promise(async () => {
+    while (!received.includes("\n\n")) {
+      const chunk = await reader?.read()
+      if (chunk?.value === undefined) return received === "" ? undefined : received
+      received += chunk.value
+    }
+    const [first = "", ...others] = received.split("\n\n")
+    received = others.join("\n\n")
+    return first
+  })
+  /** The next event. Comments do not count. */
+  const event: Effect.Effect<string | undefined> = Effect.flatMap(block, (text) => text === ":" ? event : Effect.succeed(text))
+  const rest: Effect.Effect<ReadonlyArray<string>> = Effect.flatMap(event, (text) => text === undefined ? Effect.succeed([]) : Effect.map(rest, (others) => [text, ...others]))
+  return { status: response.status, headers: Object.fromEntries(response.headers), block, event, rest, disconnect: Effect.sync(() => connection.abort()) }
+})
+
 /** Whether the text is a response with the whole body that its Content-Length promises. */
 const isComplete = (text: string): boolean => {
   const [head = "", ...body] = text.split("\r\n\r\n")
@@ -89,7 +120,7 @@ export const open = Effect.fn(function*(text: string | Uint8Array) {
   )
   socket.write(text)
   /** `response` is all that arrived until the response was complete or the connection closed. */
-  return { disconnect: Effect.sync(() => socket.destroy()), response: Deferred.await(response), closed: Deferred.await(closed) }
+  return { disconnect: Effect.sync(() => socket.destroy()), stopReading: Effect.sync(() => socket.pause()), response: Deferred.await(response), closed: Deferred.await(closed) }
 })
 
 /** The text of a POST request with a body and these headers. */

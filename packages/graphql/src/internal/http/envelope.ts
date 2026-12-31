@@ -1,6 +1,7 @@
 import { ByteSize, Channel, Duration, Effect, Fiber, Option, Schema, Stream } from "effect"
 import { type Headers, HttpIncomingMessage, HttpServerRequest } from "effect/http"
 import type { ResponseError } from "../execution.ts"
+import type { ResponseType } from "./accept.ts"
 
 /** A request that never becomes an operation. No resolver runs, and `errors` is safe to send to the client. */
 export interface Refused {
@@ -8,6 +9,8 @@ export interface Refused {
   readonly errors: ReadonlyArray<ResponseError>
   /** What the client needs besides that, such as the methods that it can use instead. */
   readonly headers?: Readonly<Record<string, string>>
+  /** What the client asked for, when that changes how it reads the errors. */
+  readonly type?: ResponseType
 }
 
 const refusal = (status: number, message: string): Refused => ({ status, errors: [{ message }] })

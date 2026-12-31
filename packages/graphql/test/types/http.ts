@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Schema, Stream } from "effect"
 import type { HttpRouter, HttpServerRequest } from "effect/http"
 import * as GqlHttp from "../../src/http.ts"
 import * as Gql from "../../src/index.ts"
@@ -43,6 +43,23 @@ is<Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter | Requires<U
   true
 )
 
+// The source, the resolver and the fields of a subscription are no different.
+const live = Gql.schema({
+  query: { one: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1) }) },
+  subscription: {
+    count: Gql.subscription({
+      output: Gql.Int,
+      subscribe: () => Effect.succeed(Stream.fromEffect(Users.use(({ count }) => count))),
+      resolve: (count) => Viewer.use(() => Effect.succeed(count))
+    })
+  }
+})
+is<Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter | Requires<Users | Viewer>>>()(GqlHttp.route(live, { path }), true)
+is<Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter | Requires<Users | Config> | HttpRouter.Request.From<"Error", Unauthorized>>>()(
+  GqlHttp.route(live, { path, request: authenticated }),
+  true
+)
+
 // @ts-expect-error The type of a route is not `any`, so another one does not match.
 is<Layer.Layer<never>>()(GqlHttp.route(plain, { path }), true)
 
@@ -53,6 +70,7 @@ is<Layer.Layer<never>>()(GqlHttp.route(plain, { path }), true)
 GqlHttp.route(plain, { path, partialSuccessStatus: 200, concurrency: 4, limits: { work: 1_000 } })
 GqlHttp.route(plain, { path, timeout: "5 seconds", allowedOrigins: ["https://app.example"], allowCredentials: true })
 GqlHttp.route(plain, { path, timeout: "5 seconds", allowedOrigins: "*" })
+GqlHttp.route(plain, { path, keepAlive: "10 seconds", maxSubscriptionDuration: "1 hour" })
 // @ts-expect-error One origin is a list too, so that it is not mistaken for a pattern.
 GqlHttp.route(plain, { path, timeout: "5 seconds", allowedOrigins: "https://app.example" })
 // @ts-expect-error A response with data has the status 200 or 294.

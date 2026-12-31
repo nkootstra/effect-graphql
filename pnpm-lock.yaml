@@ -75,6 +75,9 @@ importers:
       graphql:
         specifier: 17.2.0
         version: 17.2.0
+      graphql-sse:
+        specifier: 2.6.4
+        version: 2.6.4(graphql@17.2.0)
 
 packages:
 
@@ -771,6 +774,12 @@ packages:
   get-caller-file@2.0.5:
     resolution: {integrity: sha512-DyFP3BM/3YHTQOCUL/w0OZHR0lpKeGrxotcHWcqNEdnltqFwXVfhEBQ94eIo34AfQpo0rGki4cyIiftY06h2Fg==}
     engines: {node: 6.* || 8.* || >= 10.*}
+
+  graphql-sse@2.6.4:
+    resolution: {integrity: sha512-5FJucErfubgQGXXmu6kQiIZ5/pp6eeIXmr+ypqhIjJx0H/xA1koD+xLu3Z0ptSRWp/w9N8Ua9Qnc9+mnWSj0bA==}
+    engines: {node: '>=12'}
+    peerDependencies:
+      graphql: '>=0.11 <=17'
 
   graphql@17.2.0:
     resolution: {integrity: sha512-lK/IAo0D0XU7U9cdLRhPtcNT1YzqSf1F4sutsrZhYNDe/pro6sRWk3gWGX6bhximts3AVh7Td1sPoMNSr+w1/w==}
@@ -1715,6 +1724,10 @@ snapshots:
     optional: true
 
   get-caller-file@2.0.5: {}
+
+  graphql-sse@2.6.4(graphql@17.2.0):
+    dependencies:
+      graphql: 17.2.0
 
   graphql@17.2.0: {}
 

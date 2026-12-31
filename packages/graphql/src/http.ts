@@ -15,10 +15,12 @@ import { HttpEffect, HttpMiddleware, HttpRouter, type HttpServerRequest, HttpSer
 import { admit, type ExecutionResult, prepare } from "./Execution.ts"
 import { definition } from "./internal/definition.ts"
 import { negotiate, type ResponseType } from "./internal/http/accept.ts"
+import { eventStream, single, streamEvents } from "./internal/http/events.ts"
 import { hasBody, readBody, readParameters, receiveBody, type Refused, refuse } from "./internal/http/envelope.ts"
 import { isForeign, isOrigin } from "./internal/http/origin.ts"
 import { buildServices, runInTime } from "./internal/lifetime.ts"
 import { compile, type CompileOptions, InvalidSchemaError, type SchemaDefinition } from "./Schema.ts"
+import { subscribe } from "./Subscription.ts"
 
 /** Where and how a schema is served. */
 export interface RouteOptions<Services = never, E = never, Needs = never> extends CompileOptions {
@@ -34,9 +36,14 @@ export interface RouteOptions<Services = never, E = never, Needs = never> extend
   readonly maxBodySize?: ByteSize.ByteSize | undefined
   /**
    * How long the body of a request may take to arrive, and then how long its operation may run: 30 seconds each by default. After
-   * that the operation is interrupted. The response waits for its finalizers, and for what cannot be interrupted.
+   * that the operation is interrupted. The response waits for its finalizers, and for what cannot be interrupted. For a
+   * subscription it is the time to start, for the operation of each event, and for a client that does not read an event.
    */
   readonly timeout?: Duration.Input | undefined
+  /** How often a subscription sends a line that says nothing, so that no proxy closes the connection. The default is 15 seconds. */
+  readonly keepAlive?: Duration.Input | undefined
+  /** How long a subscription may stay open. A client can then subscribe again, as a new request. By default there is no limit. */
+  readonly maxSubscriptionDuration?: Duration.Input | undefined
   /**
    * The other origins, such as `https://app.example.com`, whose pages may send requests and read the responses. By
    * default there are none, and what a browser sends for such a page is refused before it is read. `"*"` allows every
@@ -51,25 +58,38 @@ export interface RouteOptions<Services = never, E = never, Needs = never> extend
 
 const invalidOption = (name: keyof RouteOptions, message: string) => new InvalidSchemaError({ diagnostics: [{ path: `options.${name}`, message }] })
 
+const readDuration = (name: "timeout" | "keepAlive" | "maxSubscriptionDuration", input: Duration.Input): Effect.Effect<Duration.Duration, InvalidSchemaError> => {
+  const duration = Duration.fromInputUnsafe(input)
+  // Such a duration would end every request at once. A number that is not a number becomes zero.
+  return Duration.toMillis(duration) > 0 ? Effect.succeed(duration) : Effect.fail(invalidOption(name, "is not longer than zero"))
+}
+
 const allMethods = "GET, HEAD, POST, OPTIONS"
 
+// A cache does not know that a response can depend on the viewer. Middleware of the application can say otherwise.
+const commonHeaders = { vary: "Accept", "cache-control": "no-store" }
+
+/** A client of server-sent events only reads those of a response with the status 200, so the errors have to be in there. */
 const respond = (status: number, result: ExecutionResult, type: ResponseType, headers: Readonly<Record<string, string>> = {}) =>
-  HttpServerResponse.jsonUnsafe(result, {
-    status,
-    ...(status === 294 ? { statusText: "Partial Success" } : {}),
-    contentType: `${type}; charset=utf-8`,
-    // A cache does not know that a response can depend on the viewer. Middleware of the application can say otherwise.
-    headers: { vary: "Accept", "cache-control": "no-store", ...headers }
-  })
+  type === eventStream
+    ? HttpServerResponse.text(single(result), { contentType: `${eventStream}; charset=utf-8`, headers: commonHeaders })
+    : HttpServerResponse.jsonUnsafe(result, {
+      status,
+      ...(status === 294 ? { statusText: "Partial Success" } : {}),
+      contentType: `${type}; charset=utf-8`,
+      headers: { ...commonHeaders, ...headers }
+    })
 
 /** `application/json` says nothing about GraphQL, so a failure always has the type that does. */
-const respondRefused = ({ errors, headers, status }: Refused) => respond(status, { errors }, "application/graphql-response+json", headers)
+const respondRefused = ({ errors, headers, status, type }: Refused) =>
+  respond(status, { errors }, type === eventStream ? type : "application/graphql-response+json", headers)
 
 /**
  * Adds an endpoint for a schema to the `HttpRouter` of the application. It
- * serves queries with GET and POST, and mutations with POST. The schema is
- * compiled when the layer is built. What its resolvers need, and `request`
- * does not have, is a requirement of the layer.
+ * serves queries with GET and POST, and mutations with POST. A schema with
+ * subscriptions also has these, as server-sent events. The schema is compiled
+ * when the layer is built. What its resolvers need, and `request` does not
+ * have, is a requirement of the layer.
  */
 export const route = <R, Services = never, E = never, Needs = never>(
   schema: SchemaDefinition<R>,
@@ -85,7 +105,9 @@ export const route = <R, Services = never, E = never, Needs = never>(
     const {
       allowCredentials = false,
       allowedOrigins = [],
+      keepAlive: betweenComments = Duration.seconds(15),
       maxBodySize = ByteSize.kibibytes(256),
+      maxSubscriptionDuration = Duration.infinity,
       partialSuccessStatus = 294,
       path,
       request: requestLayer,
@@ -94,10 +116,11 @@ export const route = <R, Services = never, E = never, Needs = never>(
     // A browser never sends such a text, so nothing else would say that the pages of this origin are refused.
     const wrong = allowedOrigins === "*" ? undefined : allowedOrigins.find((origin) => !isOrigin(origin))
     if (wrong !== undefined) return yield* invalidOption("allowedOrigins", `has ${JSON.stringify(wrong)}, which is not an origin such as "https://app.example.com"`)
-    const timeout = Duration.fromInputUnsafe(allowedTime)
-    // Such a duration would end every request at once. A number that is not a number becomes zero.
-    if (!(Duration.toMillis(timeout) > 0)) return yield* invalidOption("timeout", "is not longer than zero")
+    const timeout = yield* readDuration("timeout", allowedTime)
+    const keepAlive = yield* readDuration("keepAlive", betweenComments)
+    const lifetime = yield* readDuration("maxSubscriptionDuration", maxSubscriptionDuration)
     const compiled = yield* compile(schema, options)
+    const hasSubscriptions = compiled[definition].operations.has("subscription")
 
     /** Everything before the first resolver or service of the request. */
     const receive = Effect.fnUntraced(function*({ headers, method }: HttpServerRequest.HttpServerRequest, onReceived: () => Effect.Effect<void>) {
@@ -105,20 +128,37 @@ export const route = <R, Services = never, E = never, Needs = never>(
       if (method !== "GET" && method !== "HEAD" && method !== "POST") {
         return yield* refuse(405, "Use GET or POST", { allow: allMethods })
       }
-      const type = negotiate(headers["accept"])
-      if (type === undefined) return yield* refuse(406, "The response is application/graphql-response+json or application/json")
+      const { events, json } = negotiate(headers["accept"])
+      const type = json ?? (events && hasSubscriptions ? eventStream : undefined)
+      if (type === undefined) return yield* refuse(406, `The response is application/graphql-response+json or application/json${hasSubscriptions ? `, or ${eventStream}` : ""}`)
       const { operationName, query, variables } = yield* method === "POST"
         ? Effect.flatMap(Effect.tap(receiveBody(maxBodySize, timeout), onReceived), readBody)
         : readParameters
-      const prepared = yield* prepare(compiled, query, operationName).pipe(
-        Effect.mapError(({ errors, phase }): Refused => ({ status: phase === "parse" ? 400 : 422, errors }))
+      const run = yield* prepare(compiled, query, operationName).pipe(
+        Effect.map((operation) => ({ kind: operation[definition].type, operation, type, variables })),
+        Effect.mapError(({ errors, phase }): Refused => ({ status: phase === "parse" ? 400 : 422, errors, type }))
       )
-      if (method !== "POST" && prepared[definition].type === "mutation") {
-        return yield* refuse(405, "A mutation needs a POST request", { allow: "POST" })
-      }
-      const admitted = yield* admit(compiled, prepared, variables)
-      if (Result.isFailure(admitted)) return yield* Effect.fail<Refused>({ status: 422, errors: admitted.failure })
-      return { kind: prepared[definition].type, operation: admitted.success, type }
+      if (method !== "POST" && run.kind === "mutation") return yield* refuse(405, "A mutation needs a POST request", { allow: "POST" })
+      if (method === "HEAD" && run.kind === "subscription") return yield* refuse(405, "A subscription needs a GET or a POST request", { allow: "GET, POST" })
+      if (!events && run.kind === "subscription") return yield* refuse(406, `The response to a subscription is ${eventStream}`)
+      return run
+    })
+    type Run = Effect.Success<ReturnType<typeof receive>>
+
+    const runSubscription = Effect.fnUntraced(function*({ operation, type, variables }: Run) {
+      const started = yield* subscribe(compiled, { operation, variables }, { services: requestLayer, timeout })
+      if (Result.isFailure(started)) return respondRefused({ status: 422, errors: started.failure.errors ?? [], type })
+      const body = yield* streamEvents(started.success, { keepAlive, lifetime, patience: timeout })
+      // Nginx collects a response before it sends it, unless this says otherwise.
+      return HttpServerResponse.stream(body, { contentType: `${eventStream}; charset=utf-8`, headers: { ...commonHeaders, "x-accel-buffering": "no" } })
+    })
+
+    const runOperation = Effect.fnUntraced(function*({ kind, operation, type, variables }: Run) {
+      const admitted = yield* admit(compiled, operation, variables)
+      if (Result.isFailure(admitted)) return respondRefused({ status: 422, errors: admitted.failure, type })
+      const run = admitted.success
+      const result = yield* requestLayer === undefined ? runInTime(kind, run, timeout) : runInTime(kind, withServices(run, requestLayer), timeout)
+      return respond(result.errors === undefined ? 200 : partialSuccessStatus, result, type)
     })
 
     const share: ReturnType<typeof HttpMiddleware.cors> = allowedOrigins !== "*" && allowedOrigins.length === 0 ? identity : HttpMiddleware.cors({
@@ -132,10 +172,7 @@ export const route = <R, Services = never, E = never, Needs = never>(
         ? Effect.map(share(Effect.succeed(HttpServerResponse.empty())), HttpServerResponse.setHeader("allow", allMethods))
         : share(Effect.matchEffect(receive(request, onReceived), {
           onFailure: (refused) => Effect.succeed(respondRefused(refused)),
-          onSuccess: Effect.fnUntraced(function*({ kind, operation, type }) {
-            const result = yield* requestLayer === undefined ? runInTime(kind, operation, timeout) : runInTime(kind, withServices(operation, requestLayer), timeout)
-            return respond(result.errors === undefined ? 200 : partialSuccessStatus, result, type)
-          })
+          onSuccess: (run) => run.kind === "subscription" ? runSubscription(run) : runOperation(run)
         }))
 
     yield* router.add("*", path, (request) =>

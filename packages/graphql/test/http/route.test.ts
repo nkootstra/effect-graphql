@@ -1,6 +1,6 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import { describe, expect, it } from "@effect/vitest"
-import { ByteSize, Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Queue, Request, RequestResolver, Schema, Stream } from "effect"
+import { ByteSize, Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Queue, Request, RequestResolver, Schema } from "effect"
 import { FindMyWay, HttpRouter, HttpServerRequest, HttpServerRespondable, HttpServerResponse } from "effect/http"
 import * as GqlHttp from "../../src/http.ts"
 import * as Gql from "../../src/index.ts"
@@ -173,27 +173,6 @@ describe("a method", () => {
       expect(yield* send({ query: "mutation { touch }" })).toMatchObject({ status: 200, body: { data: { touch: true } } })
       expect(calls).toEqual(["touch"])
     }).pipe(server)
-  })
-
-  it.effect.each(["GET", "HEAD", "POST"])("%s runs no subscription", (method) => {
-    const calls: Array<string> = []
-    const ticks = Gql.subscription({
-      output: Gql.Int,
-      subscribe: () => Effect.sync(() => {
-        calls.push("subscribe")
-        return Stream.succeed(1)
-      }),
-      resolve: Effect.succeed
-    })
-    const schema = Gql.schema({ query: { ok: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1) }) }, subscription: { ticks } })
-    return Effect.gen(function*() {
-      const document = { query: "subscription { ticks }" }
-      const { body, status } = yield* method === "POST" ? send(document) : get(document, method)
-
-      expect(status).toBe(422)
-      if (method !== "HEAD") expect(body).toEqual({ errors: [{ message: "Subscriptions are not available here", locations: [{ line: 1, column: 1 }] }] })
-      expect(calls).toEqual([])
-    }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql" })))
   })
 
   it.effect("OPTIONS gets the methods of the endpoint, whatever the client accepts", () => {
