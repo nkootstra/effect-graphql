@@ -75,6 +75,7 @@ const api = Gql.schema({
   query: {
     posts: Gql.field({ args: { first: Gql.nonNull(Gql.Int) }, output: Gql.nonNull(Gql.list(Gql.nonNull(Post))), resolve: (_, { first }) => Effect.succeed(posts.slice(0, first)) }),
     broken: Gql.field({ output: Gql.Int, resolve: () => Effect.fail("broken"), errors: () => ({ message: "Broken" }) }),
+    fast: Gql.field({ args: { id: Gql.ID }, output: Gql.Int, resolve: () => Effect.succeed(1) }),
     slow: Gql.field({ args: { id: Gql.ID }, output: Gql.Int, resolve: () => Effect.as(Effect.sleep("20 millis"), 1) }),
     wait: Gql.field({
       args: { id: Gql.ID },
@@ -141,8 +142,11 @@ const heapUsed = Effect.gen(function*() {
   return process.memoryUsage().heapUsed / megabyte
 })
 
-/** Repeats requests, and says what they leave behind. The first requests fill caches of the runtime, so these are not counted. */
-const leftBy = Effect.fnUntraced(function*<E, R>(requests: number, concurrency: number, effect: Effect.Effect<unknown, E, R>) {
+/**
+ * Repeats requests, and says what they leave behind. The first requests fill caches of the runtime, so these are not counted.
+ * Few of them show what grows with the requests between two garbage collections and then stays.
+ */
+const leftBy = Effect.fnUntraced(function*<E, R>(requests: number, concurrency: number, effect: Effect.Effect<unknown, E, R>, first = requests) {
   // Found by its name in all metrics, because a metric with another description or other attributes would be another one.
   const activeFibers = Effect.map(Metric.snapshot, (metrics) => {
     const found = metrics.filter((metric) => metric.type === "Gauge" && metric.id === "child_fibers_active")
@@ -152,9 +156,10 @@ const leftBy = Effect.fnUntraced(function*<E, R>(requests: number, concurrency: 
   // A client has its response a moment before the fiber of the server ends. A fiber that is still there after five seconds is left.
   const settled = (goal: number) =>
     Effect.andThen(Effect.sleep("100 millis"), activeFibers).pipe(Effect.repeat({ until: (fibers) => fibers <= goal, times: 50 }))
-  const work = Effect.forEach(Array.from({ length: requests }), () => effect, { concurrency, discard: true })
+  const repeat = (times: number) => Effect.forEach(Array.from({ length: times }), () => effect, { concurrency, discard: true })
+  const work = repeat(requests)
   const fibersBefore = yield* activeFibers
-  yield* work
+  yield* repeat(first)
   yield* settled(fibersBefore)
   const heapBefore = yield* heapUsed
   let peak = 0
@@ -173,6 +178,7 @@ const program = Effect.gen(function*() {
   const joined = yield* Gql.prepare(compiled, pageWithAuthors)
   const slow = yield* Gql.prepare(compiled, repeated("slow", 100))
   const wait = yield* Gql.prepare(compiled, repeated("wait", 1_000))
+  const fast = yield* Gql.prepare(compiled, repeated("fast", 1_000))
   const run = (operation: Gql.PreparedOperation, first = 0) => Effect.flatMap(Gql.execute(compiled, { operation, variables: { first } }), succeeds)
   const cancel = Effect.gen(function*() {
     hasStarted = Deferred.makeUnsafe()
@@ -216,6 +222,7 @@ const program = Effect.gen(function*() {
   })
   const left = yield* inOrder({
     "without HTTP": leftBy(2_000, 10, authors(run(joined, 20))),
+    "an operation of 1,000 fields that was prepared once": leftBy(200, 1, authors(run(fast)), 1),
     "interrupted": leftBy(200, 1, cancel),
     "interrupted in a batch": leftBy(1_000, 1, cancelBatch),
     "a resolver that fails": leftBy(2_000, 10, fails),
