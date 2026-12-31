@@ -42,7 +42,7 @@ export const run = (
   env: Readonly<Record<string, string>> = {},
   input?: string
 ): SpawnSyncReturns<string> =>
-  spawnSync(command, args, { cwd, encoding: "utf8", env: { ...process.env, ...isolatedEnv, ...env }, input })
+  spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 100_000_000, env: { ...process.env, ...isolatedEnv, ...env }, input })
 
 export const git = (cwd: string, ...args: ReadonlyArray<string>): string => {
   const { status, stdout, stderr } = run(cwd, "git", args)
