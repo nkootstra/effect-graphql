@@ -198,17 +198,20 @@ describe("the work that a request really needs", () => {
 /** Rows with two properties, a resolver and one with arguments. The first `absent` rows are null. */
 const declareRows = (length: number, absent: number) => {
   const started: Array<string> = []
-  const Row = Gql.object("Row", Schema.Struct({ id: Schema.String, title: Schema.String }), {
+  const Row = Gql.object("Row", Schema.Struct({ id: Schema.String, title: Schema.String, code: Schema.String }), {
     id: Gql.property("id", Gql.nonNull(Gql.ID)),
     title: Gql.property("title", Gql.String),
+    code: Gql.property("code", Gql.ID),
     slow: Gql.field({ output: Gql.Int, resolve: () => Effect.sync(() => started.push("slow")) }),
     sum: Gql.field({ args: { of: Gql.list(Gql.Int) }, output: Gql.Int, resolve: () => Effect.succeed(1) })
   })
   const values = <A>(make: (index: number) => A) => Array.from({ length }, (_, index) => index < absent ? null : make(index))
   const fields = {
-    rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed(values((index) => ({ id: `${index}`, title: "t".repeat(100) }))) }),
+    rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed(values((index) => ({ id: `${index}`, title: "t".repeat(100), code: "c".repeat(100) }))) }),
     texts: Gql.field({ output: Gql.list(Gql.String), resolve: () => Effect.succeed(values(() => "t".repeat(199))) }),
     ids: Gql.field({ output: Gql.list(Gql.ID), resolve: () => Effect.succeed(values((index) => `${index}`)) }),
+    codes: Gql.field({ output: Gql.list(Gql.ID), resolve: () => Effect.succeed(values(() => "c".repeat(199))) }),
+    ten: Gql.field({ output: Gql.list(Gql.Int), resolve: () => Effect.succeed(Array.from({ length: 10 }, () => 1)) }),
     after: Gql.field({ args: { of: Gql.list(Gql.Int) }, output: Gql.Int, resolve: () => Effect.sync(() => started.push("after")) })
   }
   return { schema: Gql.schema({ query: fields, mutation: fields }), started }
@@ -216,31 +219,36 @@ const declareRows = (length: number, absent: number) => {
 
 describe("the limits for the objects of a list", () => {
   const lengths = [1, 2, 49, 50, 51, 101, 1_201]
-  const shapes: ReadonlyArray<readonly [document: string, each: number]> = [
-    ["{ rows { id } }", 1],
-    ["{ rows { id a: id b: id c: id d: id } }", 5],
-    // The text has 100 characters.
-    ["{ rows { id title } }", 3],
-    ["{ rows { id slow } }", 2],
-    [`{ rows { ${key(100)}: id __typename } }`, 3],
-    ["{ texts }", 1],
-    ["{ ids }", 0]
+  const shapes: ReadonlyArray<readonly [list: string, each: number]> = [
+    ["rows { id }", 1],
+    ["rows { id a: id b: id c: id d: id }", 5],
+    // The text and the code have 100 characters, and those below 199.
+    ["rows { id title }", 3],
+    ["rows { code }", 2],
+    ["rows { id slow }", 2],
+    [`rows { ${key(100)}: id __typename }`, 3],
+    ["texts", 1],
+    ["codes", 1],
+    ["ids", 0]
   ]
 
-  it.effect.each(shapes)("count each item that is there, and only the place of one that is null: %s", ([document, each]) =>
+  it.effect.each(shapes)("count each item that is there, and only the place of one that is null: %s", ([list, each]) =>
     Effect.gen(function*() {
+      // The estimate takes one item for each list, so the ten others let the shortest list run too, instead of a refusal before that.
+      const document = `{ ${list} ten }`
+      const ran: Array<number> = []
       for (const length of lengths) for (const absent of new Set([0, 1, length])) {
-        // The field itself, a place for each item, and what an item has.
-        const work = 1 + length + (length - absent) * each
+        // The field itself, a place for each item, what an item has, and the other field with its ten items.
+        const work = 1 + length + (length - absent) * each + 11
         const { schema } = declareRows(length, absent)
         const [enough, tooLow] = [yield* Gql.compile(schema, { limits: { work, listSize: 1 } }), yield* Gql.compile(schema, { limits: { work: work - 1, listSize: 1 } })]
-        // The estimate, which takes one item for each list, would refuse the shortest lists before they run.
-        if (work - 1 < 2 + each) continue
         const { data, errors } = yield* Gql.execute(enough, { document })
         expect(errors, `${length} items, ${absent} of them null`).toBeUndefined()
         expect(Object.values(data ?? {})[0]).toHaveLength(length)
         expect(yield* Gql.execute(tooLow, { document }), `${length} items, ${absent} of them null`).toEqual({ errors: [stopped(work - 1)], data: null })
+        ran.push(length)
       }
+      expect([...new Set(ran)]).toEqual(lengths)
     }))
 
   it.effect.each([1, 16])("start no resolver after a list that is too long, with %i at a time", (concurrency) =>
