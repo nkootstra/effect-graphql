@@ -103,6 +103,8 @@ Run it with `node main.ts`. Node removes the types itself, and does not check th
 
 `execute` never fails. A document that is not valid, an operation that does not exist or a variable that does not fit gives a result with `errors` and without `data`, and then no resolver runs. An error in a resolver gives `errors` next to the `data` of the other fields. Interrupting `execute` interrupts its resolvers.
 
+A fiber that a resolver starts with `Effect.forkChild` and does not wait for is interrupted, and has ended when `execute` returns or a subscription gives the result of the event. To let work go on after the response, [start it in a scope of your application](#work-that-goes-on-after-the-response).
+
 To answer requests of clients, [serve it over HTTP](#serve-it-over-http). The repository has [an example](https://github.com/nkootstra/effect-graphql/tree/main/examples/http) of a server that you can run.
 
 ## What a document can use
@@ -430,6 +432,23 @@ The root fields of a mutation run one after the other, in the order of the docum
 **Nothing undoes the writes of the root fields that ran before.** The library has no transactions: two root fields are two writes, also in one document. When writes belong together, make them one root field, and use a transaction of your database inside its resolver. An interruption, such as a deadline or a client that disconnects, can stop a resolver between two effects. Wrap what has to end in `Effect.uninterruptible`.
 
 A document can have a query and a mutation, and `operationName` picks one. The library runs either of them, so a server of your own that accepts `GET` requests has to refuse mutations there, with the `type` that a [prepared operation](#what-a-document-can-use) has after 0.1.0-beta.0. The [HTTP route](#serve-it-over-http) does that.
+
+### Work that goes on after the response
+
+Work that a resolver starts with `Effect.forkChild`, such as sending a mail, does not outlive the operation. In a mutation it is interrupted at the latest when its root field is complete, before the next one starts. Work that is uninterruptible is waited for.
+
+This is new after 0.1.0-beta.0 for the resolvers of the root fields of a mutation. In that version such work went on until the fiber that called `execute` ended, which in the [HTTP route](#serve-it-over-http) was the end of the operation. A change that such a resolver makes with `Effect.updateServiceScoped` or `Effect.annotateLogsScoped` also no longer reaches the root fields after it.
+
+Wait for the work in the resolver when the client has to know that it is done. Otherwise start it with `Effect.forkIn`, in a scope that lives as long as your application. A service can take the scope of its layer:
+
+```ts
+const MailerLive = Layer.effect(Mailer, Effect.gen(function*() {
+  const scope = yield* Effect.scope
+  return { send: (to: string) => Effect.asVoid(Effect.forkIn(deliver(to), scope)) }
+}))
+```
+
+Provide this layer to the application, and not as the layer of a request or an event: the scope of that one closes with the operation, which interrupts the work too. Nobody sees a failure of such work, so log it there.
 
 ## Batching
 
