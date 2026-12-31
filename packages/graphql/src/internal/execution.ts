@@ -1,4 +1,4 @@
-import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, Result, type Scope, Semaphore, Stream } from "effect"
+import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, identity, Result, type Scope, Semaphore, Stream } from "effect"
 import type { CompiledSchema } from "../Schema.ts"
 import { decodeDefault, type InputBudget, describeProblem } from "./coercion.ts"
 import {
@@ -151,6 +151,16 @@ const withFreshStack = <A, E, R>(path: Position["path"], completion: Effect.Effe
       ))
   )
 
+/**
+ * Runs this in a child fiber. What a resolver forks belongs to the fiber that
+ * the resolver runs in, and Effect interrupts it when that fiber ends.
+ *
+ * `Effect.forEach` starts the fiber at once, makes it as interruptible as this
+ * one, and raises the defects of its finalizers here.
+ */
+const inOwnFiber = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.map(Effect.forEach(Arr.of(effect), identity, { concurrency: "unbounded" }), ([value]) => value)
+
 /** Decodes the arguments of a selected field, or fails with what to tell the client about the first one that is wrong. */
 const decodeArguments = Effect.fnUntraced(function*<R>(schema: CompiledSchema<R>, field: FieldPlan<R>, selection: Selection, inputs: InputBudget): Effect.fn.Return<Readonly<Record<string, unknown>>, RequestError> {
   const { types } = schema[definition]
@@ -207,6 +217,11 @@ export const createSource = Effect.fnUntraced(function*<R>(
  * that becomes null, and no others. More work than the limit ends all of them.
  * That is the fail-fast behavior of `Effect.forEach`, which also awaits the
  * finalizers of what it interrupts.
+ *
+ * Every resolver of a root field runs in a fiber of its own, and all below it
+ * in that one or its children. So a fiber that a resolver leaves ends with its
+ * root field, at the latest, and not when the caller ends, who may run many
+ * operations.
  *
  * An operation that does not fit the schema is a mistake of its author, not of
  * the client, and therefore a defect.
@@ -409,22 +424,22 @@ const run = Effect.fnUntraced(function*<R>(
     typeName: string,
     parent: unknown,
     position: Position,
-    concurrency: 1 | "unbounded" = "unbounded"
+    isSerial = false
   ): Effect.Effect<ResponseMap, Propagated, R> => {
     const type = types.get(typeName)
-    const work = Effect.flatMap(select(typeName, position), (selected) => selected[0]?.refused !== undefined ? fail(position, selected[0].refused.message, [selected[0].refused.location]) : Effect.forEach(
-      selected,
-      (selection): Effect.Effect<readonly [string, ResponseValue], Propagated, R> => {
-        if (selection.field === "__typename") return Effect.succeed([selection.responseKey, typeName])
-        const field = type?.kind === "Object" ? resolvedField(type, selection.field) : undefined
-        if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
-        return Effect.map(
-          executeField(field, parent, { path: [...position.path, selection.responseKey], selection, parent: typeName }),
-          (value) => [selection.responseKey, value] as const
-        )
-      },
-      { concurrency }
-    )).pipe(Effect.map(recordOf))
+    const complete = (selection: Selection): Effect.Effect<readonly [string, ResponseValue], Propagated, R> => {
+      if (selection.field === "__typename") return Effect.succeed([selection.responseKey, typeName])
+      const field = type?.kind === "Object" ? resolvedField(type, selection.field) : undefined
+      if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
+      return Effect.map(
+        executeField(field, parent, { path: [...position.path, selection.responseKey], selection, parent: typeName }),
+        (value) => [selection.responseKey, value] as const
+      )
+    }
+    const work = Effect.flatMap(select(typeName, position), (selected) => selected[0]?.refused !== undefined ? fail(position, selected[0].refused.message, [selected[0].refused.location])
+      // Only fields that run at the same time get a fiber each from `Effect.forEach`.
+      : isSerial ? Effect.forEach(selected, (selection) => inOwnFiber(complete(selection)))
+      : Effect.forEach(selected, complete, { concurrency: "unbounded" })).pipe(Effect.map(recordOf))
     return position.selection.using?.(typeName, work) ?? work
   }
 
@@ -432,7 +447,7 @@ const run = Effect.fnUntraced(function*<R>(
     rootNames[operation.type],
     operation.event,
     { path: [], parent: "", selection: { responseKey: "", field: "", selections: () => operation.selections } },
-    operation.type === "mutation" ? 1 : "unbounded"
+    operation.type === "mutation"
   ), Effect.succeed(null))
   if (isStopped()) {
     const undone = operation.type === "mutation" ? ". What it wrote before that is not undone" : ""
