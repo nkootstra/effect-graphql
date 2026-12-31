@@ -129,14 +129,15 @@ export const refuseType = Effect.fnUntraced(function*(operation: PreparedOperati
 })
 
 /**
- * Decodes the variables of an operation and estimates its work. What it gives makes the operation for a run. Runs that
- * should not see what another changes in a variable give a `copy`.
+ * Decodes the variables of an operation and estimates its work. What it gives makes the operation for a run.
+ * All runs share the variables, so the caller of more than one gives a `share` that makes that safe.
  */
 export const bind = Effect.fnUntraced(function*<R>(
   schema: CompiledSchema<R>,
   operation: PreparedOperation,
-  variables: Variables | null | undefined
-): Effect.fn.Return<Checked<(copy?: (values: VariableValues) => VariableValues) => BoundOperation>> {
+  variables: Variables | null | undefined,
+  share: (values: VariableValues) => VariableValues = identity
+): Effect.fn.Return<Checked<() => BoundOperation>> {
   const plan = operation[definition]
   if (plan.schema !== schema) return yield* Effect.die(new Error("The operation was prepared for another schema"))
 
@@ -157,10 +158,11 @@ export const bind = Effect.fnUntraced(function*<R>(
     const message = `The operation can need more work than the limit of ${limits.work}, if each list has ${limits.listSize} items`
     return Result.fail([{ message, locations: [plan.locate(plan.offset)] }])
   }
-  return Result.succeed((copy = identity) => {
+  const shared = share(values)
+  return Result.succeed(() => {
     // Each run has the values that decoding left.
     const inputs = { ...budget }
-    return { type: plan.type, name: plan.name, selections: plan.bind(copy(values), inputs), inputs }
+    return { type: plan.type, name: plan.name, selections: plan.bind(shared, inputs), inputs }
   })
 })
 

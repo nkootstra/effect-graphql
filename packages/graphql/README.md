@@ -212,8 +212,8 @@ curl http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -d '{"que
 | `request` | None | A layer with the services of one request, such as the viewer and the loaders |
 | `maxBodySize` | 256 KiB | The largest body. The bytes are counted while they arrive, whatever `Content-Length` says, and nothing of a larger body is parsed |
 | `timeout` | 30 seconds | How long the body may take to arrive, and then how long the operation may run |
-| `keepAlive` | 15 seconds | How often [a subscription](#subscriptions-over-http) sends a line that says nothing, so that no proxy closes the connection |
-| `maxSubscriptionDuration` | None | How long a subscription may stay open |
+| `keepAlive` | 15 seconds | How often [a subscription](#subscriptions-over-http) sends a line that says nothing, so that no proxy closes the connection. After 0.1.0-beta.0 |
+| `maxSubscriptionDuration` | None | How long a subscription may stay open. After 0.1.0-beta.0 |
 | `allowedOrigins` | None | The [other websites](#requests-from-browsers) that may use the endpoint, or `"*"` for all of them |
 | `allowCredentials` | `false` | Whether these websites may send the cookies of the user |
 | `partialSuccessStatus` | 294 | The status of a response with `data` and `errors`. The other choice is 200 |
@@ -293,7 +293,7 @@ The last column says who decides that: the specification with a *must* or a *sho
 | `GET` with a query in the parameters of the URL | As for `POST` | Library: `GET` is optional |
 | `HEAD` | As for `GET`, without the body. It runs the query | HTTP |
 | `GET` or `HEAD` with a mutation | 405 with `Allow: POST` | Must not run. Should for the status |
-| A subscription, in a schema that has these | 200 with [server-sent events](#subscriptions-over-http). 406 when `Accept` does not allow `text/event-stream`, and 405 for `HEAD` | Library: the specification has no subscriptions |
+| A subscription, in a schema that has these, after 0.1.0-beta.0 | 200 with [server-sent events](#subscriptions-over-http). 406 when `Accept` does not allow `text/event-stream`, and 405 for `HEAD` | Library: the specification has no subscriptions |
 | `OPTIONS` | 204 with `Allow`, and the headers of CORS for `allowedOrigins` | Library |
 | Another method | 405 with `Allow` | Should |
 | A page of another origin that is not in `allowedOrigins` | 403 | Library: a server may refuse any request |
@@ -322,7 +322,7 @@ The library uses the spans, metrics and logs of Effect. Your application chooses
 | `GraphQL.prepare` | Parsing and checking a document |
 | `GraphQL.operation` | Running an operation, with the attributes `graphql.operation.type`, `graphql.operation.outcome` and, if the client gave one, `graphql.operation.name` |
 | `GraphQL.execute` | All of `Gql.execute`, around the two before |
-| `GraphQL.subscribe` | Starting a subscription. It ends when the stream is there, and each event then has a `GraphQL.operation` |
+| `GraphQL.subscribe` | Starting a subscription. It ends when the stream is there, and each event then has a `GraphQL.operation`. After 0.1.0-beta.0 |
 
 A field has no span of its own, because a response can have thousands of them. Give your services spans with `Effect.fn`, and these show up below the operation.
 
@@ -334,7 +334,7 @@ A field has no span of its own, because a response can have thousands of them. G
 | `graphql_subscriptions_open` | | How many subscriptions are open now, as a gauge. After 0.1.0-beta.0 |
 | `graphql_subscription_duration` | `outcome` | How long subscriptions were open, in milliseconds, and how many ended. After 0.1.0-beta.0 |
 
-- `type` is `query`, `mutation` or `subscription`. An operation of the last one is one event.
+- `type` is `query`, `mutation` or, after 0.1.0-beta.0, `subscription`. An operation of the last one is one event.
 - `outcome` of an operation is `success`, `partial` (data with errors), `failed` (no data left), `stopped` (by `limits.work`), `interrupted` (by a client that left, or a deadline) or `defect`.
 - `outcome` of a subscription is `complete` (its source ended), `failed` (its source or its services failed), `interrupted` (its client left or did not read, or its longest duration was over) or `defect` (the services of an event died). A source that dies is `failed`, because its stream then fails with a `SubscriptionError`. When you run the stream yourself, how you end it counts too: `interrupted` when you take no more results, and `failed` or `defect` when what you do with a result fails or dies. The operations of the events have their own outcomes.
 - `reason` is `parse`, `validate`, `select`, `variables`, `work` or, after 0.1.0-beta.0, `operation` for one of a type that does not run there: a subscription for `execute`, and a query or a mutation for `subscribe`. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
@@ -551,7 +551,7 @@ const program = Effect.gen(function*() {
 - **A failure** is the response for a client whose subscription does not start: the document is not valid, a variable does not fit, or the source cannot be created.
 - **A success** is a stream with one result for each event. Nothing of the source is missed in between, because it exists before `subscribe` returns.
 
-Each event runs as an operation of its own, with its own limits, errors and services. The variables are decoded once, when the subscription starts. Each event gets a copy of their arrays and plain objects, but an instance of a class that a codec made is the same for all events, so do not change it. An error in a resolver is in the result of that event, with `data` as for a query, and the next event still comes.
+Each event runs as an operation of its own, with its own limits, errors and services. The variables are decoded once, when the subscription starts. All events share them, so their arrays and plain objects are frozen: copy one before you change it, such as with `toSorted` instead of `sort`. An instance of a class that a codec made is not frozen, so do not change it. An error in a resolver is in the result of that event, with `data` as for a query, and the next event still comes.
 
 | How it ends | What the stream does | What clients may learn |
 |---|---|---|

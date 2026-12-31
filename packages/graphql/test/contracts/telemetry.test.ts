@@ -139,6 +139,18 @@ describe("the metrics of an operation", () => {
       expect(metrics.filter(({ id }) => id === "graphql_subscription_duration")).toMatchObject([{ state: { count: 1, sum: 60_000 } }])
     }))
 
+  it.effect("count the start and the end of a subscription with the same attributes, also when another part of the application ends it", () =>
+    Effect.gen(function*() {
+      const events = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.make(1)), resolve: Effect.succeed })
+      const schema = yield* Gql.compile(Gql.schema({ query, subscription: { events } }))
+      const { metrics } = yield* observed(Effect.scoped(Effect.gen(function*() {
+        const started = yield* Effect.provideService(Gql.subscribe(schema, { document: "subscription { events }" }), Metric.CurrentMetricAttributes, { tenant: "a" })
+        yield* Stream.runDrain(yield* Effect.fromResult(started))
+      })))
+      expect(counted(metrics)).toMatchObject({ "graphql_subscriptions_open tenant=a": 0, "graphql_subscription_duration outcome=complete tenant=a": 1 })
+      expect(counted(metrics)).not.toHaveProperty("graphql_subscriptions_open")
+    }))
+
   it.effect("count no subscription as open after an interruption, wherever that comes in its start", () =>
     Effect.gen(function*() {
       const events = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.never), resolve: () => Effect.succeed(1) })

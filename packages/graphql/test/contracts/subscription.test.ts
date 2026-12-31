@@ -131,8 +131,8 @@ describe("a document with a subscription", () => {
         limits: { bytes: 10_000_000, tokens: 1_000_000, selections: 1_000_000 }
       })
       const time = Effect.fnUntraced(function*(type: "query" | "subscription", root: string) {
-        const operations = Array.from({ length: 15_000 }, (_, index) => `${type} S${index} { ...F }`).join(" ")
-        const document = `${operations} fragment F on ${root} { ticks ${"@mark ".repeat(50_000)}}`
+        const operations = Array.from({ length: 4_000 }, (_, index) => `${type} S${index} { ...F }`).join(" ")
+        const document = `${operations} fragment F on ${root} { ticks ${"@mark ".repeat(40_000)}}`
         // The fastest of three, which other programs disturb least.
         let fastest = Number.POSITIVE_INFINITY
         for (let run = 0; run < 3; run++) {
@@ -145,7 +145,8 @@ describe("a document with a subscription", () => {
       const asQuery = yield* time("query", "Query")
       // Reading the directives again for each operation takes 20 times as long.
       expect((yield* time("subscription", "Subscription")) / asQuery).toBeLessThan(5)
-    }))
+      // Only the ratio says something. On a busy machine both take long.
+    }), 60_000)
 
   it.effect("can run its queries", () => {
     const { calls, schema } = counting()

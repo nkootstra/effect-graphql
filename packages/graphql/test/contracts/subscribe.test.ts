@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Queue, Ref, Request, RequestResolver, Result, Schema, Scope, Stream } from "effect"
+import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Queue, Ref, Request, RequestResolver, Result, Schema, SchemaGetter, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as Gql from "../../src/index.ts"
 
@@ -291,6 +291,67 @@ describe("an event", () => {
       yield* collect(stream)
 
       expect(seen).toEqual([`{"given":[1]}`, `{"given":[1]}`, `{"given":[1]}`])
+    }).pipe(Effect.scoped))
+
+  it.effect("keeps its variables when the application uses their object for another subscriber, also inside an instance of a class", () =>
+    Effect.gen(function*() {
+      class Box extends Schema.Class<Box>("Box")({ inner: Schema.Json }) {}
+      const ticks = Gql.subscription({
+        args: { box: Gql.scalar("Box", { codec: Box }) },
+        output: Gql.String,
+        subscribe: () => Effect.succeed(Stream.make(1, 2)),
+        resolve: (_, { box }) => Effect.succeed(JSON.stringify(box?.inner))
+      })
+      const compiled = yield* compile(ticks)
+      const variables = { box: { inner: { user: "ada" } } }
+      const subscribe = Gql.subscribe(compiled, { document: "subscription ($box: Box) { ticks(box: $box) }", variables })
+      const ada = yield* started(subscribe)
+      variables.box.inner.user = "grace"
+      const grace = yield* started(subscribe)
+
+      expect(values((yield* collect(ada)).results)).toEqual([`{"user":"ada"}`, `{"user":"ada"}`])
+      expect(values((yield* collect(grace)).results)).toEqual([`{"user":"grace"}`, `{"user":"grace"}`])
+    }).pipe(Effect.scoped))
+
+  it.effect("cannot change what the codec of a scalar keeps for itself, which stays as it is", () =>
+    Effect.gen(function*() {
+      const levels = { names: ["low", "high"] }
+      const codec = Schema.String.pipe(Schema.decodeTo(Schema.Json, { decode: SchemaGetter.transform(() => levels), encode: SchemaGetter.transform(() => "levels") }))
+      const seen: Array<string> = []
+      const ticks = Gql.subscription({
+        args: { levels: Gql.scalar("Levels", { codec }) },
+        output: Gql.Int,
+        subscribe: () => Effect.succeed(Stream.make(1, 2)),
+        resolve: (tick, args) => Effect.sync(() => {
+          seen.push(JSON.stringify(args.levels))
+          Reflect.set(Reflect.get(args.levels as object, "names") as object, 0, "changed")
+          return tick
+        })
+      })
+      yield* collect(yield* started(Gql.subscribe(yield* compile(ticks), { document: "subscription ($levels: Levels) { ticks(levels: $levels) }", variables: { levels: "all" } })))
+      expect(seen).toEqual([`{"names":["low","high"]}`, `{"names":["low","high"]}`])
+      expect(levels).toEqual({ names: ["low", "high"] })
+      expect([levels, levels.names].map((part) => Object.isFrozen(part))).toEqual([false, false])
+    }).pipe(Effect.scoped))
+
+  it.effect("gets the variables without a new copy, so a large one costs each event nothing", () =>
+    Effect.gen(function*() {
+      const seen: Array<unknown> = []
+      const Filter = Gql.input("Filter", { ids: Gql.nonNull(Gql.list(Gql.Int)) })
+      const ticks = Gql.subscription({
+        args: { filter: Filter },
+        output: Gql.Int,
+        subscribe: () => Effect.succeed(Stream.make(1, 2, 3)),
+        resolve: (tick, { filter }) => Effect.sync(() => {
+          seen.push(filter)
+          return tick
+        })
+      })
+      const variables = { filter: { ids: [1, 2] } }
+      yield* collect(yield* started(Gql.subscribe(yield* compile(ticks), { document: "subscription ($filter: Filter) { ticks(filter: $filter) }", variables })))
+      expect(seen).toEqual([variables.filter, variables.filter, variables.filter])
+      expect(new Set(seen).size).toBe(1)
+      expect(Object.isFrozen(variables.filter)).toBe(false)
     }).pipe(Effect.scoped))
 
   it.effect("cannot change a variable inside a literal for the next one", () =>
@@ -597,6 +658,19 @@ describe("the services of a subscription", () => {
       expect(trace.events).toEqual([
         "viewer 1 opens", "viewer 2 opens", "viewer 2 closes", "viewer 3 opens", "viewer 3 closes", "viewer 1 closes"
       ])
+    }).pipe(Effect.scoped))
+
+  it.effect("are there for the source while it runs, and not only when it is created", () =>
+    Effect.gen(function*() {
+      const { layer } = numbered()
+      const ticks = Gql.subscription({
+        output: Gql.Int,
+        subscribe: () => Effect.succeed(Stream.fromEffect(Viewer.use(({ number }) => Effect.succeed(number)))),
+        resolve: (tick) => Effect.succeed(tick)
+      })
+      const { exit, results } = yield* collect(yield* started(Gql.subscribe(yield* compile(ticks), { document }, { services: layer })))
+      expect(exit).toEqual(Exit.void)
+      expect(values(results)).toEqual([1])
     }).pipe(Effect.scoped))
 
   it.effect("are not those that the application made with the same layer", () =>

@@ -25,6 +25,8 @@ const { values } = parseArgs({
 const run = (command: string, args: ReadonlyArray<string>, extraEnv: Readonly<Record<string, string>> = {}): string => {
   const { status, stdout, stderr, error } = spawnSync(command, args, {
     encoding: "utf8",
+    // When every test fails, their output is larger than the 1 MB that Node takes by default.
+    maxBuffer: 100_000_000,
     env: { ...env, ...extraEnv }
   })
   if (error !== undefined) throw error

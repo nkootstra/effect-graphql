@@ -81,8 +81,9 @@ export const isPlain = (value: object): boolean => {
  * `other` gives. Without it that is undefined, which is no JSON: such an object can
  * look like a plain one when it is read again. It does not call itself, because JSON can be deeper than calls can be,
  * and it copies a part once that is in more than one place.
+ * With `isFrozen` nobody can change the copy.
  */
-export const copyJson = (json: unknown, other: (part: object) => unknown = () => undefined): unknown => {
+export const copyJson = (json: unknown, other: (part: object) => unknown = () => undefined, isFrozen = false): unknown => {
   const root = { json }
   const copies = new Map<object, object>([[root, root]])
   // A Map also visits the copies that are added during the loop.
@@ -97,6 +98,7 @@ export const copyJson = (json: unknown, other: (part: object) => unknown = () =>
       Reflect.set(copy, key, own ?? other(part))
     }
   }
+  if (isFrozen) for (const copy of copies.values()) Object.freeze(copy)
   return root.json
 }
 
