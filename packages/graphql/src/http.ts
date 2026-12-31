@@ -28,8 +28,9 @@ export interface RouteOptions<Services = never, E = never, Needs = never> extend
   readonly path: HttpRouter.PathInput
   /**
    * The services that belong to one request, such as the viewer and its loaders. They are built for each operation,
-   * just before it runs, and released when its request ends. Nothing of them is shared with another request, also when
-   * the application provides the same layer elsewhere. An error becomes the response, as in any route of Effect.
+   * just before it runs, and released when its request ends. A subscription has them for its source, and new ones for each
+   * event. Nothing of them is shared with another request, also when the application provides the same layer elsewhere.
+   * An error becomes the response, as in any route of Effect.
    */
   readonly request?: Layer.Layer<Services, E, Needs>
   /** The largest body that is read. The default is 256 KiB. */

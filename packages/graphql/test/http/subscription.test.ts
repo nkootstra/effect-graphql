@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { type Cause, Context, Deferred, type Duration, Effect, Exit, Fiber, Layer, Logger, Queue, Ref, Schema, type Scope, Stream } from "effect"
+import { type Cause, Clock, Context, Deferred, type Duration, Effect, Exit, Fiber, Layer, Logger, Queue, Ref, Schema, type Scope, Stream } from "effect"
 import { HttpServerRequest, HttpServerRespondable, HttpServerResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import * as GqlHttp from "../../src/http.ts"
@@ -118,6 +118,19 @@ describe("the response to a request", () => {
         }).pipe(withServer(GqlHttp.route(schemaOf(source), { path: "/graphql" })))
       })
   )
+
+  // `fetch` always sends the header.
+  it.effect.each<readonly [string, ReadonlyArray<string>]>([["no Accept", []], ["an empty Accept", ["Accept:"]]])("to a subscription has events for %s", ([, accept]) =>
+    Effect.gen(function*() {
+      const source = yield* makeSource
+      yield* Queue.end(source.queue)
+      yield* Effect.gen(function*() {
+        const { response } = yield* open(written({ query }, ["Connection: close", ...accept]))
+        const text = yield* response
+        expect(text).toMatch(/^HTTP\/1\.1 200 /)
+        expect(text).toContain(complete)
+      }).pipe(withServer(GqlHttp.route(schemaOf(source), { path: "/graphql" })))
+    }))
 
   it.effect("that accepts only events is refused when the schema has no subscription", () =>
     Effect.gen(function*() {
@@ -271,15 +284,23 @@ describe("a client that leaves", () => {
       }).pipe(withServer(GqlHttp.route(schemaOf(slow), { path: "/graphql" })))
     }))
 
-  it.effect("is treated as gone when it stays and does not read, and the source gives only what the connection takes", () =>
+  it.effect.each<readonly [string, { readonly timeout?: Duration.Input }, number]>([
+    ["30 seconds", {}, 30_000],
+    ["the timeout of the route", { timeout: "5 seconds" }, 5_000]
+  ])("is treated as gone when it does not read for %s, and the source gives only what the connection takes", ([, options, patience]) =>
     Effect.gen(function*() {
       const long = "x".repeat(1_000_000)
-      const released = yield* Deferred.make<void>()
+      const [starts, released] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
       const counts = { pulled: 0, released: 0 }
+      const times = { pulled: 0, released: 0 }
+      const count = (name: "pulled" | "released") => Effect.map(Clock.currentTimeMillis, (now) => {
+        counts[name]++
+        times[name] = now
+      })
       const events = Stream.range(1, 200).pipe(
         Stream.rechunk(1),
-        Stream.tap(() => Effect.sync(() => counts.pulled++)),
-        Stream.ensuring(Effect.andThen(Effect.sync(() => counts.released++), Deferred.succeed(released, undefined)))
+        Stream.tap(() => Effect.andThen(count("pulled"), Deferred.succeed(starts, undefined))),
+        Stream.ensuring(Effect.andThen(count("released"), Deferred.succeed(released, undefined)))
       )
       const schema = Gql.schema({
         query: { one: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1) }) },
@@ -288,30 +309,34 @@ describe("a client that leaves", () => {
       yield* Effect.gen(function*() {
         const { stopReading } = yield* open(written({ query }, ["Accept: text/event-stream"]))
         yield* stopReading
+        yield* Deferred.await(starts)
         // Time only passes here, and the connection does not close.
         yield* Effect.raceFirst(Deferred.await(released), passing("1 second"))
         // What is not in the buffers of the connection was never asked for.
         expect(counts.pulled).toBeLessThan(50)
         expect(counts.released).toBe(1)
-      }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql" })))
+        const waited = times.released - times.pulled
+        expect(waited).toBeGreaterThanOrEqual(patience)
+        expect(waited).toBeLessThan(patience + 10_000)
+      }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", ...options })))
     }))
 })
 
 describe("a subscription that stays open", () => {
-  it.effect("gets a comment every 15 seconds, also when the client is slow to ask for an event", () =>
+  it.effect.each<readonly [Duration.Input, { readonly keepAlive?: Duration.Input }]>([["15 seconds", {}], ["10 seconds", { keepAlive: "10 seconds" }]])("gets a comment every %s, also when the client is slow to ask for an event", ([time, options]) =>
     Effect.gen(function*() {
       const source = yield* makeSource
       yield* Effect.gen(function*() {
         const { block } = yield* listen({ query })
         expect(yield* block).toBe(":")
         for (let index = 0; index < 5; index++) {
-          yield* TestClock.adjust("15 seconds")
+          yield* TestClock.adjust(time)
           expect(yield* block).toBe(":")
         }
         // More than the 30 seconds of `timeout` have passed, which is not for a source without events.
         yield* Queue.offer(source.queue, 1)
         expect(yield* block).toBe(next({ data: { ticks: 1 } }))
-      }).pipe(withServer(GqlHttp.route(schemaOf(source), { path: "/graphql" })))
+      }).pipe(withServer(GqlHttp.route(schemaOf(source), { path: "/graphql", ...options })))
     }))
 
   it.effect("goes on after an event that takes longer than the timeout, whose result says so", () =>
