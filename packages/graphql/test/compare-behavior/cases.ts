@@ -41,6 +41,8 @@ export interface Case {
   readonly variables?: Readonly<Record<string, unknown>>
   /** The variables of a second request, which runs the same prepared operation at the same time. */
   readonly together?: Readonly<Record<string, unknown>>
+  /** Calls `execute` in the fiber of the caller, which still runs when it returns. Otherwise it has a fiber of its own, whose end also ends what a resolver left. */
+  readonly isDirect?: boolean
   readonly concurrency: number
   /** `place` is such as `rows[3].id`, `type` is the type there without `!`, and `reads` counts what was read before. */
   readonly give: (place: string, type: string, reads: number) => Given
@@ -335,5 +337,9 @@ const allCases = (seed: number, count: number): ReadonlyArray<Case> => [
   ...listCases(), ...leafCases(), ...siblingCases(), ...changeCases(), ...togetherCases(), ...limitCases(), ...interruptionCases(), ...Array.from({ length: count }, (_, index) => randomCase(seed + index))
 ]
 
+/** Two requests at the same time need a fiber each, and the caller already subscribes in its own. */
+const inBothWays = (input: Case): ReadonlyArray<Case> =>
+  input.together !== undefined || input.document.startsWith("subscription") ? [input] : [input, { ...input, id: `${input.id} (direct)`, isDirect: true }]
+
 /** All cases, or only those whose name starts with a text. */
-export const makeCases = (seed: number, count: number, only = ""): ReadonlyArray<Case> => allCases(seed, count).filter(({ id }) => id.startsWith(only))
+export const makeCases = (seed: number, count: number, only = ""): ReadonlyArray<Case> => allCases(seed, count).flatMap(inBothWays).filter(({ id }) => id.startsWith(only))
