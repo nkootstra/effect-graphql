@@ -5,7 +5,7 @@
  *   check-package.ts                      pack, inspect and consume
  *   check-package.ts pack --out <dir>     pack and inspect; keeps the archive and its record
  *   check-package.ts consume --from <dir> consume an archive that `pack` kept
- *   check-package.ts example --from <dir> run examples/http with an archive that `pack` kept
+ *   check-package.ts example --from <dir> run examples/http and the server of the README with an archive that `pack` kept
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -14,6 +14,7 @@ import { basename, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { checkConsumer } from "./package/consumer.ts"
 import { checkExample } from "./package/example.ts"
+import { checkQuickstart } from "./package/quickstart.ts"
 import { inspectTarball, integrityOf, type PackRecord, recordName } from "./package/tarball.ts"
 
 const root = process.cwd()
@@ -71,7 +72,9 @@ const consume = (directory: string): void => {
 }
 
 const runExample = async (directory: string): Promise<void> => {
-  await checkExample(packedTarball(directory), join(root, "examples/http"), root)
+  const tarball = packedTarball(directory)
+  await checkExample(tarball, join(root, "examples/http"), root)
+  await checkQuickstart(tarball, effectVersions().at(-1) ?? "")
   console.log(`PASS example with Node ${process.version}`)
 }
 

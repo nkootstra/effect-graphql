@@ -26,7 +26,7 @@ export const readInstructions = (readme: string): { readonly copy: string; reado
   return { copy, install, exchanges }
 }
 
-const runIn = (directory: string) => (command: string, args: ReadonlyArray<string>): string => {
+export const runIn = (directory: string) => (command: string, args: ReadonlyArray<string>): string => {
   const { status, stdout, stderr, error } = spawnSync(command, args, {
     cwd: directory,
     encoding: "utf8",
@@ -40,16 +40,26 @@ const runIn = (directory: string) => (command: string, args: ReadonlyArray<strin
 /** Runs the `exit` listeners, which a signal does not. The server needs them, because Ctrl-C does not reach its process group. */
 const leave = () => process.exit(1)
 
+/** Gives a new directory, and removes it afterwards, also when a signal stops this process. */
+export const inTemporaryDirectory = async (name: string, use: (directory: string) => Promise<void>): Promise<void> => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), `effect-graphql-${name}-`)))
+  const clean = () => rmSync(directory, { recursive: true, force: true })
+  process.once("exit", clean).once("SIGINT", leave).once("SIGTERM", leave)
+  try {
+    await use(directory)
+  } finally {
+    process.off("exit", clean).off("SIGINT", leave).off("SIGTERM", leave)
+    clean()
+  }
+}
+
 /**
  * Follows the README of the example from a checkout with only the example and the packed library:
  * copies it to a directory outside, installs the archive there, starts the server and sends each documented request.
  */
-export const checkExample = async (tarball: string, example: string, repository: string): Promise<void> => {
-  const { copy, exchanges, install } = readInstructions(readFileSync(join(example, "README.md"), "utf8"))
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "effect-graphql-example-")))
-  const clean = () => rmSync(root, { recursive: true, force: true })
-  process.once("exit", clean).once("SIGINT", leave).once("SIGTERM", leave)
-  try {
+export const checkExample = (tarball: string, example: string, repository: string): Promise<void> =>
+  inTemporaryDirectory("example", async (root) => {
+    const { copy, exchanges, install } = readInstructions(readFileSync(join(example, "README.md"), "utf8"))
     const checkout = join(root, "checkout")
     const library = join(root, "library")
     mkdirSync(library)
@@ -96,24 +106,20 @@ export const checkExample = async (tarball: string, example: string, repository:
     } finally {
       await server.stop()
     }
-  } finally {
-    process.off("exit", clean).off("SIGINT", leave).off("SIGTERM", leave)
-    clean()
-  }
-}
+  })
 
 /** The library has to come from the archive, with one copy of Effect and no GraphQL.js. */
-const requireInstalled = (directory: string, integrity: string): void => {
+export const requireInstalled = (directory: string, integrity: string): void => {
   const { packages } = JSON.parse(readFileSync(join(directory, "package-lock.json"), "utf8")) as {
     readonly packages: Readonly<Record<string, { readonly integrity?: string }>>
   }
   const library = packages["node_modules/@nkootstra/effect-graphql"]
   if (library?.integrity !== integrity) {
-    throw new Error(`The example does not use the archive: ${JSON.stringify(library)}`)
+    throw new Error(`The project does not use the archive: ${JSON.stringify(library)}`)
   }
   const copies = (name: string) => Object.keys(packages).filter((path) => path === `node_modules/${name}` || path.endsWith(`/node_modules/${name}`))
-  if (copies("effect").length !== 1) throw new Error(`The example has ${copies("effect").length} copies of effect`)
-  if (copies("graphql").length > 0) throw new Error("The example installs GraphQL.js")
+  if (copies("effect").length !== 1) throw new Error(`The project has ${copies("effect").length} copies of effect`)
+  if (copies("graphql").length > 0) throw new Error("The project installs GraphQL.js")
 }
 
 /** The README sends its requests to port 4000. This asks the server for its port without using it, because it may be taken. */
@@ -134,10 +140,10 @@ Server.prototype.listen = (options) => {
   }
 }
 
-/** Runs `npm start` on a free port, and waits until the server says where it listens. */
-const start = async (directory: string): Promise<{ readonly url: string; readonly stop: () => Promise<void> }> => {
+/** Runs a server on a free port, `npm start` unless the command says otherwise, and waits until the server says where it listens. */
+export const start = async (directory: string, command: string = "npm", args: ReadonlyArray<string> = ["start"]): Promise<{ readonly url: string; readonly stop: () => Promise<void> }> => {
   // A group of its own, because npm starts the server in a shell.
-  const child = spawn("npm", ["start"], { cwd: directory, detached: true, env: { ...env, PORT: "0" }, stdio: ["ignore", "pipe", "pipe"] })
+  const child = spawn(command, args, { cwd: directory, detached: true, env: { ...env, PORT: "0" }, stdio: ["ignore", "pipe", "pipe"] })
   // The pipes close when both npm and the server have ended.
   let running = true
   const closed = new Promise<void>((resolve) => child.once("close", () => {
@@ -171,7 +177,7 @@ const start = async (directory: string): Promise<{ readonly url: string; readonl
       child.stdout.setEncoding("utf8").on("data", read)
       child.stderr.setEncoding("utf8").on("data", read)
       child.once("error", reject)
-      void closed.then(() => reject(new Error(`npm start ended before the server listened\n${output}`)))
+      void closed.then(() => reject(new Error(`${command} ended before the server listened\n${output}`)))
     })
     return { url, stop }
   } finally {
