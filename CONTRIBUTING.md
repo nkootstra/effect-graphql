@@ -69,6 +69,16 @@ These are the numbers behind the budgets, in milliseconds, on an Apple M1 Pro wi
 
 After thousands of requests of each kind, no fiber was left and the heap had grown by less than 2 MB. The kinds are requests that succeed, with and without HTTP or with 1,000 fields that have arguments, that are refused, whose resolver fails, and that are interrupted while they wait or during a batch. The heap was about 250 MB at most at the end of a round, before garbage collection. The numbers describe one machine, so do not use them to compare the library with another one.
 
+## Comparing two builds
+
+Compare a change of the engine with the build before it:
+
+```sh
+node packages/graphql/test/compare/run.ts <old dist> <new dist> [seed] [number of random cases]
+```
+
+Each argument is a directory with the `index.js` of a build, which loads the Effect of its own package. The command runs the same schemas, documents and data with both, and fails when they differ in the data, the errors, the order in which values are read, the resolvers that run, the logs, the spans or the counted work. Some of these are no promise of the library, such as the order of errors from fields that run at the same time. So a difference is a reason to look, and the tests in `packages/graphql/test/contracts` say what has to stay. The command is not part of `check`, because it needs two builds.
+
 ## Native Effect rules
 
 Library code in `packages/graphql/src`:
