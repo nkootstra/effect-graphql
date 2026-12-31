@@ -24,7 +24,7 @@ const final = workflow.jobs["graphql-conformance"]
 /** Written out, so that removing a job from the workflow is noticed here. */
 const others = [
   "quality", "native-effect", "package", "effect-contracts", "lowest-effect",
-  "spec-coverage", "core-conformance", "reference-parity", "http-conformance"
+  "spec-coverage", "core-conformance", "reference-parity", "http-conformance", "measurements"
 ]
 
 const commands = (job: string) => workflow.jobs[job]?.steps.flatMap((step) => step.run ?? [])
@@ -52,6 +52,7 @@ describe("the conformance workflow", () => {
     expect(commands("http-conformance")).toEqual(expect.arrayContaining([
       "pnpm run test:http", "pnpm run test:example", 'pnpm run check:package example --from "$RUNNER_TEMP/package"'
     ]))
+    expect(commands("measurements")).toContain("pnpm run measure")
     expect(commands("native-effect")).toContain("node scripts/check-native-effect.ts")
     expect(commands("package")).toContain('pnpm run check:package pack --out "$RUNNER_TEMP/package"')
     expect(commands("effect-contracts")).toEqual(expect.arrayContaining([
