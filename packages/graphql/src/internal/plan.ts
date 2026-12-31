@@ -82,7 +82,10 @@ const conditions = new WeakMap<SelectionNode, ReadonlyArray<Condition>>()
 const conditionsOf = (selection: SelectionNode): ReadonlyArray<Condition> => {
   const known = conditions.get(selection)
   if (known !== undefined) return known
-  const found = selection.directives.flatMap(({ arguments: args, name }): ReadonlyArray<Condition> =>
+  const { directives } = selection
+  // Most selections have none. Leaving them out keeps the table small, which lives as long as the process.
+  if (directives.length === 0) return []
+  const found = directives.flatMap(({ arguments: args, name }): ReadonlyArray<Condition> =>
     name === "skip" || name === "include" ? args.map(({ value }) => ({ name, value })) : [])
     // What `@skip` leaves out has no other condition.
     .toSorted((one, other) => Number(one.name === "include") - Number(other.name === "include"))
@@ -318,10 +321,20 @@ type PlanArguments = (field: FieldNode, declaration: Pick<FieldPlan<never>, "arg
  */
 const makeArguments = (types: InputContext["types"], locate: (offset: number) => Location): PlanArguments => {
   const known = new WeakMap<Pick<FieldPlan<never>, "args">, WeakMap<FieldNode, BindArguments>>()
+  // One table for the operation, with a map for each request. A table for each field would grow with
+  // the requests between two garbage collections, and stay that large after them.
+  const requests = new WeakMap<InputBudget, Map<BindArguments, ReturnType<BindArguments>>>()
+  const onceForEachRequest = (bind: BindArguments): BindArguments => (values, budget) => {
+    const prepared = requests.get(budget) ?? new Map<BindArguments, ReturnType<BindArguments>>()
+    requests.set(budget, prepared)
+    const args = prepared.get(bind) ?? bind(values, budget)
+    prepared.set(bind, args)
+    return args
+  }
   return (field, declaration) => {
     const fields = known.get(declaration) ?? new WeakMap<FieldNode, BindArguments>()
     known.set(declaration, fields)
-    const planned = fields.get(field) ?? planArguments(field, declaration, types, locate)
+    const planned = fields.get(field) ?? onceForEachRequest(planArguments(field, declaration, types, locate))
     fields.set(field, planned)
     return planned
   }
@@ -332,10 +345,7 @@ const planArguments = ({ arguments: written }: FieldNode, { args: declared }: Pi
     const type = declared.get(name)?.type
     return type === undefined ? [] : [{ name, type, value, size: readSize(value, type, types) }]
   })
-  const requests = new WeakMap<InputBudget, NonNullable<Selection["args"]>>()
   return (values, budget) => {
-    const known = requests.get(budget)
-    if (known !== undefined) return known
     const given = new Map<string, Effect.Effect<unknown, ArgumentProblem>>()
     for (const { name, size, type, value } of args) {
       // An argument with a variable that has no value counts as left out.
@@ -345,7 +355,6 @@ const planArguments = ({ arguments: written }: FieldNode, { args: declared }: Pi
         Effect.mapError(({ offset, ...problem }) => offset === undefined ? problem : { ...problem, location: locate(offset) })
       ))
     }
-    requests.set(budget, given)
     return given
   }
 }

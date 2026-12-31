@@ -67,7 +67,7 @@ These are the numbers behind the budgets, in milliseconds, on an Apple M1 Pro wi
 | Interrupt an operation of 1,000 fields, 16 of them running | 18 | 5.4 | 7.1 | 15 | |
 | A request over HTTP, 10 objects | 48 | 0.84 | 1.3 | 2.5 | 1 and 10 |
 
-After thousands of requests of each kind, no fiber was left and the heap had grown by less than 2 MB. The kinds are requests that succeed, with and without HTTP, that are refused, whose resolver fails, and that are interrupted while they wait or during a batch. The heap was about 250 MB at most at the end of a round, before garbage collection. The numbers describe one machine, so do not use them to compare the library with another one.
+After thousands of requests of each kind, no fiber was left and the heap had grown by less than 2 MB. The kinds are requests that succeed, with and without HTTP or with 1,000 fields that have arguments, that are refused, whose resolver fails, and that are interrupted while they wait or during a batch. The heap was about 250 MB at most at the end of a round, before garbage collection. The numbers describe one machine, so do not use them to compare the library with another one.
 
 ## Native Effect rules
 
