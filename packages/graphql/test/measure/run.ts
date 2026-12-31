@@ -24,7 +24,7 @@ const Post = Gql.object("Post", Schema.Struct({ id: Schema.String, title: Schema
   title: Gql.property("title", Gql.nonNull(Gql.String)),
   author: Gql.field({ output: Author, resolve: ({ authorId }) => Authors.use((authors) => Cache.get(authors, new GetAuthor({ id: authorId }))) })
 })
-const posts = Array.from({ length: 1_000 }, (_, index) => ({ id: `${index}`, title: `Post ${index}`, authorId: `${index % 50}` }))
+const posts = Array.from({ length: 40_000 }, (_, index) => ({ id: `${index}`, title: `Post ${index}`, authorId: `${index % 50}` }))
 
 /** What a run counts besides its time. */
 const reads = { batches: 0, keys: 0 }
@@ -199,14 +199,16 @@ const program = Effect.gen(function*() {
     HttpClient.execute(HttpClientRequest.post("/graphql").pipe(HttpClientRequest.bodyJsonUnsafe({ query: "{ missing }" }))),
     (response) => Effect.andThen(expect(response.status === 422, `status ${response.status}`), response.json)
   )
-  const unlimited = yield* Gql.compile(api, { limits: { bytes: 10_000_000, tokens: 1_000_000, selections: 1_000_000 } })
+  const unlimited = yield* Gql.compile(api, { limits: { bytes: 10_000_000, tokens: 1_000_000, selections: 1_000_000, work: 1_000_000 } })
+  const long = yield* Gql.prepare(unlimited, page)
 
   const times = yield* inOrder({
     "compile 100 types with 1,000 fields": measure(30, Effect.suspend(() => Gql.compile(large()))),
     "parse and check a document with 1,000 fields": measure(100, Gql.prepare(compiled, documentOf(332))),
-    "parse and check a document with 8,000 fields": measure(30, Gql.prepare(unlimited, documentOf(2_665))),
+    "parse and check a document with 8,000 fields": measure(30, Gql.prepare(unlimited, documentOf(2_666))),
     "run a prepared operation, 100 objects": measure(500, authors(run(small, 100))),
     "run a prepared operation, 1,000 objects": measure(100, authors(run(small, 1_000))),
+    "run a prepared operation, 40,000 objects": measure(10, authors(Effect.flatMap(Gql.execute(unlimited, { operation: long, variables: { first: 40_000 } }), succeeds))),
     "1,000 objects that need 50 keys": measure(100, authors(run(joined, 1_000))),
     "100 fields that wait 20 ms": measure(20, authors(run(slow))),
     "interrupt an operation of 1,000 fields, 16 of them running": measure(100, cancel),
@@ -244,6 +246,9 @@ console.log(`Node ${process.version}, ${process.platform} ${process.arch}, ${cpu
 console.table(times)
 console.table(left)
 
+const growth = Object.entries(budgets.growth).map(([name, { from, times: budget }]) => ({ name, from, budget, ratio: round((times[name]?.fastest ?? Infinity) / (times[from]?.fastest ?? 0)) }))
+console.table(growth)
+
 const problems: Array<string> = []
 const atMost = (what: string, value: number, budget: number | undefined) => {
   if (budget === undefined || !(value <= budget)) problems.push(`${what}: ${value} is more than ${budget ?? "a budget that is missing"}`)
@@ -257,9 +262,7 @@ for (const [name, { batches, fastest, keys }] of Object.entries(times)) {
   exactly(`${name}, batches`, batches, budget?.batches)
   exactly(`${name}, keys`, keys, budget?.keys)
 }
-for (const [name, { from, times: budget }] of Object.entries(budgets.growth)) {
-  atMost(`${name}, how many times as long as "${from}"`, round((times[name]?.fastest ?? Infinity) / (times[from]?.fastest ?? 0)), budget)
-}
+for (const { budget, from, name, ratio } of growth) atMost(`${name}, how many times as long as "${from}"`, ratio, budget)
 for (const [name, { fibersLeft, heapGrowth }] of Object.entries(left)) {
   atMost(`${name}, growth of the heap in MB`, heapGrowth, budgets.left.heapGrowth)
   exactly(`${name}, fibers left`, fibersLeft, budgets.left.fibersLeft)
