@@ -47,24 +47,26 @@ node scripts/check-message.mjs /tmp/message.txt &&
 
 `pnpm run measure` compiles, checks and runs a few fixed schemas and operations, also over HTTP and with interruptions. It fails when a result is over its budget in `packages/graphql/test/measure/budgets.json`:
 
-- **Reads of the backend and fibers that are left** are the same on every machine, so their budgets are exact.
-- **The heap** may grow by 5 MB in thousands of requests. That is the noise of V8. Something of 600 bytes that stays for each request adds more, or of 6 kB for each interrupted one.
-- **Times** depend on the machine. Their budgets are at least four times what a busy laptop needed, or twice for the fields that wait, so they only find a large change. To compare two versions, run both on the same quiet machine.
+- **Reads of the backend and fibers that are left** are the same on every machine, so they have to be exactly as in the budgets. Fewer reads are wrong too, because then requests share a loader.
+- **The heap** may grow by 5 MB in thousands of requests, because V8 is not exact. Something of 600 bytes that stays for each request adds more, or of 6 kB for each operation that is interrupted while it waits.
+- **Growth**: a document of 8 times the size may take 20 times as long to check, and a list of 10 times the length 25 times as long to run. Work that grows with the square of its input takes more.
+- **Times** depend on the machine. The fastest run counts, because other programs disturb it least. The budgets are at least four times what a busy laptop needed, or twice for the fields that wait, so they only find a large change. To compare two versions, run both on the same quiet machine.
 
 These are the numbers behind the budgets, in milliseconds, on an Apple M1 Pro with 10 cores and 16 GB, macOS 27, Node 22.23.4 and Effect 4.2.3. Other programs kept the machine busy.
 
-| What | First | p50 | p95 | Batches and keys |
-|---|---|---|---|---|
-| Compile 100 types with 1,000 fields | 3.0 | 1.3 | 4.9 | |
-| Parse and check a document with 1,000 fields | 12 | 3.1 | 6.3 | |
-| Run a prepared operation, 100 objects | 7.3 | 0.72 | 1.7 | |
-| Run a prepared operation, 1,000 objects | 9.1 | 7.7 | 8.6 | |
-| 1,000 objects that need 50 keys | 54 | 36 | 52 | 4 and 50 |
-| 100 fields that wait 20 ms, 16 at a time | 157 | 153 | 156 | |
-| Interrupt an operation of 1,000 fields, 16 of them running | 15 | 6.7 | 11 | |
-| A request over HTTP, 10 objects | 41 | 1.3 | 2.5 | 1 and 10 |
+| What | First | Fastest | p50 | p95 | Batches and keys |
+|---|---|---|---|---|---|
+| Compile 100 types with 1,000 fields | 2.9 | 1.1 | 1.3 | 4.8 | |
+| Parse and check a document with 1,000 fields | 15 | 2.3 | 2.9 | 6.1 | |
+| Parse and check a document with 8,000 fields, over the default limits | 23 | 22 | 24 | 53 | |
+| Run a prepared operation, 100 objects | 7.1 | 0.62 | 0.70 | 1.5 | |
+| Run a prepared operation, 1,000 objects | 9.7 | 7.0 | 7.7 | 8.6 | |
+| 1,000 objects that need 50 keys | 53 | 32 | 37 | 51 | 4 and 50 |
+| 100 fields that wait 20 ms, 16 at a time | 152 | 146 | 157 | 196 | |
+| Interrupt an operation of 1,000 fields, 16 of them running | 18 | 5.4 | 7.1 | 15 | |
+| A request over HTTP, 10 objects | 48 | 0.84 | 1.3 | 2.5 | 1 and 10 |
 
-After 10,000 requests, with and without HTTP, and 1,000 that were interrupted, no fiber was left and the heap had grown by at most 1.2 MB. It was at most 220 MB at the end of a round, before garbage collection. The numbers describe one machine, so do not use them to compare the library with another one.
+After thousands of requests of each kind, no fiber was left and the heap had grown by less than 2 MB. The kinds are requests that succeed, with and without HTTP, that are refused, whose resolver fails, and that are interrupted while they wait or during a batch. The heap was at most 240 MB at the end of a round, before garbage collection. The numbers describe one machine, so do not use them to compare the library with another one.
 
 ## Native Effect rules
 

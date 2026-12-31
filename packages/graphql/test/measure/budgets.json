@@ -1,13 +1,18 @@
 {
   "times": {
-    "compile 100 types with 1,000 fields": { "p50": 15, "batches": 0, "keys": 0 },
-    "parse and check a document with 1,000 fields": { "p50": 15, "batches": 0, "keys": 0 },
-    "run a prepared operation, 100 objects": { "p50": 5, "batches": 0, "keys": 0 },
-    "run a prepared operation, 1,000 objects": { "p50": 50, "batches": 0, "keys": 0 },
-    "1,000 objects that need 50 keys": { "p50": 200, "batches": 4, "keys": 50 },
-    "100 fields that wait 20 ms": { "p50": 400, "batches": 0, "keys": 0 },
-    "interrupt an operation of 1,000 fields, 16 of them running": { "p50": 50, "batches": 0, "keys": 0 },
-    "a request over HTTP, 10 objects": { "p50": 15, "batches": 1, "keys": 10 }
+    "compile 100 types with 1,000 fields": { "fastest": 15, "batches": 0, "keys": 0 },
+    "parse and check a document with 1,000 fields": { "fastest": 15, "batches": 0, "keys": 0 },
+    "parse and check a document with 8,000 fields": { "fastest": 120, "batches": 0, "keys": 0 },
+    "run a prepared operation, 100 objects": { "fastest": 5, "batches": 0, "keys": 0 },
+    "run a prepared operation, 1,000 objects": { "fastest": 50, "batches": 0, "keys": 0 },
+    "1,000 objects that need 50 keys": { "fastest": 200, "batches": 4, "keys": 50 },
+    "100 fields that wait 20 ms": { "fastest": 400, "batches": 0, "keys": 0 },
+    "interrupt an operation of 1,000 fields, 16 of them running": { "fastest": 50, "batches": 0, "keys": 0 },
+    "a request over HTTP, 10 objects": { "fastest": 15, "batches": 1, "keys": 10 }
+  },
+  "growth": {
+    "parse and check a document with 8,000 fields": { "from": "parse and check a document with 1,000 fields", "times": 20 },
+    "run a prepared operation, 1,000 objects": { "from": "run a prepared operation, 100 objects", "times": 25 }
   },
   "left": { "heapGrowth": 5, "fibersLeft": 0 }
 }
