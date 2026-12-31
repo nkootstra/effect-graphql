@@ -38,6 +38,8 @@ export const observeOperation = <A, E, R>(
       }))).pipe(
     Effect.map(([, result]) => result),
     Effect.withSpan("GraphQL.operation", {
+      // It would name this line for each operation. When `execute` runs it, the span of `execute` has the line of the caller.
+      captureStackTrace: false,
       attributes: { "graphql.operation.type": type, ...(name === undefined ? {} : { "graphql.operation.name": name }) }
     })
   )
