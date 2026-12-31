@@ -9,7 +9,7 @@ import {
   type PublicError,
   type Report
 } from "./definition.ts"
-import { logField, toPublicError } from "./failure.ts"
+import { extensionsOf, logField, toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, recordOf } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
@@ -21,11 +21,14 @@ export interface ResponseMap {
   readonly [responseKey: string]: ResponseValue
 }
 
-export interface ResponseError extends PublicError {
+export interface ResponseError {
+  readonly message: string
   /** Where the field is in `data`. Absent when the request did not run, or when the error is about all of `data`. */
   readonly path?: ReadonlyArray<string | number>
   /** Where the cause is in the document. */
   readonly locations?: ReadonlyArray<Location>
+  /** Present when the `errors` policy of the field gave a code. An error of the library itself has none. */
+  readonly extensions?: { readonly code: string }
 }
 
 /** An error of a request that did not run, or of a source of events. No place in `data` belongs to it. */
@@ -185,7 +188,7 @@ export const createSource = Effect.fnUntraced(function*<R>(
   const [selection] = operation.selections
   const field = root?.kind === "Object" && selection !== undefined ? root.fields.get(selection.field) : undefined
   if (selection === undefined || field?.subscribe === undefined) return yield* Effect.die(new Error("The operation has no source of events"))
-  const located = ({ message }: PublicError): RequestError => ({ message, ...(selection.locations === undefined ? {} : { locations: selection.locations }) })
+  const located = (error: PublicError): RequestError => ({ message: error.message, ...(selection.locations === undefined ? {} : { locations: selection.locations }), ...extensionsOf(error) })
   // What it would add is what the effect or the stream fails with.
   const report: Report = { add: () => {}, field: () => `${rootNames.subscription}.${selection.field}` }
   const args = yield* Effect.result(decodeArguments(schema, field, selection, inputs))
@@ -237,11 +240,11 @@ const run = Effect.fnUntraced(function*<R>(
   const catchAtNullable = (type: OutputDefinition<R>, completion: Effect.Effect<ResponseValue, Propagated, R>) =>
     type.kind === "NonNull" ? completion : catchPropagated(completion, nullUnlessStopped)
 
-  const record = ({ path, selection }: Position, places?: ReadonlyArray<Location>) => ({ message }: PublicError) => {
+  const record = ({ path, selection }: Position, places?: ReadonlyArray<Location>) => (error: PublicError) => {
     const locations = places ?? selection.locations
-    left -= workOfError(message, path, locations?.length ?? 0)
+    left -= workOfError(error, path, locations?.length ?? 0)
     if (isStopped()) return
-    errors.push({ message, ...(path.length === 0 ? {} : { path }), ...(locations === undefined ? {} : { locations }) })
+    errors.push({ message: error.message, ...(path.length === 0 ? {} : { path }), ...(locations === undefined ? {} : { locations }), ...extensionsOf(error) })
   }
 
   const reportOf = (position: Position): Report => ({ add: record(position), field: () => fieldOf(position) })

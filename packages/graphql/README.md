@@ -159,7 +159,7 @@ Fields with the same key are compared again for each object type that they can b
 A small query can ask for very much, because lists inside lists multiply. `work` limits that. Each field of an object counts as one and each item of a list as one, and both count once more for each 100 characters of the key or the text. The library checks it twice:
 
 - **Before anything runs, by an estimate.** It takes `listSize` items for each list, after the variables decide what `@skip` and `@include` leave out. So `{ users { name } }` counts as 21: `users`, 10 items and 10 names. Fields that merge and fragments for different types all count, so the estimate can be too high for these. A fragment, and a selection that is left out, count as one. A request over the limit gives `errors` without `data`, and no resolver has run.
-- **While it runs, by what resolvers return.** This also counts the values inside your own scalars, where a text counts once more for each 1,000 characters, and an error with its path and the places of its field. For the first object of each type in a place, it counts the selections that the library reads there, if these are more than the fields. The estimate knows nothing of errors, long texts and objects or lists inside your own scalars. A response without these, and with lists of at most `listSize` items, never needs more than the estimate. A request that goes over the limit is stopped. The resolvers that still run are interrupted, and the client gets `data: null` and an error that says so.
+- **While it runs, by what resolvers return.** This also counts the values inside your own scalars, where a text counts once more for each 1,000 characters, and an error with its path, the places of its field and its code. For the first object of each type in a place, it counts the selections that the library reads there, if these are more than the fields. The estimate knows nothing of errors, long texts and objects or lists inside your own scalars. A response without these, and with lists of at most `listSize` items, never needs more than the estimate. A request that goes over the limit is stopped. The resolvers that still run are interrupted, and the client gets `data: null` and an error that says so.
 
 A mutation that is stopped has done the writes that ended before that, and nothing undoes them. Its error says that too. The write that runs is interrupted, unless it uses `Effect.uninterruptible`.
 
@@ -660,10 +660,34 @@ graphql-sse sends a `POST` with the headers that you give it, and stops at `comp
 - The built-in scalars are `Int`, `Float`, `String`, `Boolean` and `ID`, and `list` makes a list of any type.
 - A type accepts `null` unless you wrap it in `nonNull`. An argument without `nonNull` is optional.
 - An argument with a default always has a value: `first: Gql.withDefault(Gql.nonNull(Gql.Int), 10)`. A client that sends `null` does not get the default. `compile` refuses a default that is written with more than 100,000 parts or 10,000 levels. Each value, list and input object is one part. What a custom scalar contains, and the defaults of fields that it leaves out, do not count.
-- A resolver that can fail needs `errors`: a function that returns what clients may see, or `Gql.mask` to tell them nothing. Defects are always masked. The cause of a masked error goes to the log.
+- A resolver that can fail needs `errors`: a function that returns [what clients may see](#what-clients-see-of-an-error), or `Gql.mask` to tell them nothing. Defects are always masked. The cause of a masked error goes to the log.
 - The services that resolvers need stay in the type of the schema, `Users` in this example.
 - For types that refer to each other, pass the fields as a function and annotate the constant: `const Person: Gql.ObjectType<Domain, Services> = Gql.object("Person", Domain, () => ({ ... }))`. When the type belongs to an interface or a union, add its name and those of its interfaces: `Gql.ObjectType<Domain, Services, "Person" | "Node">`.
 - These checks need `strict` in your `tsconfig.json`.
+
+### What clients see of an error
+
+The function in `errors` returns a `message` for people and, after 0.1.0-beta.0, a `code` for programs:
+
+```ts
+const invite = Gql.field({
+  args: { email: Gql.nonNull(Gql.String) },
+  output: UserType,
+  resolve: (_, { email }) => inviteUser(email), // fails with AlreadyInvited or NotAllowed
+  errors: (error) => error._tag === "AlreadyInvited"
+    ? { message: "This person has an invitation already", code: "ALREADY_INVITED" }
+    : { message: "You cannot invite people", code: "NOT_ALLOWED" }
+})
+```
+
+```json
+{ "message": "You cannot invite people", "path": ["invite"], "locations": [{ "line": 1, "column": 12 }], "extensions": { "code": "NOT_ALLOWED" } }
+```
+
+- **A code is public,** like the message. Everyone who can send the request can read it, so do not put an ID or the code of a database error in it.
+- **The response has these two and nothing else.** TypeScript refuses `extensions` in what the function returns, but no other key that you add, and the library leaves those out. When the function returns the error itself, the `message` of that error is public, and so is a `code` that is a string.
+- **Only an error that you declare can have a code.** A defect, a masked error and an error of the library itself, such as a document that is not valid, have none. So an error without a code is one that you gave none. Over HTTP, [the status](#what-a-client-gets) says whether the request ran.
+- Clients depend on your codes, so treat a change of one like a change of the schema.
 
 ### Write records in the call
 

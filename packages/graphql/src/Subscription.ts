@@ -84,7 +84,9 @@ export function subscription<A, OutputServices, Event, SourceError, Source, Stre
 export class SubscriptionError extends Schema.TaggedError<SubscriptionError>()("SubscriptionError", {
   errors: Schema.Array(Schema.Struct({
     message: Schema.String,
-    locations: Schema.optionalKey(Schema.Array(Schema.Struct({ line: Schema.Number, column: Schema.Number })))
+    locations: Schema.optionalKey(Schema.Array(Schema.Struct({ line: Schema.Number, column: Schema.Number }))),
+    /** The code that the `errors` policy gave. */
+    extensions: Schema.optionalKey(Schema.Struct({ code: Schema.String }))
   }))
 }) {
   override get message(): string {
