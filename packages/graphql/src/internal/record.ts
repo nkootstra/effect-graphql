@@ -2,12 +2,14 @@ import { definition } from "./definition.ts"
 import type { ArgumentPlan } from "./registry.ts"
 
 /**
- * An object with exactly these keys, in this order. It has no prototype, so a
- * key such as `__proto__` is a normal key, and `constructor` is absent unless
- * it is one of the entries.
+ * An object without a prototype, so a key such as `__proto__` is a normal key,
+ * and `constructor` is absent until something adds it.
  */
+export const emptyRecord = <A>(): Record<string, A> => Object.create(null) as unknown as Record<string, A>
+
+/** An object with exactly these keys, in this order, and no prototype. */
 export const recordOf = <A>(entries: Iterable<readonly [string, A]>): Readonly<Record<string, A>> => {
-  const record = Object.create(null) as unknown as Record<string, A>
+  const record = emptyRecord<A>()
   for (const [key, value] of entries) record[key] = value
   return record
 }

@@ -26,6 +26,7 @@ type Row = { readonly id: string; readonly title: string | null }
 
 const rowsOf = (length: number): Array<Row> => Array.from({ length }, (_, index) => ({ id: `${index}`, title: `Title ${index}` }))
 const makeRows = (rows: ReadonlyArray<Row | null>) => Gql.schema({
+  mutation: { rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed(rows) }) },
   query: {
     rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed(rows) }),
     required: Gql.field({ output: Gql.list(Gql.nonNull(Row)), resolve: () => Effect.succeed(rows as ReadonlyArray<Row>) }),
@@ -269,11 +270,12 @@ describe("the objects of a list", () => {
 
   it.effect.each([1, 2, 51])("have no members but their keys, also in a list of %i", (length) =>
     Effect.gen(function*() {
-      for (const document of ["{ rows { id } }", "{ rows { id title } }", "{ rows { id __proto__: title } }"]) {
+      const many = Array.from({ length: 51 }, (_, index) => `key${index}: id`).join(" ")
+      for (const document of ["{ rows { id } }", "{ rows { id title } }", "{ rows { id __proto__: title } }", "{ rows { id @skip(if: true) } }", `{ rows { ${many} } }`, "mutation { rows { id } }"]) {
         const { result } = yield* run(makeRows(rowsOf(length)), document)
         const objects = [result.data, ...(result.data?.["rows"] ?? []) as ReadonlyArray<Gql.ResponseMap>]
         expect(objects).toHaveLength(length + 1)
-        for (const object of objects) expect(Object.getPrototypeOf(object)).toBeNull()
+        for (const object of objects) expect(Object.getPrototypeOf(object), document).toBeNull()
       }
     }))
 })

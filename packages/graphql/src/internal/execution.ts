@@ -11,7 +11,7 @@ import {
 } from "./definition.ts"
 import { extensionsOf, logField, toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
-import { absentIn, argumentsOf, recordOf } from "./record.ts"
+import { absentIn, argumentsOf, emptyRecord } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
 import { observeOperation, type Outcome } from "./telemetry.ts"
 import { workOfError, workOfField, workOfLeaf } from "./work.ts"
@@ -160,6 +160,17 @@ const withFreshStack = <A, E, R>(path: Position["path"], completion: Effect.Effe
  */
 const inOwnFiber = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.map(Effect.forEach(Arr.of(effect), identity, { concurrency: "unbounded" }), ([value]) => value)
+
+/** The object for these selections. It has the order of the document, and not the one in which the values came. */
+const objectOf = (selected: ReadonlyArray<Selection>, values: ReadonlyArray<ResponseValue>): ResponseMap => {
+  const object = emptyRecord<ResponseValue>()
+  values.forEach((value, index) => {
+    // Each value has its selection at the same place. The types do not know that.
+    const selection = selected[index]
+    if (selection !== undefined) object[selection.responseKey] = value
+  })
+  return object
+}
 
 /** Decodes the arguments of a selected field, or fails with what to tell the client about the first one that is wrong. */
 const decodeArguments = Effect.fnUntraced(function*<R>(schema: CompiledSchema<R>, field: FieldPlan<R>, selection: Selection, inputs: InputBudget): Effect.fn.Return<Readonly<Record<string, unknown>>, RequestError> {
@@ -431,19 +442,16 @@ const run = Effect.fnUntraced(function*<R>(
     isSerial = false
   ): Effect.Effect<ResponseMap, Propagated, R> => {
     const type = types.get(typeName)
-    const complete = (selection: Selection): Effect.Effect<readonly [string, ResponseValue], Propagated, R> => {
-      if (selection.field === "__typename") return Effect.succeed([selection.responseKey, typeName])
+    const complete = (selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
+      if (selection.field === "__typename") return Effect.succeed(typeName)
       const field = type?.kind === "Object" ? resolvedField(type, selection.field) : undefined
       if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
-      return Effect.map(
-        executeField(field, parent, { path: [...position.path, selection.responseKey], selection, parent: typeName }),
-        (value) => [selection.responseKey, value] as const
-      )
+      return executeField(field, parent, { path: [...position.path, selection.responseKey], selection, parent: typeName })
     }
     const work = Effect.flatMap(select(typeName, position), (selected) => selected[0]?.refused !== undefined ? fail(position, selected[0].refused.message, [selected[0].refused.location])
       // Only fields that run at the same time get a fiber each from `Effect.forEach`.
-      : isSerial ? Effect.forEach(selected, (selection) => inOwnFiber(complete(selection)))
-      : Effect.forEach(selected, complete, { concurrency: "unbounded" })).pipe(Effect.map(recordOf))
+      : Effect.map(isSerial ? Effect.forEach(selected, (selection) => inOwnFiber(complete(selection)))
+        : Effect.forEach(selected, complete, { concurrency: "unbounded" }), (values) => objectOf(selected, values)))
     return position.selection.using?.(typeName, work) ?? work
   }
 
