@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Deferred, Effect, Logger, Schema, SchemaGetter } from "effect"
+import { Deferred, Effect, Fiber, Logger, Schema, SchemaGetter } from "effect"
 import * as Gql from "../../src/index.ts"
 
 const quiet = Logger.layer([])
@@ -126,6 +126,57 @@ describe("a list", () => {
       }
     }).pipe(Effect.provide(quiet)))
 
+  it.effect("reads nothing twice, and counts the same work, when the last value of an object cannot be completed", () =>
+    Effect.gen(function*() {
+      const reads: Array<string> = []
+      const rows = rowsOf(50).map((row, index) => {
+        define(row, "id", () => {
+          reads.push(`id ${index}`)
+          return `${index}`
+        })
+        return define(row, "title", () => {
+          reads.push(`title ${index}`)
+          return index === 1 ? 7 : "T".repeat(80)
+        })
+      })
+      const needs = Effect.fnUntraced(function*(work: number) {
+        reads.length = 0
+        return yield* run(makeRows(rows), "{ rows { id title } }", { limits: { work } })
+      })
+      // It stops at the same place as when each object is completed on its own.
+      yield* needs(100)
+      expect(reads.length).toBe(44)
+      let work = 100
+      while (!(yield* needs(work)).result.data) work++
+      expect(reads).toHaveLength(100)
+      expect(new Set(reads).size).toBe(100)
+      expect(work).toBe(156)
+    }).pipe(Effect.provide(quiet)))
+
+  it.effect("reads nothing more when a request needs more work than it may", () =>
+    Effect.gen(function*() {
+      let reads = 0
+      const rows = rowsOf(50).map((row, index) => {
+        for (const key of ["id", "title"]) {
+          define(row, key, () => {
+            reads++
+            return `${index}`
+          })
+        }
+        return row
+      })
+      const needs = Effect.fnUntraced(function*(work: number) {
+        reads = 0
+        return yield* run(makeRows(rows), "{ rows { id title } }", { limits: { work } })
+      })
+      let work = 1
+      while (!(yield* needs(work)).result.data) work++
+      expect(reads).toBe(100)
+      // The names of the two fields of the last object are what is too much, so nothing of it is read.
+      expect((yield* needs(work - 1)).result.data).toBeNull()
+      expect(reads).toBe(98)
+    }).pipe(Effect.provide(quiet)))
+
   it.effect.each([0, 1, 49, 50, 100])("reads item %i once, also when it is null, is missing or throws", (at) =>
     Effect.gen(function*() {
       const absent: ReadonlyArray<readonly [name: string, give: () => unknown, errors: ReadonlyArray<string>]> = [
@@ -144,6 +195,34 @@ describe("a list", () => {
         expect(reads.toSorted((a, b) => a - b), name).toEqual(Array.from({ length: 101 }, (_, index) => index))
       }
     }).pipe(Effect.provide(quiet)))
+})
+
+// Larger ones wait for a turn of their own, which a caller that runs synchronously cannot give them.
+describe("a list that is all of a request", () => {
+  it.effect("reads the properties of 50 objects without a fiber for each, also after resolvers had to wait", () =>
+    Effect.gen(function*() {
+      const fibers = new Set<number | undefined>()
+      const rows = rowsOf(50).map((row) => define(row, "id", () => {
+        fibers.add(Fiber.getCurrent()?.id)
+        return "0"
+      }))
+      const query = { before: Gql.field({ output: Gql.Int, resolve: () => Effect.as(Effect.yieldNow, 1) }), rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed(rows) }) }
+      const compiled = yield* Gql.compile(Gql.schema({ query, mutation: query }), { concurrency: 1 })
+      yield* Gql.execute(compiled, { document: "mutation { before again: before rows { id } }" })
+      expect(fibers.size).toBe(1)
+    }))
+
+  it.effect.each([[500, "{ rows { id } }"], [1_000, "{ ids }"]] as const)("completes at once with %i items: %s", ([length, document]) =>
+    Effect.gen(function*() {
+      const ids = Array.from({ length }, (_, index) => `${index}`)
+      const query = {
+        rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed(rowsOf(length)) }),
+        ids: Gql.field({ output: Gql.list(Gql.nonNull(Gql.ID)), resolve: () => Effect.succeed(ids) })
+      }
+      const compiled = yield* Gql.compile(Gql.schema({ query }))
+      const { data } = Effect.runSync(Gql.execute(compiled, { document }))
+      expect(data).toEqual(document === "{ ids }" ? { ids } : { rows: ids.map((id) => ({ id })) })
+    }))
 })
 
 describe("a list that another resolver changes", () => {

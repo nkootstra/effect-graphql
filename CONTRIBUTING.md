@@ -79,6 +79,8 @@ node packages/graphql/test/compare-behavior/run.ts <old dist> <new dist> [seed] 
 
 Each argument is a directory with the `index.js` of a build, which loads the Effect of its own package. The command runs the same schemas, documents and data with both, and fails when they differ in the data, the errors, the order in which values are read, the resolvers that run and how many of them at once, the logs, the spans or the counted work. Some of these are no promise of the library, such as the order of errors from fields that run at the same time. So a difference is a reason to look, and the tests in `packages/graphql/test/contracts` say what has to stay. The command is not part of `check`, because it needs two builds and some minutes. Each request runs twice, apart from subscriptions and requests that share an operation: in a fiber of its own, and in that of its caller, which shows what a resolver leaves running after `execute` returns. The second one has `(direct)` at the end of its name. The last argument leaves out all cases whose name does not start with it, such as `changes`, where one field changes a list that another returned, or `together`, where two requests share a prepared operation.
 
+A change of `packages/graphql/src/internal/scan.ts`, of the rules named at the top of that file, or of the turns in `execution.ts` (`takeTurn`, `release`) needs this comparison. Some of what they have to keep is in no contract test: that a scan looks at the depth and the number of selections and marks a selection as read.
+
 "No difference" says nothing about what the cases do not have:
 
 - loaders and batches, services and layers, interfaces, and errors of your own such as `NotAllowed`;

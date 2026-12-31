@@ -1,6 +1,7 @@
 import type { Effect } from "effect"
 import type { InputProblem } from "./coercion.ts"
 import type { OperationType } from "./language/ast.ts"
+import type { LeafPlace } from "./scalars.ts"
 
 /** Where a selection starts in the document, counted from 1. */
 export interface Location {
@@ -11,6 +12,23 @@ export interface Location {
 /** Why an argument does not fit its type, with the place of the value that is wrong. */
 export interface ArgumentProblem extends InputProblem {
   readonly location?: Location
+}
+
+/** A selected property with a built-in scalar, or the name of the type, which has no key because it comes from no property. */
+export type SelectedProperty = { readonly responseKey: string } & (LeafPlace & { readonly key: string } | { readonly key?: undefined })
+
+/** What an object has whose selections only read its properties. */
+export interface SelectedProperties {
+  readonly fields: ReadonlyArray<SelectedProperty>
+  /** The work of the fields of one object, without that of their values. */
+  readonly work: number
+}
+
+export interface PropertyPlan extends SelectedProperties {
+  /** How many selections of the document count as read for the next object, as `selections` counts them. */
+  readonly unread: () => number
+  /** Says that an object used them, so that they do not count again. */
+  readonly use: () => void
 }
 
 /**
@@ -28,6 +46,11 @@ export interface Selection {
    * It gives `count` how many selections of the document it read for that, if this request had not read them before.
    */
   readonly selections?: (type: string, count?: (read: number) => void) => ReadonlyArray<Selection>
+  /**
+   * What objects of a type have when reading their properties is all that they need, and nothing otherwise.
+   * Absent when the plan is shared with values below other types, or may have to wait in `using`.
+   */
+  readonly properties?: (type: string) => PropertyPlan | undefined
   /** At most how many selections one object can have here. */
   readonly most?: () => number
   /** At most how many selections of the document `selections` still has to read for a type, or 0 when it has read them. Known before it reads them. */

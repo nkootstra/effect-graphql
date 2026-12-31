@@ -30,7 +30,7 @@ const makeApi = (length: number, onRead: () => void) => {
     state.lists++
     return rows
   }) }) }
-  return { schema: Gql.schema({ query }), state }
+  return { schema: (others: { readonly waits?: Gql.Field<unknown, never> } = {}) => Gql.schema({ query: { ...query, ...others } }), state }
 }
 
 describe("interrupting a request with a list", () => {
@@ -47,7 +47,7 @@ describe("interrupting a request with a list", () => {
           reads++
           if (reads === at) interrupt?.()
         })
-        const compiled = yield* Gql.compile(schema, { concurrency })
+        const compiled = yield* Gql.compile(schema(), { concurrency })
         const operation = yield* Gql.prepare(compiled, "{ rows { id } }")
         let released = 0
         const request = Effect.scoped(Effect.andThen(Effect.acquireRelease(Effect.void, () => Effect.sync(() => released++)), Gql.execute(compiled, { operation })))
@@ -66,12 +66,29 @@ describe("interrupting a request with a list", () => {
       })
   )
 
+  it.effect.each([[1, 50], [50, 50], [51, 100], [120, 120]] as const)(
+    "inside getter %i of 120, in the fiber that reads it, reads at most the rest of its group of 50",
+    ([at, last]) =>
+      Effect.gen(function*() {
+        let reads = 0
+        const { schema } = makeApi(120, () => {
+          reads++
+          if (reads === at) Fiber.getCurrent()?.interruptUnsafe()
+        })
+        const exit = yield* Effect.exit(Gql.execute(yield* Gql.compile(schema()), { document: "{ rows { id } }" }))
+        yield* turns(20)
+        expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+        expect(reads).toBeGreaterThanOrEqual(at)
+        expect(reads).toBeLessThanOrEqual(last)
+      })
+  )
+
   it.effect.each([1, 16].flatMap((concurrency) => ["waits", "id waits"].map((selection) => ({ concurrency, selection }))))(
     "releases each blocked resolver once, and starts no other one, with $concurrency at a time: $selection",
     ({ concurrency, selection }) =>
       Effect.gen(function*() {
         const { schema, state } = makeApi(101, () => {})
-        const compiled = yield* Gql.compile(schema, { concurrency })
+        const compiled = yield* Gql.compile(schema(), { concurrency })
         const operation = yield* Gql.prepare(compiled, `{ rows { ${selection} } }`)
         for (let round = 1; round <= 3; round++) {
           const allBlocked = yield* Deferred.make<void>()
@@ -98,7 +115,7 @@ describe("interrupting a request with a list", () => {
       const { schema, state } = makeApi(length, () => {
         reads++
       })
-      const compiled = yield* Gql.compile(schema, { concurrency: 1 })
+      const compiled = yield* Gql.compile(schema(), { concurrency: 1 })
       const operation = yield* Gql.prepare(compiled, "{ rows { waits id } }")
       // The resolver of the first object has the only permit.
       const blocked = yield* Deferred.make<void>()
@@ -162,6 +179,28 @@ describe("the resolvers below a list", () => {
         expect(most()).toBeLessThanOrEqual(75)
       })
   )
+
+  it.effect.each(["id", "id again: id"])("may all have started when a later part of a list comes, whose properties then wait for one to end: %s", (selection) =>
+    Effect.gen(function*() {
+      let reads = 0
+      const { schema, state } = makeApi(3_000, () => {
+        reads++
+      })
+      const [blocked, unblock] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+      const waits = Gql.field({ output: Gql.ID, resolve: () => Effect.as(Effect.andThen(Deferred.succeed(blocked, undefined), Deferred.await(unblock)), "root") })
+      state.isBlocked = false
+      const compiled = yield* Gql.compile(schema({ waits }), { concurrency: 1 })
+      const fiber = yield* Effect.forkChild(Gql.execute(compiled, { document: `{ rows { ${selection} } waits }` }))
+      yield* Deferred.await(blocked)
+      const before = reads
+      yield* turns(20)
+      expect(reads).toBe(before)
+      expect(before).toBeLessThan(3_000)
+      yield* Deferred.succeed(unblock, undefined)
+      const { data, errors } = yield* Fiber.join(fiber)
+      expect(errors).toBeUndefined()
+      expect(data).toMatchObject({ waits: "root", rows: idsOf(3_000) })
+    }))
 
   it.effect.each([1, 2, 51])("all end before the next root field of a mutation starts, for a list of %i", (length) =>
     Effect.gen(function*() {

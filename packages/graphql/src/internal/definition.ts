@@ -233,13 +233,15 @@ export interface Report {
   readonly field: () => string
 }
 
+/** Every failure has become a public error, and `report` has received it. Interrupting the request has not. */
+export interface Resolve<in Parent, out R> {
+  (parent: Parent, args: Readonly<Record<string, unknown>>, report: Report): Effect.Effect<unknown, PublicError, R>
+  /** The property that this only reads. A function around this one may do more, and does not have the key. */
+  readonly propertyKey?: string
+}
+
 export interface FieldDefinition<in Parent, out R> extends SignatureDefinition<R> {
-  /** Every failure has become a public error, and `report` has received it. Interrupting the request has not. */
-  readonly resolve: (
-    parent: Parent,
-    args: Readonly<Record<string, unknown>>,
-    report: Report
-  ) => Effect.Effect<unknown, PublicError, R>
+  readonly resolve: Resolve<Parent, R>
   /**
    * Creates the source of a subscription, whose events are the parents of `resolve`. Only the root fields of a
    * subscription have it. A failure of the stream has become a public error too.

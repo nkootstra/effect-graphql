@@ -1,5 +1,5 @@
 import { Effect, type Types } from "effect"
-import { definition, type FieldDefinition, type PublicError, type signature as shapeOf, type SignatureDefinition } from "./internal/definition.ts"
+import { definition, type FieldDefinition, type PublicError, type Report, type signature as shapeOf, type SignatureDefinition } from "./internal/definition.ts"
 import { toPublicError } from "./internal/failure.ts"
 import { declaredIn } from "./internal/record.ts"
 import { annotationsOf, type DeprecableAnnotations } from "./Directive.ts"
@@ -134,7 +134,10 @@ export const property = <const K extends string, A, R, Output = unknown>(
     args: new Map<string, never>(),
     output: output?.[definition],
     ...annotationsOf(annotations),
-    resolve: (parent, _, report) =>
-      Effect.sync(() => parent[key]).pipe(Effect.catchCause(toPublicError(undefined, report)))
+    resolve: Object.assign(
+      (parent: { readonly [P in K]: A }, _: unknown, report: Report) =>
+        Effect.sync(() => parent[key]).pipe(Effect.catchCause(toPublicError(undefined, report))),
+      { propertyKey: key }
+    )
   }
 })
