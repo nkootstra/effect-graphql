@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Cause, Deferred, Effect, Exit, Fiber, Ref, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Ref, Schema } from "effect"
 import * as Gql from "../../src/index.ts"
 import { settings } from "../../src/internal/definition.ts"
 import { ada, grace, User, usersLayer, usersSchema, UserType } from "../fixtures/users.ts"
@@ -271,6 +271,43 @@ describe("prepare", () => {
       expect(text(yield* Gql.execute(schema, { operation }))).toBe(`{"errors":[{"message":"Variable \\"$id\\" is required","locations":[{"line":1,"column":9}]}]}`)
       expect(yield* Ref.get(reads)).toBe(1)
     }).pipe(Effect.provide(usersLayer([]))))
+
+  it.effect.each([
+    ["conditions", "query ($first: Int!, $ids: Boolean!, $seen: Boolean!) { rows(first: $first) { id @include(if: $ids) seen(by: $first) @include(if: $seen) } }"],
+    ["no conditions", "query ($first: Int!) { rows(first: $first) { id seen(by: $first) } }"]
+  ] as const)("returns an operation that many requests can run at the same time, each with its own variables and services: %s", ([name, document]) =>
+    Effect.gen(function*() {
+      class Viewer extends Context.Service<Viewer, string>()("test/Viewer") {}
+      const requests = 40
+      let arrived = 0
+      const all = yield* Deferred.make<void>()
+      const Row = Gql.object("Row", Schema.Struct({ id: Schema.String }), {
+        id: Gql.property("id", Gql.nonNull(Gql.ID)),
+        seen: Gql.field({ args: { by: Gql.nonNull(Gql.Int) }, output: Gql.String, resolve: ({ id }, { by }) => Viewer.use((viewer) => Effect.succeed(`${id} by ${by} for ${viewer}`)) })
+      })
+      const rows = Gql.field({
+        args: { first: Gql.nonNull(Gql.Int) },
+        output: Gql.list(Row),
+        // None of them goes on before all of them are here.
+        resolve: (_, { first }) => Effect.suspend(() => ++arrived === requests ? Deferred.succeed(all, undefined) : Effect.void).pipe(
+          Effect.andThen(Deferred.await(all)),
+          Effect.as(Array.from({ length: first }, (_request, index) => ({ id: `${first}-${index}` })))
+        )
+      })
+      const compiled = yield* Gql.compile(Gql.schema({ query: { rows } }))
+      const operation = yield* Gql.prepare(compiled, document)
+      const inputs = Array.from({ length: requests }, (_, index) => ({ first: 40 + index, ids: name === "no conditions" || index % 2 === 0, seen: name === "no conditions" || index % 3 === 0 }))
+      const results = yield* Effect.forEach(inputs, (variables, index) =>
+        Gql.execute(compiled, { operation, variables }).pipe(Effect.provideService(Viewer, `viewer ${index}`)), { concurrency: "unbounded" })
+      expect(results).toEqual(inputs.map(({ first, ids, seen }, index) => ({
+        data: {
+          rows: Array.from({ length: first }, (_item, row) => ({
+            ...(ids ? { id: `${first}-${row}` } : {}),
+            ...(seen ? { seen: `${first}-${row} by ${first} for viewer ${index}` } : {})
+          }))
+        }
+      })))
+    }))
 
   it.effect("belongs to one compiled schema, and using it for another one is a defect", () =>
     Effect.gen(function*() {

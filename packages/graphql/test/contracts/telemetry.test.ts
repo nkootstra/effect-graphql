@@ -282,3 +282,30 @@ describe("the log", () => {
       expect(logs).toMatchObject([{ message: expect.arrayContaining([message]), annotations: { "graphql.field": `User.${field}` } }])
     }))
 })
+
+const throwing = <A extends object>(value: A, key: PropertyKey) => Object.defineProperty(value, key, { get: () => {
+  throw new Error(secret)
+} })
+const rowsOf = (length: number) => Array.from({ length }, (_, index) => ({ id: `${index}`, count: index }))
+
+describe("a value that cannot be read or written", () => {
+  const Row = Gql.object("Row", Schema.Struct({ id: Schema.String, count: Schema.Number }), { id: Gql.property("id", Gql.ID), count: Gql.property("count", Gql.Int) })
+
+  it.effect.each([1, 2, 51].flatMap((length) => [
+    { name: "a property that throws", length, path: ["id"], message: "Internal error", logged: "A GraphQL field failed", field: "Row.id", break: (rows: Array<object>, at: number) => throwing(rows[at] ?? {}, "id") },
+    { name: "a property of the wrong type", length, path: ["count"], message: "The value of this field is not a valid Int", logged: "A resolver returned a value that is not a valid Int", field: "Row.count", break: (rows: Array<object>, at: number) => Object.assign(rows[at] ?? {}, { count: secret }) },
+    { name: "an item that throws", length, path: [], message: "Internal error", logged: "A GraphQL field failed", field: "Query.rows", break: (rows: Array<object>, at: number) => throwing(rows, at) }
+  ]))("is one log with its field, one error without the cause, and no span of its own: $name in a list of $length", ({ break: breakRow, field, length, logged, message, path }) =>
+    Effect.gen(function*() {
+      const rows = rowsOf(length)
+      breakRow(rows, length - 1)
+      const schema = yield* Gql.compile(Gql.schema({ query: { rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed(rows) }) } }))
+      const { logs, metrics, result, spans } = yield* observed(Gql.execute(schema, { document: "{ rows { alias: id other: count } }" }))
+      const alias = path.map((name) => name === "id" ? "alias" : "other")
+      expect(result.errors).toMatchObject([{ message, path: ["rows", length - 1, ...alias] }])
+      expect(JSON.stringify(result)).not.toContain(secret)
+      expect(logs).toMatchObject([{ message: expect.arrayContaining([logged]), annotations: { "graphql.field": field } }])
+      expect(spans.map(({ name }) => name).toSorted()).toEqual(["GraphQL.execute", "GraphQL.operation", "GraphQL.prepare"])
+      expect(counted(metrics)).toEqual({ "graphql_operation_duration outcome=partial type=query": 1 })
+    }))
+})
