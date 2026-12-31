@@ -1,7 +1,7 @@
 /**
  * Compares what two builds of the library do, before a change of the engine is merged:
  *
- *     node packages/graphql/test/compare/run.ts <old dist> <new dist> [seed] [number of random cases]
+ *     node packages/graphql/test/compare-behavior/run.ts <old dist> <new dist> [seed] [number of random cases]
  *
  * It fails when they differ in the data, the errors, the order in which values are read,
  * the resolvers that run, the logs, the spans or the work that they count. Some of that,
