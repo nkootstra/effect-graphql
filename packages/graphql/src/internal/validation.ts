@@ -123,10 +123,11 @@ export const validate = <R>(document: DocumentNode, { directives, operations: op
         : `The document has more than ${limits.selections} selections, with its fragments in place`, [])
       return { violations, literals, fragments }
     }
-    // The budget above has counted what this reads.
+    // The budget above has counted the selections that this reads, and not their directives.
+    const conditions = makeConditions()
     for (const operation of document.operations) {
       const root = rootOf(operation)
-      if (operation.type === "subscription" && isComposite(root)) checkSubscriptionRoot(operation, root, { types, fragments }, report)
+      if (operation.type === "subscription" && isComposite(root)) checkSubscriptionRoot(operation, root, { types, fragments }, conditions, report)
     }
   }
 
@@ -196,17 +197,29 @@ const checkOperationTypes = ({ operations }: DocumentNode, known: ReadonlySet<Op
 }
 
 /**
+ * Finds the first `@skip` or `@include` of a selection. It reads each list of
+ * directives once for a document, because many operations can share a fragment.
+ */
+const makeConditions = () => {
+  const found = new Map<ReadonlyArray<DirectiveNode>, DirectiveNode | undefined>()
+  return (directives: ReadonlyArray<DirectiveNode>): DirectiveNode | undefined => {
+    if (!found.has(directives)) found.set(directives, directives.find(({ name }) => name === "skip" || name === "include"))
+    return found.get(directives)
+  }
+}
+
+/**
  * A subscription has one source of events, so it selects one field. Variables
  * cannot decide about that, because they are not known here.
  *
  * Each problem names one place, or the two that do not go together. Many
  * operations can share a fragment, and each would repeat all places in it.
  */
-const checkSubscriptionRoot = <R>({ offset, selectionSet }: OperationNode, root: CompositePlan<R>, { fragments, types }: Pick<Scope<R>, "types" | "fragments">, report: Report) => {
+const checkSubscriptionRoot = <R>({ offset, selectionSet }: OperationNode, root: CompositePlan<R>, { fragments, types }: Pick<Scope<R>, "types" | "fragments">, conditionIn: ReturnType<typeof makeConditions>, report: Report) => {
   let conditional: number | undefined
   const fields = fieldsOf([{ parent: root, node: selectionSet }], fragments, (parent, condition) =>
     condition === undefined || conditionOf(condition, types)?.possible.has(root.name) === true ? parent : undefined, ({ directives }) => {
-    conditional ??= directives.find(({ name }) => name === "skip" || name === "include")?.offset
+    conditional ??= conditionIn(directives)?.offset
     return true
   }).map(({ node }) => node)
   if (conditional !== undefined) report(`The field of a subscription cannot have "@skip" or "@include", also not on a fragment around it`, [conditional])
