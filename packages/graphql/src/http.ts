@@ -11,14 +11,14 @@
  * @packageDocumentation
  */
 import { ByteSize, Duration, Effect, identity, Layer, Result } from "effect"
-import { HttpMiddleware, HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http"
+import { HttpEffect, HttpMiddleware, HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { admit, type ExecutionResult, prepare } from "./Execution.ts"
 import { definition } from "./internal/definition.ts"
 import type { OperationType } from "./internal/language/ast.ts"
 import { negotiate, type ResponseType } from "./internal/http/accept.ts"
-import { readBody, readParameters, type Refused, refuse } from "./internal/http/envelope.ts"
+import { hasBody, readBody, readParameters, receiveBody, type Refused, refuse } from "./internal/http/envelope.ts"
 import { isForeign, isOrigin } from "./internal/http/origin.ts"
-import { compile, type CompileOptions, type InvalidSchemaError, type SchemaDefinition } from "./Schema.ts"
+import { compile, type CompileOptions, InvalidSchemaError, type SchemaDefinition } from "./Schema.ts"
 
 /** Where and how a schema is served. */
 export interface RouteOptions<Services = never, E = never, Needs = never> extends CompileOptions {
@@ -48,6 +48,8 @@ export interface RouteOptions<Services = never, E = never, Needs = never> extend
   /** The status of a response with both data and errors. The default is 294, as the specification recommends. Some clients and proxies only know 200. */
   readonly partialSuccessStatus?: 200 | 294 | undefined
 }
+
+const invalidOption = (name: keyof RouteOptions, message: string) => new InvalidSchemaError({ diagnostics: [{ path: `options.${name}`, message }] })
 
 const allMethods = "GET, HEAD, POST, OPTIONS"
 
@@ -97,19 +99,23 @@ export const route = <R, Services = never, E = never, Needs = never>(
     } = options
     // A browser never sends such a text, so nothing else would say that the pages of this origin are refused.
     const wrong = allowedOrigins === "*" ? undefined : allowedOrigins.find((origin) => !isOrigin(origin))
-    if (wrong !== undefined) return yield* Effect.die(new Error(`allowedOrigins has ${JSON.stringify(wrong)}, which is not an origin such as "https://app.example.com"`))
+    if (wrong !== undefined) return yield* invalidOption("allowedOrigins", `has ${JSON.stringify(wrong)}, which is not an origin such as "https://app.example.com"`)
     const timeout = Duration.fromInputUnsafe(allowedTime)
+    // Anything else, also a text that is not a duration, would end every request at once.
+    if (!(Duration.toMillis(timeout) > 0)) return yield* invalidOption("timeout", "is not longer than zero")
     const compiled = yield* compile(schema, options)
 
     /** Everything before the first resolver or service of the request. */
-    const receive = Effect.fnUntraced(function*({ headers, method }: HttpServerRequest.HttpServerRequest) {
+    const receive = Effect.fnUntraced(function*({ headers, method }: HttpServerRequest.HttpServerRequest, onReceived: () => Effect.Effect<void>) {
       if (isForeign(headers, allowedOrigins)) return yield* refuse(403, "Pages of this origin may not use this endpoint")
       if (method !== "GET" && method !== "HEAD" && method !== "POST") {
         return yield* refuse(405, "Use GET or POST", { allow: allMethods })
       }
       const type = negotiate(headers["accept"])
       if (type === undefined) return yield* refuse(406, "The response is application/graphql-response+json or application/json")
-      const { operationName, query, variables } = yield* method === "POST" ? readBody(maxBodySize, timeout) : readParameters
+      const { operationName, query, variables } = yield* method === "POST"
+        ? Effect.flatMap(Effect.tap(receiveBody(maxBodySize, timeout), onReceived), readBody)
+        : readParameters
       const prepared = yield* prepare(compiled, query, operationName).pipe(
         Effect.mapError(({ errors, phase }): Refused => ({ status: phase === "parse" ? 400 : 422, errors }))
       )
@@ -130,16 +136,27 @@ export const route = <R, Services = never, E = never, Needs = never>(
       maxAge: 600
     })
 
-    yield* router.add("*", path, (request) =>
+    const answer = (request: HttpServerRequest.HttpServerRequest, onReceived: () => Effect.Effect<void>) =>
       request.method === "OPTIONS"
         ? Effect.map(share(Effect.succeed(HttpServerResponse.empty())), HttpServerResponse.setHeader("allow", allMethods))
-        : share(Effect.matchEffect(receive(request), {
+        : share(Effect.matchEffect(receive(request, onReceived), {
           onFailure: (refused) => Effect.succeed(respondRefused(refused)),
           onSuccess: Effect.fnUntraced(function*({ kind, operation, type }) {
             const result = yield* requestLayer === undefined ? runInTime(kind, operation) : runInTime(kind, withServices(operation, requestLayer))
             return respond(result.errors === undefined ? 200 : partialSuccessStatus, result, type)
           })
-        })))
+        }))
+
+    yield* router.add("*", path, (request) =>
+      Effect.suspend(() => {
+        // A server reads what is left of a body before it uses the connection again, and a slow client could keep it that way.
+        let isUnread = hasBody(request.headers)
+        const onReceived = () => Effect.sync(() => {
+          isUnread = false
+        })
+        return HttpEffect.withPreResponseHandler(answer(request, onReceived), (_, response) =>
+          Effect.succeed(isUnread ? HttpServerResponse.setHeader(response, "connection", "close") : response))
+      }))
   }))
 
 /**

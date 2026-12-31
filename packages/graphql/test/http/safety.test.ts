@@ -102,6 +102,15 @@ describe("a deadline", () => {
       }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", timeout: "1 second" })))
     }))
 
+  it.effect.each(["0 seconds", -5, Number.NaN] as const)("of %s is refused when the server starts", (timeout) => {
+    const { server } = endpoint({ timeout })
+    return Effect.gen(function*() {
+      const built = yield* Effect.exit(server(Effect.void))
+
+      expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain("options.timeout: is not longer than zero")
+    })
+  })
+
   it.effect("ends a request whose body does not arrive, with status 408, and its connection", () => {
     const { calls, schema } = counting()
     return Effect.gen(function*() {
@@ -127,6 +136,48 @@ describe("a deadline", () => {
         expect(calls).toEqual([])
       }).pipe(withServer(route))
     })
+  })
+})
+
+/** The text of a request, without the body that its headers promise. */
+const headOf = (line: string, headers: ReadonlyArray<string>) => [`${line} HTTP/1.1`, "Host: x", ...headers, "", ""].join("\r\n")
+
+describe("a body that is not read", () => {
+  it.effect.each<readonly [name: string, status: number, line: string, headers: ReadonlyArray<string>]>([
+    ["another origin", 403, "POST /graphql", ["Sec-Fetch-Site: cross-site", "Content-Length: 60000"]],
+    ["another method", 405, "PUT /graphql", ["Content-Length: 60000"]],
+    ["a type that is not accepted", 406, "POST /graphql", ["Accept: text/html", "Content-Length: 60000"]],
+    ["another type of body", 415, "POST /graphql", ["Content-Type: text/plain", "Transfer-Encoding: chunked"]],
+    ["a query in the URL", 200, "GET /graphql?query=%7Bgreeting%7D", ["Content-Length: 60000"]],
+    ["OPTIONS", 204, "OPTIONS /graphql", ["Content-Length: 60000"]]
+  ])("ends the connection, so a slow client cannot keep it: %s", ([, status, line, headers]) => {
+    const { server } = endpoint()
+    return Effect.gen(function*() {
+      const { closed, response } = yield* open(headOf(line, headers))
+
+      expect(yield* response).toMatch(new RegExp(`^HTTP/1\\.1 ${status} [^]*^connection: close\r$`, "im"))
+      yield* closed
+    }).pipe(server)
+  })
+
+  it.effect("ends the connection also when a service of the request refuses it", () => {
+    const { schema } = counting()
+    const refuses = Layer.effectDiscard(Effect.die("no"))
+    return Effect.gen(function*() {
+      const { closed, response } = yield* open(headOf("GET /graphql?query=%7Bgreeting%7D", ["Content-Length: 60000"]))
+
+      expect(yield* response).toMatch(/^HTTP\/1\.1 500 /)
+      yield* closed
+    }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", request: refuses })))
+  })
+
+  it.effect.each([{ query: "{ greeting }" }, { query: "{" }])("is not what a request has whose body arrived: %o", (body) => {
+    const { server } = endpoint()
+    return Effect.gen(function*() {
+      const { response } = yield* open(written(body))
+
+      expect(yield* response).not.toMatch(/^connection: close/im)
+    }).pipe(server)
   })
 })
 
@@ -226,7 +277,7 @@ describe("CORS", () => {
       const { schema } = counting()
       const built = yield* Effect.exit(Effect.void.pipe(withServer(GqlHttp.route(schema, { path: "/graphql", allowedOrigins: [app, origin] }))))
 
-      expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain(`allowedOrigins has "${origin}", which is not an origin`)
+      expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain(`options.allowedOrigins: has "${origin}", which is not an origin`)
     })
   )
 

@@ -1,5 +1,5 @@
 import { ByteSize, Channel, Duration, Effect, Fiber, Option, Schema, Stream } from "effect"
-import { HttpIncomingMessage, HttpServerRequest } from "effect/http"
+import { type Headers, HttpIncomingMessage, HttpServerRequest } from "effect/http"
 import type { ResponseError } from "../execution.ts"
 
 /** A request that never becomes an operation. No resolver runs, and `errors` is safe to send to the client. */
@@ -42,8 +42,12 @@ const decodeText = (bytes: Uint8Array) =>
 
 const notReceived = refuse(400, "The body did not arrive")
 
-/** Reads the body of a POST request. */
-export const readBody = Effect.fnUntraced(function*(maxBodySize: ByteSize.ByteSize, timeout: Duration.Duration) {
+/** Whether a request comes with a body, which can be there with any method. */
+export const hasBody = (headers: Headers.Headers): boolean =>
+  headers["transfer-encoding"] !== undefined || (headers["content-length"] ?? "0") !== "0"
+
+/** Receives the whole body of a POST request. */
+export const receiveBody = Effect.fnUntraced(function*(maxBodySize: ByteSize.ByteSize, timeout: Duration.Duration) {
   const request = yield* HttpServerRequest.HttpServerRequest
   if (!isJson(request.headers["content-type"])) return yield* refuse(415, "The body has to be application/json in UTF-8")
   // Middleware that decodes a body also removes this header.
@@ -59,10 +63,13 @@ export const readBody = Effect.fnUntraced(function*(maxBodySize: ByteSize.ByteSi
   )
   const bytes = yield* Effect.timeoutOrElse(Fiber.join(reading), {
     duration: timeout,
-    // The rest of the body can still come, so the client cannot use this connection for another request.
-    orElse: () => refuse(408, `The body did not arrive within ${Duration.format(timeout)}`, { connection: "close" })
+    orElse: () => refuse(408, `The body did not arrive within ${Duration.format(timeout)}`)
   })
-  const text = yield* decodeText(new Uint8Array(bytes))
+  return new Uint8Array(bytes)
+})
+
+export const readBody = Effect.fnUntraced(function*(bytes: Uint8Array) {
+  const text = yield* decodeText(bytes)
   const json = yield* Effect.mapError(parseJson(text), () => refusal(400, "The body is not JSON"))
   return yield* decodeEnvelope(json, "The body")
 })

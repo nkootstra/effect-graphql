@@ -185,7 +185,7 @@ A page on any website can make the browser of your user send requests to your se
 - A request for a page of another origin gets status 403 before it is read. The browser says where the page is from in `Sec-Fetch-Site` and `Origin`, and a page cannot change that. A subdomain is another origin too.
 - A body has to be `application/json`, which a page cannot send to another origin before the browser has asked the server for permission. A `GET` never runs a mutation. So a mutation does not run either when an old browser sends neither header. It can then send a `GET` that runs a query, but the page cannot read the response.
 
-Clients that are not a browser do not send these headers, and nothing changes for them. A browser without `Sec-Fetch-Site` is judged by comparing `Origin` with `Host`, so let a proxy in front of the server keep the `Host` that the browser sent.
+Clients that are not a browser do not send these headers, and nothing changes for them. Browsers send `Sec-Fetch-Site` only to HTTPS and to `localhost`. Without it a request is judged by comparing `Origin` with `Host`, so let a proxy in front of the server keep the `Host` that the browser sent.
 
 If your pages are on another origin, name each one:
 
@@ -205,7 +205,7 @@ This does not say who the user is. Do that in the `request` layer, and [check in
 
 The operation, with the services of its request, may take 30 seconds. After that its resolvers and batches are interrupted, their finalizers run, and the client gets `data: null` and an error that says so. The response waits for these finalizers, and for a write that uses `Effect.uninterruptible`. A mutation keeps what it wrote before, and its error says that too. For a shorter deadline of one resolver, use `Effect.timeout` in it.
 
-A body that does not arrive within that time gets status 408, and the connection closes. The time for the headers of a request is up to the server. Node has `headersTimeout` for that, 60 seconds by default. Sending the response is up to the server too: a client that stops reading keeps its connection and the rest of the response in memory, until a `timeout` of the Node server closes it. There is none by default.
+A body that does not arrive within that time gets status 408, and the connection closes. It also closes after a response to a request whose body was not read, so a slow client cannot keep it. The time for the headers of a request is up to the server. Node has `headersTimeout` for that, 60 seconds by default. Sending the response is up to the server too: a client that stops reading keeps its connection and the rest of the response in memory, until a `timeout` of the Node server closes it. There is none by default.
 
 ### What a client gets
 
@@ -233,7 +233,7 @@ The last column says who decides that: the specification with a *must* or a *sho
 | A parameter of the URL more than once | 422 | Library |
 
 - **The type** is `application/graphql-response+json`. A client that accepts only `application/json`, or prefers it, gets that for a response with a 2xx status. Every refusal has the first type, because only that one says that the response comes from GraphQL.
-- **Caches** store no result: it has `Cache-Control: no-store`, because a cache cannot see that an answer depends on the viewer. It also has `Vary: Accept`. The response to `OPTIONS` has neither, and your services decide about their own responses. For answers that everyone may have, replace the header in a middleware around the route.
+- **Caches** store no result: it has `Cache-Control: no-store`, because a cache cannot see that an answer depends on the viewer. It also has `Vary: Accept`. The response to `OPTIONS` has neither, and your services decide about their own responses. For answers that everyone may have, replace the header in a middleware around the route, and only when the status is 200.
 - **Limits of the server** come before the route. Node itself answers 431 when the headers and the URL together are over 16 KiB, so use `POST` for a long query.
 
 ## Mutations
