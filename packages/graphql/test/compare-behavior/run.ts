@@ -30,8 +30,9 @@ const start = (directory: string) => {
 /** The first line in which two texts differ, cut off around the place. */
 const firstDifference = (one: string, other: string) => {
   const [left, right] = [one.split("\n"), other.split("\n")]
-  const line = left.findIndex((text, index) => text !== right[index])
-  const [a, b] = [left[line === -1 ? left.length : line] ?? "(nothing more)", right[line === -1 ? left.length : line] ?? "(nothing more)"]
+  const found = left.findIndex((text, index) => text !== right[index])
+  const line = found === -1 ? left.length : found
+  const [a, b] = [left[line] ?? "(nothing more)", right[line] ?? "(nothing more)"]
   let at = 0
   while (at < a.length && a[at] === b[at]) at++
   const cut = (text: string) => `${at > 60 ? "…" : ""}${text.slice(Math.max(0, at - 60), at + 160)}`
@@ -47,7 +48,7 @@ let compared = 0
 const mostReads = { before: 0, after: 0, more: 0, fewer: 0 }
 for (const { id } of cases) {
   const [left, right] = [await old.lines.next(), await next.lines.next()]
-  if (left.done === true || right.done === true) throw new Error(`A build stopped at ${id}`)
+  if (left.done === true || right.done === true) throw new Error(`The ${left.done === true ? "old" : "new"} build stopped at ${id}. What it printed is above`)
   const [[leftId, one], [rightId, other]] = [JSON.parse(left.value) as Traced, JSON.parse(right.value) as Traced]
   if (leftId !== id || rightId !== id) throw new Error(`The builds ran other cases than ${id}`)
   compared++
