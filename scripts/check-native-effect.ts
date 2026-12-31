@@ -45,7 +45,8 @@ const commands: Array<string> = []
 
 const run = (command: string, args: ReadonlyArray<string>): string => {
   commands.push([command, ...args].join(" ").replaceAll(`${root}/`, ""))
-  const { status, stdout, stderr, error } = spawnSync(command, args, { cwd: root, encoding: "utf8" })
+  // When every test fails, their output is larger than the 1 MB that Node takes by default.
+  const { status, stdout, stderr, error } = spawnSync(command, args, { cwd: root, encoding: "utf8", maxBuffer: 100_000_000 })
   if (error !== undefined) throw error
   if (status !== 0) throw new Error(`${command} ${args.join(" ")} exited with ${status}\n${stdout}${stderr}`)
   return stdout
