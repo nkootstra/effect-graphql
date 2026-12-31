@@ -98,6 +98,33 @@ describe("null propagation", () => {
         .toEqual(["a failed: outer.pair.a", "b failed: outer.pair.b"])
     }))
 
+  it.effect.each([
+    { fields: "without arguments", given: "" },
+    { fields: "with arguments", given: "(n: 1)" }
+  ])("does not wait for siblings again at each level above a failure, for fields $fields", ({ given: written }) =>
+    Effect.gen(function*() {
+      let hasEnded = false
+      const args = written === "" ? {} : { n: Gql.Int }
+      const Level: Gql.ObjectType<{}> = Gql.object("Level", Empty, () => ({
+        next,
+        fails: Gql.field({ args, output: NonNullString, resolve: () => failed("too deep"), errors: reason })
+      }))
+      const next = Gql.field({ args, output: Gql.nonNull(Level), resolve: () => Effect.succeed({}) })
+      const late = Gql.field({
+        output: NonNullString,
+        resolve: () => Effect.andThen(Effect.repeat(Effect.yieldNow, { times: 20 }), Effect.sync(() => {
+          hasEnded = true
+          return "late"
+        }))
+      })
+      const compiled = yield* Gql.compile(Gql.schema({ query: { next, late } }))
+      const { data, errors } = yield* Gql.execute(compiled, { document: `{ late ${`next${written} { `.repeat(40)}fails${written}${" }".repeat(40)} }` })
+
+      expect(data).toBeNull()
+      expect(errors?.map(({ message }) => message)).toEqual(["too deep"])
+      expect(hasEnded).toBe(false)
+    }))
+
   it.effect("reports every error that a policy has judged, whenever the scheduler changes fibers", () =>
     Effect.gen(function*() {
       // A fiber gives way after this many steps, so it stops at another place in each round.

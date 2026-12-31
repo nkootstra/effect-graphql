@@ -366,16 +366,16 @@ const run = Effect.fnUntraced(function*<R>(
     // A type only selects from values that its fields accept. The permit
     // covers the resolver and not its children, which need permits too.
     const resolve = (args: Readonly<Record<string, unknown>>) =>
-      permits.withPermit(field.resolve(parent as never, args, reportOf(position))).pipe(Effect.catch(() => propagate))
+      Effect.matchEffect(permits.withPermit(field.resolve(parent as never, args, reportOf(position))), {
+        onFailure: () => propagate,
+        onSuccess: (value) => completeUncaught(field.output, value, position)
+      })
     // Without declared arguments there is nothing to decode. The resolver owns its object, so none is shared.
-    const resolved = field.args.size === 0 ? resolve({}) : decodeArguments(schema, field, position.selection, options.inputs).pipe(
-      Effect.catch(({ locations, message }) => fail(position, message, locations)),
-      Effect.flatMap(resolve)
-    )
-    return resolved.pipe(
-      Effect.flatMap((value) => completeUncaught(field.output, value, position)),
-      (completion) => catchAtNullable(field.output, completion)
-    )
+    const completion = field.args.size === 0 ? resolve({}) : Effect.matchEffect(decodeArguments(schema, field, position.selection, options.inputs), {
+      onFailure: ({ locations, message }) => fail(position, message, locations),
+      onSuccess: resolve
+    })
+    return catchAtNullable(field.output, completion)
   }
 
   // The fibers of nested values start inside each other, so none of them runs long enough for Effect to let others go first.
