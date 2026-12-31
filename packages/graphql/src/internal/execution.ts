@@ -208,26 +208,25 @@ const run = Effect.fnUntraced(function*<R>(
       return propagate
     })
 
-  const decodeArguments = (field: FieldPlan<R>, position: Position) =>
-    Effect.gen(function*() {
-      const decoded: Array<readonly [string, unknown]> = []
-      const { args = new Map<string, never>() } = position.selection
-      // A query can select a field in very many places, and each of these has the same arguments. All of them for each object would multiply the response.
-      const first = () => position.selection.locations?.slice(0, 1)
-      for (const [name, given] of args) {
-        const value = yield* Effect.catch(given, (problem) =>
-          fail(position, `Argument ${describeProblem(name, problem)}`, problem.location === undefined ? first() : [problem.location]))
-        decoded.push([name, value])
-      }
-      const { defaulted, required } = absentIn(field.args)
-      for (const [name] of required) if (!args.has(name)) return yield* fail(position, `Argument "${name}" is required`, first())
-      for (const [name, { defaultInput, type }] of defaulted) {
-        if (args.has(name)) continue
-        // Compilation decoded it once, but a codec of the application may change its mind.
-        decoded.push([name, yield* Effect.catch(decodeDefault(types, type, defaultInput, options.inputs), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`, first()))])
-      }
-      return argumentsOf(field.args, decoded)
-    })
+  const decodeArguments = Effect.fnUntraced(function*(field: FieldPlan<R>, position: Position) {
+    const decoded: Array<readonly [string, unknown]> = []
+    const { args = new Map<string, never>() } = position.selection
+    // A query can select a field in very many places, and each of these has the same arguments. All of them for each object would multiply the response.
+    const first = () => position.selection.locations?.slice(0, 1)
+    for (const [name, given] of args) {
+      const value = yield* Effect.catch(given, (problem) =>
+        fail(position, `Argument ${describeProblem(name, problem)}`, problem.location === undefined ? first() : [problem.location]))
+      decoded.push([name, value])
+    }
+    const { defaulted, required } = absentIn(field.args)
+    for (const [name] of required) if (!args.has(name)) return yield* fail(position, `Argument "${name}" is required`, first())
+    for (const [name, { defaultInput, type }] of defaulted) {
+      if (args.has(name)) continue
+      // Compilation decoded it once, but a codec of the application may change its mind.
+      decoded.push([name, yield* Effect.catch(decodeDefault(types, type, defaultInput, options.inputs), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`, first()))])
+    }
+    return argumentsOf(field.args, decoded)
+  })
 
   /** Reads a part of a value that a resolver returned. That can run code of the application, such as a getter. */
   const read = <A>(part: () => A, position: Position) =>
