@@ -21,6 +21,8 @@ export type { Location }
  * that it was prepared for, and can run any number of times.
  */
 export interface PreparedOperation {
+  /** What `prepare` found, to choose between `execute` and `subscribe`. These do not read it, so another value in a copy changes nothing about what runs. */
+  readonly type: "query" | "mutation" | "subscription"
   readonly [definition]: OperationPlan & { readonly schema: CompiledSchema<unknown> }
 }
 
@@ -92,7 +94,8 @@ export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
 
   const operation = selectOperation(parsed.success, operationName ?? undefined)
   if (Result.isFailure(operation)) return yield* refuse("select", [{ message: operation.failure, offsets: [] }])
-  return { [definition]: { ...planOperation(operation.success, found.fragments, schema[definition].types, locate), schema } }
+  const plan = planOperation(operation.success, found.fragments, schema[definition].types, locate)
+  return { type: plan.type, [definition]: { ...plan, schema } }
 })
 
 const selectOperation = ({ operations }: DocumentNode, name: string | undefined): Result.Result<OperationNode, string> => {

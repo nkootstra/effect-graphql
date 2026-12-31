@@ -136,7 +136,7 @@ export const route = <R, Services = never, E = never, Needs = never>(
         ? Effect.flatMap(Effect.tap(receiveBody(maxBodySize, timeout), onReceived), readBody)
         : readParameters
       const run = yield* prepare(compiled, query, operationName).pipe(
-        Effect.map((operation) => ({ kind: operation[definition].type, operation, type, variables })),
+        Effect.map((operation) => ({ kind: operation.type, operation, type, variables })),
         Effect.mapError(({ errors, phase }): Refused => ({ status: phase === "parse" ? 400 : 422, errors, type }))
       )
       if (method !== "POST" && run.kind === "mutation") return yield* refuse(405, "A mutation needs a POST request", { allow: "POST" })
