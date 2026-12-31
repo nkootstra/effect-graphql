@@ -8,6 +8,7 @@ import { toPublicError } from "./internal/failure.ts"
 import { buildServices, runInTime } from "./internal/lifetime.ts"
 import type { VariableValues } from "./internal/literal.ts"
 import { copyJson } from "./internal/scalars.ts"
+import { observeSubscription } from "./internal/telemetry.ts"
 import type { CompiledSchema } from "./Schema.ts"
 import type { OutputType } from "./Type.ts"
 
@@ -176,11 +177,13 @@ export const subscribe = Effect.fn("GraphQL.subscribe")(function*<R, Services = 
     Effect.onExit((exit) => Exit.isSuccess(exit) && Result.isSuccess(exit.value) ? Effect.void : Scope.close(scope, exit))
   )
   if (Result.isFailure(created)) return Result.fail({ errors: created.failure })
+  const onComplete = yield* observeSubscription(scope)
 
   const runEvent = (event: unknown) =>
     Effect.scoped(runInTime("subscription", Effect.flatMap(buildServices(services), (context) =>
       Effect.provideContext(runBound(schema, { ...makeOperation(), event }), context)), timeout))
   const results = created.success.pipe(
+    Stream.onEnd(onComplete),
     Stream.mapError((error) => new SubscriptionError({ errors: [error] })),
     Stream.mapEffect(runEvent)
   )

@@ -90,6 +90,28 @@ curl http://127.0.0.1:4000/graphql \
 {"errors":[{"message":"The type \"User\" has no field \"phone\"","locations":[{"line":1,"column":11}]}]}
 ```
 
+## Subscribe
+
+This request stays open and waits for users with another name:
+
+```sh
+# Stops with Ctrl-C.
+curl -N http://127.0.0.1:4000/graphql \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: text/event-stream' \
+  -d '{"query":"subscription { userRenamed { name } }"}'
+```
+
+Rename Ada from another terminal, as above. The first one then prints these events, with lines that only have a colon in between:
+
+```
+event: next
+data: {"data":{"userRenamed":{"name":"Ada L"}}}
+
+event: next
+data: {"data":{"userRenamed":{"name":"Ada Lovelace"}}}
+```
+
 ## Use it outside the repository
 
 The library has no release on npm yet, so take it from an archive. In the root of the checkout, after the build:
@@ -122,11 +144,13 @@ npm install
 
 - **Services of the application** are built once, when the server starts.
 - **Services of a request** come from the `request` layer. The route builds it in the scope of the request, so its finalizers run when the request ends. The loader is one of these services, because it remembers what it read.
+- **A subscription** gets its events from a `PubSub` in `Users`. The route builds the `request` layer when it starts, and again for each event.
 - **A client that disconnects** interrupts the fiber of its request. That interrupts the resolvers, and runs their finalizers and those of the request layer.
 The [README of the library](../../packages/graphql/README.md#what-a-client-gets) lists the status of each kind of request.
 
 ## What is missing
 
 - **Authentication.** The server believes the `X-User-Id` header.
-- **A limit on the number of requests** of each client.
+- **A limit on the number of requests and open subscriptions** of each client.
+- **A `timeout` of the Node server**, which closes the connection of a client that does not read.
 - **An exporter** for the [spans and metrics](../../packages/graphql/README.md#observe-requests) of the library.

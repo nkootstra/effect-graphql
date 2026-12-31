@@ -331,9 +331,12 @@ A field has no span of its own, because a response can have thousands of them. G
 | `graphql_operation_duration` | `type`, `outcome` | How long operations took, in milliseconds, and how many ran |
 | `graphql_requests_refused` | `reason` | Documents and variables that the library refused before a resolver ran. `Gql.prepare` counts too, when you call it yourself |
 | `graphql_batch_size` | | How many requests a loader gave to its resolver together |
+| `graphql_subscriptions_open` | | How many subscriptions are open now. After 0.1.0-beta.0 |
+| `graphql_subscription_duration` | `outcome` | How long subscriptions were open, in milliseconds, and how many ended. After 0.1.0-beta.0 |
 
 - `type` is `query`, `mutation` or `subscription`. An operation of the last one is one event.
-- `outcome` is `success`, `partial` (data with errors), `failed` (no data left), `stopped` (by `limits.work`), `interrupted` (by a client that left, or a deadline) or `defect`.
+- `outcome` of an operation is `success`, `partial` (data with errors), `failed` (no data left), `stopped` (by `limits.work`), `interrupted` (by a client that left, or a deadline) or `defect`.
+- `outcome` of a subscription is `complete` (its source ended), `failed` (its source or its services failed), `interrupted` (its client left or did not read, or its longest duration was over) or `defect`. The operations of the events have their own outcomes.
 - `reason` is `parse`, `validate`, `select`, `variables`, `work` or, after 0.1.0-beta.0, `operation` for one of a type that does not run there: a subscription for `execute`, and a query or a mutation for `subscribe`. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
 
 No label has a text of the client, not even the name of an operation. A metric keeps every combination of its labels, so a client could fill the memory with those. Spans do have such text: the name of the operation, and in a `GraphQL.prepare` that failed the errors for the client, which name parts of its document.

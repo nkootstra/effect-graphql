@@ -1,6 +1,6 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import * as GqlHttp from "@nkootstra/effect-graphql/http"
-import { Context, Deferred, Effect, Layer, Queue, Ref } from "effect"
+import { Context, Deferred, Effect, Layer, PubSub, Queue, Ref, Stream } from "effect"
 import { HttpRouter, HttpServer, type HttpServerRequest } from "effect/http"
 import { connect } from "node:net"
 import { requestLayer } from "../src/app.ts"
@@ -40,6 +40,7 @@ const serve = ({ onRead = Effect.void }: ServerOptions) => {
     const { applicationLayers, ids } = yield* Activity
     yield* Ref.update(applicationLayers, (count) => count + 1)
     const stored = yield* Ref.make([ada, grace])
+    const renamed = yield* PubSub.unbounded<User>()
     return {
       all: Effect.andThen(onRead, Ref.get(stored)),
       // Returns the users in another order than that of the ids, as a database may.
@@ -49,7 +50,11 @@ const serve = ({ onRead = Effect.void }: ServerOptions) => {
           Effect.andThen(Ref.get(stored)),
           Effect.map((all) => all.filter(({ id }) => wanted.includes(id)))
         ),
-      rename: (id: string, name: string) => Ref.update(stored, (all) => all.map((user) => user.id === id ? { ...user, name } : user))
+      rename: (id: string, name: string) =>
+        Ref.updateAndGet(stored, (all) => all.map((user) => user.id === id ? { ...user, name } : user)).pipe(
+          Effect.flatMap((all) => PubSub.publishAll(renamed, all.filter((user) => user.id === id)))
+        ),
+      renamed: Effect.map(PubSub.subscribe(renamed), Stream.fromSubscription)
     }
   }))
   const request: Layer.Layer<Viewer | UserLoader, never, Activity | Users | HttpServerRequest.HttpServerRequest> = Layer.merge(
@@ -94,6 +99,26 @@ export const send = Effect.fn(function*(body: string | object, headers: Readonly
     const { status, statusText } = response
     return { status, statusText, headers: Object.fromEntries(response.headers), body: JSON.parse(await response.text()) as unknown }
   })
+})
+
+/** Subscribes, and gives the lines of the response one by one. The client disconnects with the scope. */
+export const subscribe = Effect.fn(function*(body: object, headers: Readonly<Record<string, string>> = {}) {
+  const url = `${yield* origin}/graphql`
+  const connection = yield* Effect.acquireRelease(Effect.sync(() => new AbortController()), (controller) => Effect.sync(() => controller.abort()))
+  const response = yield* Effect.promise(() =>
+    fetch(url, { method: "POST", signal: connection.signal, headers: { ...json, accept: "text/event-stream", ...headers }, body: JSON.stringify(body) })
+  )
+  const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
+  let received = ""
+  const line = Effect.promise(async () => {
+    while (!received.includes("\n")) received += (await reader?.read())?.value ?? "[closed]\n"
+    const [first = "", ...others] = received.split("\n")
+    received = others.join("\n")
+    return first
+  })
+  /** The next result, without the comments and the names of the events. */
+  const result: Effect.Effect<unknown> = Effect.flatMap(line, (text) => text.startsWith("data: ") ? Effect.succeed(JSON.parse(text.slice(6)) as unknown) : result)
+  return { result, disconnect: Effect.sync(() => connection.abort()) }
 })
 
 export const json = { "content-type": "application/json" }

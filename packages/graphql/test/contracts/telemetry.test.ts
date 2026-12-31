@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Cache, Context, Deferred, Effect, Exit, Fiber, Logger, Metric, Option, References, Request, RequestResolver, Result, Schema, Stream, Tracer } from "effect"
+import { Cache, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Metric, Option, References, Request, RequestResolver, Result, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import * as Gql from "../../src/index.ts"
 import { execute as executeOperation } from "../../src/internal/execution.ts"
@@ -93,7 +93,9 @@ describe("the metrics of an operation", () => {
       )))
       expect(counted(metrics)).toEqual({
         "graphql_operation_duration outcome=partial type=subscription": 1,
-        "graphql_operation_duration outcome=success type=subscription": 2
+        "graphql_operation_duration outcome=success type=subscription": 2,
+        "graphql_subscriptions_open": 0,
+        "graphql_subscription_duration outcome=complete": 1
       })
       const [subscribe, ...others] = spans.filter(({ name }) => name === "GraphQL.subscribe")
       const operations = spans.filter(({ name }) => name === "GraphQL.operation")
@@ -102,6 +104,43 @@ describe("the metrics of an operation", () => {
       // It ends when the subscription has started, so a span does not stay open for as long as a client does.
       expect(subscribe?.status).toMatchObject({ _tag: "Ended" })
       expect(operations.map(({ parent }) => Option.getOrUndefined(parent)?.spanId)).not.toContain(subscribe?.spanId)
+    }))
+
+  it.effect.each<readonly [string, string, (stream: Stream.Stream<Gql.ExecutionResult, unknown>) => Effect.Effect<unknown, unknown>, Stream.Stream<number, string>]>([
+    ["its source ends", "complete", Stream.runDrain, Stream.make(1)],
+    ["its consumer has enough", "interrupted", (stream) => Stream.runDrain(Stream.take(stream, 1)), Stream.make(1, 2)],
+    ["its consumer is interrupted", "interrupted", (stream) => Effect.timeoutOption(Stream.runDrain(stream), 0), Stream.never],
+    ["its stream never runs", "interrupted", () => Effect.void, Stream.never],
+    ["its source fails", "failed", Stream.runDrain, Stream.fail(secret)],
+    ["its services die", "defect", Stream.runDrain, Stream.make(1)]
+  ])("count a subscription as open until %s", ([, outcome, consume, source]) =>
+    Effect.gen(function*() {
+      const events = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(source), resolve: Effect.succeed, errors: Gql.mask })
+      const schema = yield* Gql.compile(Gql.schema({ query, subscription: { events } }))
+      let built = 0
+      const services = Layer.effectDiscard(Effect.suspend(() => ++built > 1 && outcome === "defect" ? Effect.die(new Error(secret)) : Effect.void))
+      const { metrics, result } = yield* observed(Effect.gen(function*() {
+        const opened = yield* Effect.scoped(Effect.gen(function*() {
+          const started = yield* Gql.subscribe(schema, { document: "subscription { events }" }, { services })
+          if (Result.isFailure(started)) return yield* Effect.die(new Error("It did not start"))
+          const during = counted(yield* Metric.snapshot)
+          yield* TestClock.adjust("1 minute")
+          yield* Effect.exit(consume(started.success))
+          return during
+        }))
+        return opened
+      }))
+      expect(result).toEqual({ graphql_subscriptions_open: 1 })
+      expect(counted(metrics)).toMatchObject({ graphql_subscriptions_open: 0, [`graphql_subscription_duration outcome=${outcome}`]: 1 })
+      expect(metrics.filter(({ id }) => id === "graphql_subscription_duration")).toMatchObject([{ state: { count: 1, sum: 60_000 } }])
+    }))
+
+  it.effect("do not count a subscription that did not start as open", () =>
+    Effect.gen(function*() {
+      const events = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.fail(secret), resolve: () => Effect.succeed(1), errors: Gql.mask })
+      const schema = yield* Gql.compile(Gql.schema({ query, subscription: { events } }))
+      const { metrics } = yield* observed(Effect.scoped(Gql.subscribe(schema, { document: "subscription { events }" })))
+      expect(counted(metrics)).toEqual({})
     }))
 
   it.effect("have the time that the operation took", () =>

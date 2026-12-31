@@ -15,5 +15,10 @@
     "parse and check a document with 8,000 fields": { "from": "parse and check a document with 1,000 fields", "times": 20 },
     "run a prepared operation, 40,000 objects": { "from": "run a prepared operation, 1,000 objects", "times": 100 }
   },
+  "subscriptions": {
+    "KB for each of 2,000 that are open": 30,
+    "events taken early for a slow consumer": 1,
+    "MB of events taken for a client that does not read": 20
+  },
   "left": { "heapGrowth": 5, "fibersLeft": 0 }
 }
