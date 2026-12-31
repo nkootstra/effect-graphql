@@ -84,7 +84,7 @@ Each argument is a directory with the `index.js` of a build, which loads the Eff
 - loaders and batches, services and layers, interfaces, and errors of your own such as `NotAllowed`;
 - HTTP, subscriptions with more than two events, and more than two requests at the same time;
 - the attributes and the status of spans, metrics, memory and time;
-- the errors and logs of an interrupted request. For such a request it compares what happened before the interruption, when that comes in a getter, whether the resolvers were released, and whether the operation still works.
+- the errors and logs of an interrupted request. For such a request it compares the first part of what happened before the interruption, when that comes in a getter, whether the resolvers were released, and whether the operation still works.
 
 ## Native Effect rules
 
