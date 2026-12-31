@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Queue, Ref, Request, RequestResolver, Result, Schema, Scope, Stream } from "effect"
+import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Queue, Ref, Request, RequestResolver, Result, Schema, SchemaGetter, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as Gql from "../../src/index.ts"
 
@@ -311,6 +311,27 @@ describe("an event", () => {
 
       expect(values((yield* collect(ada)).results)).toEqual([`{"user":"ada"}`, `{"user":"ada"}`])
       expect(values((yield* collect(grace)).results)).toEqual([`{"user":"grace"}`, `{"user":"grace"}`])
+    }).pipe(Effect.scoped))
+
+  it.effect("cannot change what the codec of a scalar keeps for itself, which stays as it is", () =>
+    Effect.gen(function*() {
+      const levels = { names: ["low", "high"] }
+      const codec = Schema.String.pipe(Schema.decodeTo(Schema.Json, { decode: SchemaGetter.transform(() => levels), encode: SchemaGetter.transform(() => "levels") }))
+      const seen: Array<string> = []
+      const ticks = Gql.subscription({
+        args: { levels: Gql.scalar("Levels", { codec }) },
+        output: Gql.Int,
+        subscribe: () => Effect.succeed(Stream.make(1, 2)),
+        resolve: (tick, args) => Effect.sync(() => {
+          seen.push(JSON.stringify(args.levels))
+          Reflect.set(Reflect.get(args.levels as object, "names") as object, 0, "changed")
+          return tick
+        })
+      })
+      yield* collect(yield* started(Gql.subscribe(yield* compile(ticks), { document: "subscription ($levels: Levels) { ticks(levels: $levels) }", variables: { levels: "all" } })))
+      expect(seen).toEqual([`{"names":["low","high"]}`, `{"names":["low","high"]}`])
+      expect(levels).toEqual({ names: ["low", "high"] })
+      expect([levels, levels.names].map((part) => Object.isFrozen(part))).toEqual([false, false])
     }).pipe(Effect.scoped))
 
   it.effect("gets the variables without a new copy, so a large one costs each event nothing", () =>
