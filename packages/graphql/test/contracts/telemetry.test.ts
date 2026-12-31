@@ -53,7 +53,7 @@ const observed = Effect.fnUntraced(function*<A, E, R>(effect: Effect.Effect<A, E
 const counted = (metrics: ReadonlyArray<Metric.Metric.Snapshot>) =>
   Object.fromEntries(metrics.map((metric) => {
     const labels = Object.entries(metric.attributes ?? {}).filter(([name]) => name !== "time_unit").map(([name, value]) => `${name}=${value}`)
-    return [[metric.id, ...labels.toSorted()].join(" "), "count" in metric.state ? metric.state.count : undefined]
+    return [[metric.id, ...labels.toSorted()].join(" "), "count" in metric.state ? metric.state.count : "value" in metric.state ? metric.state.value : undefined]
   }))
 
 const run = Effect.fnUntraced(function*(request: Gql.Request) {
@@ -111,7 +111,9 @@ describe("the metrics of an operation", () => {
     ["its consumer has enough", "interrupted", (stream) => Stream.runDrain(Stream.take(stream, 1)), Stream.make(1, 2)],
     ["its consumer is interrupted", "interrupted", (stream) => Effect.timeoutOption(Stream.runDrain(stream), 0), Stream.never],
     ["its stream never runs", "interrupted", () => Effect.void, Stream.never],
+    ["its consumer fails", "failed", (stream) => Stream.runForEach(stream, () => Effect.fail("full")), Stream.make(1)],
     ["its source fails", "failed", Stream.runDrain, Stream.fail(secret)],
+    ["its source dies", "failed", Stream.runDrain, Stream.die(secret)],
     ["its services die", "defect", Stream.runDrain, Stream.make(1)]
   ])("count a subscription as open until %s", ([, outcome, consume, source]) =>
     Effect.gen(function*() {
@@ -131,6 +133,8 @@ describe("the metrics of an operation", () => {
         return opened
       }))
       expect(result).toEqual({ graphql_subscriptions_open: 1 })
+      // An exporter says that a counter never goes down.
+      expect(metrics.find(({ id }) => id === "graphql_subscriptions_open")?.type).toBe("Gauge")
       expect(counted(metrics)).toMatchObject({ graphql_subscriptions_open: 0, [`graphql_subscription_duration outcome=${outcome}`]: 1 })
       expect(metrics.filter(({ id }) => id === "graphql_subscription_duration")).toMatchObject([{ state: { count: 1, sum: 60_000 } }])
     }))

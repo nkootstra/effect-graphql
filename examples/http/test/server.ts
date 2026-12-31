@@ -111,7 +111,11 @@ export const subscribe = Effect.fn(function*(body: object, headers: Readonly<Rec
   const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
   let received = ""
   const line = Effect.promise(async () => {
-    while (!received.includes("\n")) received += (await reader?.read())?.value ?? "[closed]\n"
+    while (!received.includes("\n")) {
+      const chunk = await reader?.read()
+      if (chunk?.value === undefined) throw new Error("The response ended without another result")
+      received += chunk.value
+    }
     const [first = "", ...others] = received.split("\n")
     received = others.join("\n")
     return first

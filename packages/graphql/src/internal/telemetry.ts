@@ -14,7 +14,7 @@ const batchSize = Metric.histogram("graphql_batch_size", {
   boundaries: Metric.exponentialBoundaries({ start: 1, factor: 2, count: 12 })
 })
 
-const open = Metric.counter("graphql_subscriptions_open", { description: "Subscriptions whose source is open" })
+const open = Metric.gauge("graphql_subscriptions_open", { description: "Subscriptions whose source is open" })
 const subscriptionDuration = Metric.timer("graphql_subscription_duration", { description: "How long the subscriptions were open that ended" })
 
 export const countRefused = (reason: InvalidRequestError["phase"] | "operation" | "variables" | "work"): Effect.Effect<void> =>
@@ -54,13 +54,13 @@ export const observeOperation = <A, E, R>(
 export const observeSubscription = Effect.fnUntraced(function*(scope: Scope.Scope) {
   let isComplete = false
   const start = yield* Clock.currentTimeNanos
-  yield* Metric.update(open, 1)
+  yield* Metric.modify(open, 1)
   yield* Scope.addFinalizerExit(scope, (exit) =>
     Effect.flatMap(Clock.currentTimeNanos, (end) => {
       const outcome = Exit.isSuccess(exit) ? isComplete ? "complete" : "interrupted"
         : Cause.hasInterrupts(exit.cause) ? "interrupted" : Cause.hasDies(exit.cause) ? "defect" : "failed"
       return Effect.andThen(
-        Metric.update(open, -1),
+        Metric.modify(open, -1),
         Metric.update(Metric.withAttributes(subscriptionDuration, { outcome }), Duration.nanos(end - start))
       )
     }))
