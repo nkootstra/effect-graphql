@@ -238,7 +238,9 @@ const route = GqlHttp.route(api, { path: "/graphql", request: Layer.merge(viewer
 
 ### Other spellings of the path
 
-The router of Effect does not only match the exact path. By default `/GRAPHQL`, `/graphql/`, `//graphql`, `/%67raphql` and `/graphql;a=b` reach the route of `/graphql` too. If a proxy or a middleware allows or refuses requests by their path, it has to treat all of these as the same path. Or let the router match only the exact path:
+The router of Effect matches more than the exact path. By default `/GRAPHQL`, `/graphql/`, `//graphql`, `/%67raphql`, `/graphql;a=b` and combinations of these reach the route of `/graphql` too. A proxy that protects `/graphql` has to protect all of these. It is safer to let the proxy refuse every path that it does not know, or to do the check in the `request` layer or a middleware around the route, which runs for each spelling.
+
+`FindMyWay.strictConfig` makes the router refuse the ones above, for all of its routes:
 
 ```ts
 import { FindMyWay, HttpRouter } from "effect/http"
@@ -246,7 +248,7 @@ import { FindMyWay, HttpRouter } from "effect/http"
 HttpRouter.serve(route, { routerConfig: FindMyWay.strictConfig })
 ```
 
-This configuration applies to every route of that router.
+It is no replacement for a check behind the router. A client that writes its own request can still reach the route with `*graphql`, which does not start with a slash, or with `/graphql#a`. A parameter in the path, as in `/:tenant/graphql`, still accepts other spellings of its value.
 
 ### Requests from browsers
 

@@ -590,6 +590,14 @@ describe("the application", () => {
     }).pipe(withServer(routes))
   })
 
+  /** The endpoint in an application whose router matches only what it has to. */
+  const strictEndpoint = () => {
+    const { calls, schema } = counting()
+    const route = GqlHttp.route(schema, { path: "/graphql" })
+    const served = HttpRouter.serve(route, { routerConfig: FindMyWay.strictConfig, disableLogger: true, disableListenLog: true })
+    return { calls, server: Effect.provide(Layer.provideMerge(served, NodeHttpServer.layerTest)) }
+  }
+
   describe.each(["/GRAPHQL", "/graphql/", "/%67raphql", "//graphql", "/graphql;a=b"])("that also gets requests for %s", (url) => {
     it.effect("reaches the route by default", () => {
       const { server } = endpoint()
@@ -600,15 +608,22 @@ describe("the application", () => {
     })
 
     it.effect("does not reach it with the strict configuration of the router", () => {
-      const { calls, schema } = counting()
-      const route = GqlHttp.route(schema, { path: "/graphql" })
-      const strict = HttpRouter.serve(route, { routerConfig: FindMyWay.strictConfig, disableLogger: true, disableListenLog: true })
+      const { calls, server } = strictEndpoint()
       return Effect.gen(function*() {
         const { status } = yield* send({ query: greeting }, { url })
         expect([status, calls]).toEqual([404, []])
         const { body } = yield* send({ query: greeting })
         expect(body).toEqual(greeted)
-      }).pipe(Effect.provide(Layer.provideMerge(strict, NodeHttpServer.layerTest)))
+      }).pipe(server)
     })
+  })
+
+  // `fetch` cannot send these. The README says that they get through, so that nobody trusts the strict configuration too much.
+  it.effect.each(["*graphql", "/graphql#a"])("still gets requests for %s with the strict configuration", (target) => {
+    const { server } = strictEndpoint()
+    return Effect.gen(function*() {
+      const { response } = yield* open(written({ query: greeting }).replace("/graphql", target))
+      expect(yield* response).toMatch(/^HTTP\/1\.1 200 [^]*{"data":{"greeting":"hello"}}$/)
+    }).pipe(Effect.scoped, server)
   })
 })
