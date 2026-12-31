@@ -126,6 +126,8 @@ const operation = yield* Gql.prepare(compiled, "query ($id: ID!) { user(id: $id)
 const result = yield* Gql.execute(compiled, { operation, variables: { id: "1" } })
 ```
 
+After 0.1.0-beta.0, `operation.type` says whether it is a `"query"`, a `"mutation"` or a `"subscription"`. The first two are for `execute`, and the last one is for [`subscribe`](#subscriptions).
+
 ## Limits
 
 `compile` takes options for what one request may cost. These are the defaults:
@@ -381,7 +383,7 @@ The root fields of a mutation run one after the other, in the order of the docum
 
 **Nothing undoes the writes of the root fields that ran before.** The library has no transactions: two root fields are two writes, also in one document. When writes belong together, make them one root field, and use a transaction of your database inside its resolver. An interruption, such as a deadline or a client that disconnects, can stop a resolver between two effects. Wrap what has to end in `Effect.uninterruptible`.
 
-A document can have a query and a mutation, and `operationName` picks one. The library runs either of them, so a server that accepts `GET` requests has to refuse mutations there itself.
+A document can have a query and a mutation, and `operationName` picks one. The library runs either of them, so a server of your own that accepts `GET` requests has to refuse mutations there, with the `type` that a [prepared operation](#what-a-document-can-use) has after 0.1.0-beta.0. The [HTTP route](#serve-it-over-http) does that.
 
 ## Batching
 

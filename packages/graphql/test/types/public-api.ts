@@ -760,6 +760,11 @@ accept<Gql.Request>({ document: "{ a }", operationName: null, variables: undefin
 accept<Gql.Request>({ operation: prepared, operationName: "A" })
 // @ts-expect-error Only `prepare` makes an operation.
 accept<Gql.Request>({ operation: {} })
+// @ts-expect-error A type alone is no operation.
+accept<Gql.Request>({ operation: { type: "query" } })
+is<"query" | "mutation" | "subscription">()(prepared.type, true)
+// @ts-expect-error The type of an operation does not change.
+prepared.type = "query"
 // @ts-expect-error A schema has to be compiled first.
 Gql.execute(Gql.schema({ query: {} }), { document: "{ a }" })
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Result, Schema, Stream } from "effect"
 import * as Gql from "../../src/index.ts"
 
 const one = Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1) })
@@ -156,6 +156,34 @@ describe("a document with a subscription", () => {
       expect(yield* Gql.execute(compiled, { document, operationName: "Q" })).toEqual({ data: { one: 1 } })
       expect(calls).toEqual([])
     })
+  })
+
+  it.effect.each([["Q", "query"], ["M", "mutation"], ["S", "subscription"]] as const)("says of the operation %s that it is a %s", ([operationName, type]) =>
+    Effect.gen(function*() {
+      const ticks = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.empty), resolve: () => Effect.succeed(1) })
+      const compiled = yield* Gql.compile(Gql.schema({ query, mutation: { one }, subscription: { ticks } }))
+      const operation = yield* Gql.prepare(compiled, "query Q { one } mutation M { one } subscription S { ticks }", operationName)
+      expect(operation.type).toBe(type)
+    }))
+
+  it.effect("is not run by `execute` when a copy of its operation says that it is a query", () => {
+    const { calls, schema } = counting()
+    return Effect.gen(function*() {
+      const compiled = yield* Gql.compile(schema)
+      const operation = yield* Gql.prepare(compiled, "subscription { ticks }")
+      expect(yield* Gql.execute(compiled, { operation: { ...operation, type: "query" } })).toMatchObject({ errors: [{ message: "Subscriptions are not available here" }] })
+      expect(calls).toEqual([])
+    })
+  })
+
+  it.effect("is the only one that `subscribe` runs, also when a copy of a query says that it is a subscription", () => {
+    const { calls, schema } = counting()
+    return Effect.gen(function*() {
+      const compiled = yield* Gql.compile(schema)
+      const operation = yield* Gql.prepare(compiled, "{ one }")
+      expect(yield* Gql.subscribe(compiled, { operation: { ...operation, type: "subscription" } })).toMatchObject(Result.fail({ errors: [{ message: "Only subscriptions are available here" }] }))
+      expect(calls).toEqual([])
+    }).pipe(Effect.scoped)
   })
 
   it.effect("is not run by `execute`, not even in part", () => {
