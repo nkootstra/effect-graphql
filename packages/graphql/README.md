@@ -314,6 +314,26 @@ The last column says who decides that: the specification with a *must* or a *sho
 - **Caches** store no result: it has `Cache-Control: no-store`, because a cache cannot see that an answer depends on the viewer. It also has `Vary: Accept`. The response to `OPTIONS` has neither, and your services decide about their own responses. For answers that everyone may have, replace the header in a middleware around the route, and only when the status is 200.
 - **Limits of the server** come before the route. Node itself answers 431 when the headers and the URL together are over 16 KiB, so use `POST` for a long query.
 
+### Errors in clients
+
+A client decides itself what your code gets when a response has errors. These did the same with the status 294 as with 200:
+
+| Client | `data` and `errors`, 294 | A refused request, 422 |
+|---|---|---|
+| Apollo Client 4.3.12, `errorPolicy: "none"`, its default | Rejects. The data is in `error.data` | Rejects with the errors |
+| The same, `"all"` | Gives both | Gives the errors |
+| The same, `"ignore"` | Gives the data and hides the errors | Gives neither data nor an error |
+| `@urql/core` 6.0.4 | Gives both | Gives the errors |
+| `graphql-request` 7.4.0, `errorPolicy: "none"`, its default | Throws. The data is in `error.response.data` | Throws |
+| The same, `"all"` | `rawRequest` gives both | Throws |
+| The same, `"ignore"` | Gives the data and hides the errors | Throws |
+
+- **To show partial data,** choose `"all"` in Apollo Client and `graphql-request`. The path of each error says which null it explains.
+- **`partialSuccessStatus: 200`** is for other clients and for proxies that treat 294 as a failure. It changes nothing for these three.
+- **`@urql/core` sends queries with `GET`** by default, so their variables are in the URL. Set `preferGetMethod: false` to keep them out of it. [Hiding them](#observe-requests) is only for your traces, and not for the logs of a proxy.
+
+These are results of `client.query` in the first two, and of `request` and `rawRequest` in the last one, with the `fetch` of Node 22. The hook `useQuery` of Apollo Client gives the error in its result instead.
+
 ## Observe requests
 
 The library uses the spans, metrics and logs of Effect. Your application chooses the exporter, for example `OtlpTracer` and `OtlpMetrics` of `effect/observability`. Without one, nothing leaves the process.
