@@ -1,4 +1,4 @@
-import { Cache, Context, Effect, Exit, Request, RequestResolver, Schema } from "effect"
+import { Cache, Context, Effect, Exit, Request, RequestResolver, Schema, type Scope, Stream } from "effect"
 import * as Gql from "../../src/index.ts"
 
 // Each `@ts-expect-error` below has a neighbor that compiles and differs only
@@ -86,6 +86,65 @@ Gql.schema({
     })
   }
 })
+
+// ---------------------------------------------------------------------------
+// Subscriptions
+// ---------------------------------------------------------------------------
+
+class Topics extends Context.Service<Topics, { readonly names: Stream.Stream<{ readonly id: string }, NotFound> }>()("test/Topics") {}
+class Pool extends Context.Service<Pool, { readonly lease: Effect.Effect<number, Denied, Scope.Scope> }>()("test/Pool") {}
+
+// The services of the source, of its stream, of the resolver and of the output all count. The library provides the scope.
+const changed = Gql.subscription({
+  args: { room: Gql.nonNull(Gql.ID), first: Gql.Int },
+  output: UserType,
+  subscribe: (args) => {
+    is<{ readonly room: string; readonly first?: number | null }>()(args, true)
+    return Effect.map(Pool.use(({ lease }) => lease), () => Stream.unwrap(Topics.use(({ names }) => Effect.succeed(names))))
+  },
+  resolve: (event, { room }) => {
+    is<{ readonly id: string }>()(event, true)
+    is<string>()(room, true)
+    return Users.use(() => Effect.succeed(null))
+  },
+  errors: (error) => {
+    is<NotFound | Denied>()(error, true)
+    return { message: error.message }
+  }
+})
+is<Gql.SubscriptionField<Topics | Pool | Users | Audit>>()(changed, true)
+is<Gql.SchemaDefinition<Topics | Pool | Users | Audit>>()(Gql.schema({ query: { stub }, subscription: { changed } }), true)
+// @ts-expect-error `Topics` is missing.
+accept<Gql.SchemaDefinition<Pool | Users | Audit>>(Gql.schema({ query: { stub }, subscription: { changed } }))
+
+const quiet = Gql.subscription({ output: Gql.String, subscribe: () => Effect.succeed(Stream.succeed("a")), resolve: (event) => Effect.succeed(event) })
+is<Gql.SubscriptionField>()(quiet, true)
+is<Gql.SchemaDefinition<never>>()(Gql.schema({ query: { stub }, subscription: { quiet } }), true)
+
+// Each of the three can fail, and then `errors` says what clients learn.
+const failing = Effect.fail(new NotFound({ id: "1" }))
+// @ts-expect-error The source cannot always be created.
+Gql.subscription({ output: Gql.String, subscribe: () => Effect.as(failing, Stream.succeed("a")), resolve: (event) => Effect.succeed(event) })
+// @ts-expect-error The source can fail later.
+Gql.subscription({ output: Gql.String, subscribe: () => Effect.succeed(Stream.fromEffect(failing)), resolve: () => Effect.succeed("a") })
+// @ts-expect-error The resolver can fail.
+Gql.subscription({ output: Gql.String, subscribe: () => Effect.succeed(Stream.succeed("a")), resolve: () => failing })
+Gql.subscription({ output: Gql.String, subscribe: () => Effect.succeed(Stream.succeed("a")), resolve: () => failing, errors: Gql.mask })
+// A source that is never there needs no services either.
+is<Gql.SubscriptionField>()(Gql.subscription({ output: Gql.String, subscribe: () => failing, resolve: () => Effect.succeed("a"), errors: Gql.mask }), true)
+
+// @ts-expect-error The value does not fit the output.
+Gql.subscription({ output: Gql.String, subscribe: () => Effect.succeed(Stream.succeed(1)), resolve: (event) => Effect.succeed(event) })
+// @ts-expect-error A null is not allowed.
+Gql.subscription({ output: Gql.nonNull(Gql.String), subscribe: () => Effect.succeed(Stream.succeed(null)), resolve: (event) => Effect.succeed(event) })
+// @ts-expect-error A field has no source of events.
+Gql.schema({ query: { stub }, subscription: { stub } })
+// @ts-expect-error A subscription is not a field of a query.
+Gql.schema({ query: { quiet } })
+// @ts-expect-error A subscription is not a field of a mutation.
+Gql.schema({ query: { stub }, mutation: { quiet } })
+// @ts-expect-error A subscription is not a field of an object.
+Gql.object("Holder", User, { quiet })
 
 Gql.field({
   output: Gql.String,

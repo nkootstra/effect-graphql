@@ -74,7 +74,7 @@ export type ValueOfArgument<T> = Decoded<T>
 /** What clients learn about a declared error: what a function makes of it, or nothing with `mask`. */
 export type ErrorPolicy<E> = typeof mask | ((error: E) => PublicError)
 
-const readArguments = (args: Arguments = {}): SignatureDefinition<never>["args"] =>
+export const readArguments = (args: Arguments = {}): SignatureDefinition<never>["args"] =>
   new Map(declaredIn(args))
 
 /**

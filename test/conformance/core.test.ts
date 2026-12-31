@@ -53,6 +53,10 @@ describe("native engine: rejected cases", () => {
 
 // The engine stops when a resolver of a refused document ran.
 describe("native engine: cases that need a feature it does not have", () => {
+  it("are the only ones that it refuses", () => {
+    expect(Object.keys(native.refused ?? {}).toSorted()).toEqual([...isOutside].toSorted())
+  })
+
   it.each(outside.map((item) => [item.case, item.needs] as const))("%s", (id, needs) => {
     expect(native.outcomes[id]).toBeUndefined()
     expect(isRefusedAs(needs, native.refused?.[id]), native.refused?.[id] ?? "it was not refused").toBe(true)

@@ -1,10 +1,11 @@
 import { Effect, Schema } from "effect"
 import type { Field, RecordServices } from "./Field.ts"
 import { type Annotations, annotationsOf, type DirectiveType } from "./Directive.ts"
-import { definition, type ObjectDefinition, type RootsDefinition, settings } from "./internal/definition.ts"
+import { definition, type FieldDeclarations, type ObjectDefinition, type RootsDefinition, settings } from "./internal/definition.ts"
 import { checkOptions, type CompileOptions, type Settings } from "./internal/settings.ts"
 import { makeRegistry, type SchemaPlan } from "./internal/registry.ts"
 import { printSchema } from "./internal/sdl.ts"
+import type { SubscriptionField } from "./Subscription.ts"
 import { declareFields, type ObjectType, type ServicesOf } from "./Type.ts"
 
 export type { CompileOptions }
@@ -21,8 +22,9 @@ export interface CompiledSchema<out R> {
 }
 
 /**
- * Declares a schema by the fields of its query type, and of its mutation type
- * when clients can write. A root field has no parent value.
+ * Declares a schema by the fields of its query type, of its mutation type when
+ * clients can write, and of its subscription type when they can subscribe. A
+ * root field has no parent value.
  *
  * The fields of a query run at the same time. Those of a mutation run one after
  * the other: each is complete, with everything below it, before the next one
@@ -38,31 +40,30 @@ export interface CompiledSchema<out R> {
 export const schema = <
   F extends Readonly<Record<string, Field<unknown, unknown>>>,
   T extends ReadonlyArray<ObjectType<never, unknown>> = [],
-  M extends Readonly<Record<string, Field<unknown, unknown>>> = {}
+  M extends Readonly<Record<string, Field<unknown, unknown>>> = {},
+  S extends Readonly<Record<string, SubscriptionField<unknown>>> = {}
 >(
   options: Annotations<"SCHEMA"> & {
     readonly query: F
     readonly mutation?: M
+    readonly subscription?: S
     readonly types?: T
     readonly directives?: ReadonlyArray<DirectiveType<never>>
   }
-): SchemaDefinition<RecordServices<F> | RecordServices<M> | ServicesOf<T[number]>> => ({
+): SchemaDefinition<RecordServices<F> | RecordServices<M> | RecordServices<S> | ServicesOf<T[number]>> => ({
   [definition]: {
     kind: "Schema",
-    query: rootType("Query", options.query),
-    ...(options.mutation === undefined ? {} : { mutation: rootType("Mutation", options.mutation) }),
+    query: rootType("Query", declareFields(options.query)),
+    ...(options.mutation === undefined ? {} : { mutation: rootType("Mutation", declareFields(options.mutation)) }),
+    // Each field needs only services that the record has, which TypeScript cannot conclude for a generic `S`.
+    ...(options.subscription === undefined ? {} : { subscription: rootType("Subscription", options.subscription as FieldDeclarations<RecordServices<S>>) }),
     types: ((options.types ?? []) as ReadonlyArray<ObjectType<never, ServicesOf<T[number]>>>).map((type) => type?.[definition]),
     directives: (options.directives ?? []).map((directive) => directive?.[definition]),
     ...annotationsOf(options)
   }
 })
 
-const rootType = <F extends Readonly<Record<string, Field<unknown, unknown>>>>(name: string, fields: F): ObjectDefinition<RecordServices<F>> => ({
-  kind: "Object",
-  name,
-  interfaces: [],
-  fields: () => declareFields(fields)
-})
+const rootType = <R>(name: string, fields: FieldDeclarations<R>): ObjectDefinition<R> => ({ kind: "Object", name, interfaces: [], fields: () => fields })
 
 /** The schema cannot be used. `diagnostics` has every problem, except those inside a second type with a name that is taken. */
 export class InvalidSchemaError extends Schema.TaggedError<InvalidSchemaError>()("InvalidSchemaError", {

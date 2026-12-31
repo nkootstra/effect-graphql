@@ -14,7 +14,7 @@
     { "id": "schema-coordinates", "title": "Schema coordinates", "milestone": "not planned", "status": "unimplemented" },
     { "id": "mutations", "title": "Mutations", "milestone": "writes and batching", "status": "supported" },
     { "id": "http", "title": "GraphQL over HTTP", "milestone": "first beta", "status": "supported" },
-    { "id": "subscriptions", "title": "Subscriptions", "milestone": "after the first beta", "status": "unimplemented" }
+    { "id": "subscriptions", "title": "Subscriptions", "milestone": "after the first beta", "status": "partial" }
   ],
   "rules": [
     { "id": "core/Language.Source-Text", "section": "2.1", "capability": "language", "applies": true, "cases": [ "language.source.unicode" ] },
@@ -106,7 +106,7 @@
     { "id": "core/Anonymous-Operation-Definitions", "section": "5.2.3", "capability": "validation", "applies": false, "reason": "Only a heading. The sections below it have the requirements.", "cases": [] },
     { "id": "core/Lone-Anonymous-Operation", "section": "5.2.3.1", "capability": "validation", "applies": true, "cases": [ "validation.operation.anonymousWithOther", "validation.operation.loneAnonymous" ] },
     { "id": "core/Subscription-Operation-Definitions", "section": "5.2.4", "capability": "subscriptions", "applies": false, "reason": "Only a heading. The sections below it have the requirements.", "cases": [] },
-    { "id": "core/Single-Root-Field", "section": "5.2.4.1", "capability": "subscriptions", "applies": true, "cases": [ "validation.subscription.emptyRoot" ] },
+    { "id": "core/Single-Root-Field", "section": "5.2.4.1", "capability": "subscriptions", "applies": true, "cases": [ "validation.subscription.emptyRoot", "validation.subscription.twoFields", "validation.subscription.twoAliases", "validation.subscription.twoFieldsInFragment", "validation.subscription.fieldBesideFragment", "validation.subscription.secondOperation", "validation.subscription.typename", "validation.subscription.typenameAlias", "validation.subscription.skipOnField", "validation.subscription.includeOnField", "validation.subscription.includeOnInlineFragment", "validation.subscription.skipOnSpread", "validation.subscription.skipInFragment", "validation.subscription.oneKeyTwice", "validation.subscription.fragmentTwice", "validation.subscription.conditionBelow", "validation.subscription.manyOperations" ] },
     { "id": "core/Validation.Fields", "section": "5.3", "capability": "validation", "applies": false, "reason": "Only a heading. The sections below it have the requirements.", "cases": [] },
     { "id": "core/Field-Selections", "section": "5.3.1", "capability": "validation", "applies": true, "cases": [ "validation.field.unknown", "validation.fragment.unknownField", "validation.abstract.interfaceField", "validation.abstract.unionField", "validation.field.known", "validation.mutation.queryField" ] },
     { "id": "core/Field-Selection-Merging", "section": "5.3.2", "capability": "validation", "applies": true, "cases": [ "validation.merge.differentFields", "validation.merge.differentArguments", "validation.merge.nestedConflict", "validation.merge.fragmentConflict", "execution.abstract.sameKeyOtherFields", "validation.merge.sameObject", "validation.merge.interfaceAndObject", "validation.merge.differentTypes", "validation.merge.differentNullability", "validation.merge.listAndItem", "validation.merge.objectAndLeaf", "validation.merge.differentTypesBelow", "validation.merge.laterPair", "validation.mutation.conflict" ] },
@@ -194,9 +194,7 @@
     { "id": "http/Status-Codes", "section": "5.4", "capability": "http", "applies": true, "cases": [ "http.status.nullData", "http.status.batch", "http.status.partialData", "http.status.malformedJson", "http.status.malformedRequest", "http.status.syntaxError", "http.status.validationError", "http.body.tooLarge", "http.method.unsupported", "http.status.ambiguousOperation", "http.status.variableCoercion", "http.status.ambiguousQuery", "http.status.unknownOperation", "http.status.variableType", "http.status.invalidUtf8", "http.method.delete" ] },
     { "id": "http/Examples", "section": "5.4.1", "capability": "http", "applies": false, "reason": "Examples are not normative. This one mentions 200 for partial data, where section 5.4 recommends 294 and the cases follow that.", "cases": [] }
   ],
-  "outside": [
-    { "case": "validation.subscription.emptyRoot", "needs": "The schema needs subscriptions" }
-  ],
+  "outside": [],
   "retired": [
     { "id": "core/Documents", "reason": "Only a heading. The sections below it have the requirements." },
     { "id": "core/Validation.Operations", "reason": "Only a heading. The sections below it have the requirements." },

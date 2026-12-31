@@ -14,7 +14,7 @@ const batchSize = Metric.histogram("graphql_batch_size", {
   boundaries: Metric.exponentialBoundaries({ start: 1, factor: 2, count: 12 })
 })
 
-export const countRefused = (reason: InvalidRequestError["phase"] | "variables" | "work"): Effect.Effect<void> =>
+export const countRefused = (reason: InvalidRequestError["phase"] | "operation" | "variables" | "work"): Effect.Effect<void> =>
   Metric.update(Metric.withAttributes(refused, { reason }), 1)
 
 export const recordBatch = (size: number): Effect.Effect<void> => Metric.update(batchSize, size)

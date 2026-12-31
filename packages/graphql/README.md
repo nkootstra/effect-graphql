@@ -109,7 +109,7 @@ To answer requests of clients, [serve it over HTTP](#serve-it-over-http). The re
 
 | Supported | Not supported yet |
 |---|---|
-| Queries and mutations with names, more than one operation in a document, aliases | Subscriptions |
+| Queries and mutations with names, more than one operation in a document, aliases | Subscriptions. After 0.1.0-beta.0 a schema can declare them, but nothing runs them yet |
 | Arguments with literals, lists, input objects and variables, and defaults of all of these | |
 | Objects, interfaces, unions, lists, enums, the five built-in scalars and your own | |
 | Merging of fields with the same response key, fragments, and `__typename` | |
@@ -290,6 +290,7 @@ The last column says who decides that: the specification with a *must* or a *sho
 | `GET` with a query in the parameters of the URL | As for `POST` | Library: `GET` is optional |
 | `HEAD` | As for `GET`, without the body. It runs the query | HTTP |
 | `GET` or `HEAD` with a mutation | 405 with `Allow: POST` | Must not run. Should for the status |
+| A subscription, in a schema that has these | 422, and nothing runs | Library: the specification has no subscriptions |
 | `OPTIONS` | 204 with `Allow`, and the headers of CORS for `allowedOrigins` | Library |
 | Another method | 405 with `Allow` | Should |
 | A page of another origin that is not in `allowedOrigins` | 403 | Library: a server may refuse any request |
@@ -329,7 +330,7 @@ A field has no span of its own, because a response can have thousands of them. G
 
 - `type` is `query` or `mutation`.
 - `outcome` is `success`, `partial` (data with errors), `failed` (no data left), `stopped` (by `limits.work`), `interrupted` (by a client that left, or a deadline) or `defect`.
-- `reason` is `parse`, `validate`, `select`, `variables` or `work`. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
+- `reason` is `parse`, `validate`, `select`, `variables`, `work` or, after 0.1.0-beta.0, `operation` for a subscription, which `execute` and the route do not run. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
 
 No label has a text of the client, not even the name of an operation. A metric keeps every combination of its labels, so a client could fill the memory with those. Spans do have such text: the name of the operation, and in a `GraphQL.prepare` that failed the errors for the client, which name parts of its document.
 

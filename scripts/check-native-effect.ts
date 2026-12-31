@@ -65,9 +65,9 @@ const publicApi: ReadonlyMap<string, ReadonlyArray<string>> = new Map([[join(out
   "ExecutionResult", "Field", "FieldOptions", "FieldServices", "FieldShape", "Float", "ID", "Implemented", "InputObjectType", "InputOutputType", "InputType",
   "Instance", "Int", "InterfaceType", "InvalidRequestError", "InvalidSchemaError", "Literal", "LoaderOptions", "Location", "Named", "NullableArgumentType", "NullableInputOutputType",
   "NullableInputType", "NullableType", "ObjectType", "OutputType", "PreparedOperation", "PublicError", "RecordServices", "Request", "ResponseError", "ResponseMap",
-  "ResponseValue", "ScalarOptions", "ScalarType", "SchemaDefinition", "SchemaLocation", "Signature", "String", "UnionType", "Variables", "annotate", "apply", "as",
+  "ResponseValue", "ScalarOptions", "ScalarType", "SchemaDefinition", "SchemaLocation", "Signature", "String", "SubscriptionField", "UnionType", "Variables", "annotate", "apply", "as",
   "compile", "directive", "enum", "execute", "field", "input", "interface", "list", "loader", "mask", "nonNull", "object", "oneOf", "prepare", "property", "scalar", "schema",
-  "signature", "toSDL", "union", "withDefault"
+  "signature", "subscription", "toSDL", "union", "withDefault"
 ]], [join(output, "http.d.ts"), ["RouteOptions", "route"]]])
 
 const tsc = join(root, "node_modules/.bin/tsc")
