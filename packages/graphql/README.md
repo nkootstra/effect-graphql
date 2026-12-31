@@ -769,6 +769,20 @@ The members of a union and the interfaces of an object type have to be a list th
 
 Write the record in the call, without a spread of a record whose keys TypeScript does not know, and none of this can happen.
 
+### Divide a schema over files
+
+Fields are plain values, so a file can export records of them, and one file puts these together:
+
+```ts
+// users.ts exports `const userFields = { query: { user, users }, mutation: { rename } }`, and posts.ts has `postFields`
+const api = Gql.schema({
+  query: { ...userFields.query, ...postFields.query },
+  mutation: { ...userFields.mutation, ...postFields.mutation }
+})
+```
+
+TypeScript knows the keys of these records, and the schema needs the services of all of them. It does not warn you when two of these fields have the same name: the last one wins, as in every spread.
+
 ### Enums and your own scalars
 
 ```ts
@@ -859,12 +873,15 @@ const user = Gql.field({
 - An argument or a field of an input object is only a type, so `Gql.annotate` adds these to it. Put it around `withDefault`. For the values of an enum, pass `values`: `Gql.enum("Role", { ADMIN: "admin" }, { values: { ADMIN: { deprecated: "Use OWNER" } } })`.
 - A scalar takes `specifiedBy`, the URL of its specification.
 - A client can use a directive of your own at the locations of a query that it is for, such as `FIELD`, when a type uses it or when you list it: `Gql.schema({ query, directives: [Traced] })`. The library checks where you and your clients use it and how it is written, but it does not run it, and it does not check the values that variables have at runtime in its arguments. A variable that is `null` for an argument that cannot be null is therefore no error there. The library also does not check the literal of a scalar of your own that has a variable inside, because nothing reads it.
+- A directive that you apply to a part of your schema is only a note for people and tools. `@owner` above stops nobody, and neither would an `@auth`. [Check in the resolver](#authorization) what a user may see.
 
 ### Introspection
 
 Every client can read the schema with `__schema` and `__type`, as tools such as GraphiQL do. It has what you declare: names, types, descriptions, defaults and deprecations. It has the names of the values of an enum, but not what your code uses for them. It has no other fields of your domain, and no directives that you apply. It is not a place to hide a field: protect data in the resolver.
 
 A query can nest two lists of the schema, such as the fields of the type of each field. A short query can so ask for as many values as the square of the number of fields, and aliases and fragments multiply that. `limits.work` bounds this, as for other responses. Each `includeDeprecated` counts as one value for `inputs`, also when a query leaves it out, so a low limit can make tools fail on a large schema.
+
+Introspection leaves out what is deprecated unless a query asks for it with `includeDeprecated: true`, as the specification says. That also holds for directives in `__schema`, which many tools do not ask for. Such a tool does not know a directive that you deprecate, and can say that a document which uses it is not valid.
 
 A default has to fit in the GraphQL language, in at most 1,000,000 characters. When a scalar of your own has a `literal` function, that has to read the default as the same value. `compile` checks both.
 
@@ -881,3 +898,5 @@ const text = Gql.toSDL(compiled)
 ```
 
 The text has what introspection has about your own types and directives, and also the directives that you apply. It leaves out what every service has. The same declaration always gives the same text, so you can commit it and see in a review what a change means for clients.
+
+When you deprecate a directive or apply one to a directive, the text has that too, as in `directive @traced @deprecated(reason: "Use span") on FIELD`. The September 2026 edition allows it, but some tools have an older parser, which stops there with a syntax error. Try your tools before you do either.
