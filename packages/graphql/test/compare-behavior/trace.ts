@@ -180,6 +180,7 @@ const start = async (input: Case, limits: { readonly work?: number; readonly inp
   const variables = input.variables ?? {}
   const program = input.document.startsWith("subscription")
     ? Effect.scoped(Effect.flatMap(Gql.subscribe(compiled, { operation, variables }), (started) => Result.isSuccess(started) ? Stream.runCollect(started.success) : Effect.succeed([started.failure])))
+    : input.isDirect === true ? Effect.map(Gql.execute(compiled, { operation, variables }), (result) => [result])
     : Effect.forEach([variables, ...(input.together === undefined ? [] : [input.together])], (own) => Gql.execute(compiled, { operation, variables: own }), { concurrency: "unbounded" })
   const run = async (change: Partial<Run> = {}) => {
     const record = makeRecord()
