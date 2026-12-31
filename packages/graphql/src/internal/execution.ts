@@ -13,6 +13,7 @@ import { extensionsOf, logField, toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, emptyRecord } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
+import { encodedAtOnce } from "./scalars.ts"
 import { observeOperation, type Outcome } from "./telemetry.ts"
 import { workOfError, workOfField, workOfLeaf } from "./work.ts"
 
@@ -300,14 +301,18 @@ const run = Effect.fnUntraced(function*<R>(
   ): Effect.Effect<ResponseValue, Propagated, R> => {
     switch (type.kind) {
       case "Scalar":
-      case "Enum":
-        return Effect.matchEffect(type.encode(value), {
+      case "Enum": {
+        const encoded = type.encode(value)
+        const valid = encodedAtOnce(encoded)
+        if (valid !== undefined) return Effect.suspend(() => Effect.as(spend(workOfLeaf(valid)), valid))
+        return Effect.matchEffect(encoded, {
           onFailure: (issue) =>
             logField(fieldOf(position), `A resolver returned a value that is not a valid ${type.name}`, issue).pipe(
               Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
             ),
           onSuccess: (json) => Effect.as(spend(workOfLeaf(json)), json)
         })
+      }
       case "List":
         return Effect.flatMap(
           // Counts to the length, because a value may have its own `keys` or iterator.

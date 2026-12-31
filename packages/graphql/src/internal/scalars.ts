@@ -1,4 +1,4 @@
-import { Array as Arr, Cause, Effect, Equal, Predicate, Schema, SchemaTransformation, String as Text } from "effect"
+import { Array as Arr, Cause, Effect, Equal, Exit, Predicate, Schema, SchemaTransformation, String as Text } from "effect"
 import type { decodesTo, Literal, ScalarDefinition } from "./definition.ts"
 import type { ValueNode } from "./language/ast.ts"
 import { writtenIn } from "./literal.ts"
@@ -61,6 +61,14 @@ const numberOf = (literal: Literal | ValueNode, accepts: (value: number) => bool
 const IntScalar = builtIn("Int", Int32, (literal) => literal.kind === "Int" ? numberOf(literal, isInt32) : undefined)
 const FloatScalar = builtIn("Float", Schema.Finite, (literal) => numberOf(literal, isFinite))
 const BooleanScalar = builtIn("Boolean", Schema.Boolean, (literal) => literal.kind === "Boolean" ? literal.value : undefined)
+
+/**
+ * The encoded value when `encode` gave it at once, so that nothing has to run,
+ * and undefined otherwise. A valid value of a built-in scalar or an enum is
+ * there at once, and one of a scalar of the application never is.
+ */
+export const encodedAtOnce = (encoded: Effect.Effect<Schema.Json, unknown>): Schema.Json | undefined =>
+  Exit.isExit(encoded) && Exit.isSuccess(encoded) ? encoded.value as Schema.Json : undefined
 
 /** The scalars that every schema has, also when none of its fields uses them. */
 export const builtInScalars: ReadonlyMap<string, ScalarDefinition> = new Map(
