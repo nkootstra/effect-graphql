@@ -1,6 +1,6 @@
 {
   "name": "@nkootstra/effect-graphql",
-  "version": "0.0.0",
+  "version": "0.1.0-beta.0",
   "description": "A type-safe GraphQL engine built natively on Effect v4",
   "keywords": [
     "effect",
