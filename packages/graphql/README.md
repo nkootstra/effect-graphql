@@ -546,15 +546,16 @@ const program = Effect.gen(function*() {
 - **A failure** is the response for a client whose subscription does not start: the document is not valid, a variable does not fit, or the source cannot be created.
 - **A success** is a stream with one result for each event. Nothing of the source is missed in between, because it exists before `subscribe` returns.
 
-Each event runs as an operation of its own, with its own limits, errors and services. An error in a resolver is in the result of that event, with `data` as for a query, and the next event still comes.
+Each event runs as an operation of its own, with its own limits, errors and services. The variables are decoded once, when the subscription starts. Each event gets a copy of their arrays and plain objects, but an instance of a class that a codec made is the same for all events, so do not change it. An error in a resolver is in the result of that event, with `data` as for a query, and the next event still comes.
 
 | How it ends | What the stream does | What clients may learn |
 |---|---|---|
 | The source ends | It ends | |
 | The source fails | It fails with a `SubscriptionError`, after the results that came before | `errors` of that error, which your policy or `mask` made |
 | You take no more results, or interrupt it | It stops, and so does the event that runs | |
+| The scope closes | It is interrupted, and so is the event that runs | |
 
-In each case the source is released once, after the event that runs. The stream runs once, and only while the scope is open. When the scope closes first, the source is released then. To subscribe again, call `subscribe` again.
+In each case the source is released once, after the event that runs. The stream runs once, and only while the scope is open. Closing the scope waits for the event that runs, so a resolver or a layer of the event may not close it and wait for that. To end the subscription from there, let the layer in `services` fail. To subscribe again, call `subscribe` again.
 
 **A slow consumer slows down the source.** The library asks for the next event when you take the next result, and keeps none in between. Some sources cannot wait, such as a `PubSub.unbounded`, whose events then stay in memory for each slow subscriber. Bound them where you make them, with `PubSub.sliding` or `PubSub.dropping`, or on the stream, with `Stream.buffer({ capacity: 16, strategy: "sliding" })`.
 

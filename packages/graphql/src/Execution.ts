@@ -1,4 +1,4 @@
-import { Effect, Result, Schema } from "effect"
+import { Effect, identity, Result, Schema } from "effect"
 import { definition, settings } from "./internal/definition.ts"
 import { execute as run, type ExecutionResult, type RequestError } from "./internal/execution.ts"
 import { quote } from "./internal/fragments.ts"
@@ -7,6 +7,7 @@ import { parseDocument } from "./internal/language/parser.ts"
 import { makeLocator } from "./internal/language/source.ts"
 import type { Location, Operation } from "./internal/operation.ts"
 import type { InputBudget } from "./internal/coercion.ts"
+import type { VariableValues } from "./internal/literal.ts"
 import { decodeVariables, type OperationPlan, planOperation } from "./internal/plan.ts"
 import { countRefused } from "./internal/telemetry.ts"
 import { validate, validateLiterals } from "./internal/validation.ts"
@@ -127,12 +128,15 @@ export const refuseType = Effect.fnUntraced(function*(operation: PreparedOperati
   return Result.fail([{ message, locations: [locate(offset)] }])
 })
 
-/** Decodes the variables of an operation and estimates its work. What it decodes belongs to one run of the operation. */
+/**
+ * Decodes the variables of an operation and estimates its work. What it gives makes the operation for a run. Runs that
+ * should not see what another changes in a variable give a `copy`.
+ */
 export const bind = Effect.fnUntraced(function*<R>(
   schema: CompiledSchema<R>,
   operation: PreparedOperation,
   variables: Variables | null | undefined
-): Effect.fn.Return<Checked<BoundOperation>> {
+): Effect.fn.Return<Checked<(copy?: (values: VariableValues) => VariableValues) => BoundOperation>> {
   const plan = operation[definition]
   if (plan.schema !== schema) return yield* Effect.die(new Error("The operation was prepared for another schema"))
 
@@ -153,7 +157,11 @@ export const bind = Effect.fnUntraced(function*<R>(
     const message = `The operation can need more work than the limit of ${limits.work}, if each list has ${limits.listSize} items`
     return Result.fail([{ message, locations: [plan.locate(plan.offset)] }])
   }
-  return Result.succeed({ type: plan.type, name: plan.name, selections: plan.bind(values, budget), inputs: budget })
+  return Result.succeed((copy = identity) => {
+    // Each run has the values that decoding left.
+    const inputs = { ...budget }
+    return { type: plan.type, name: plan.name, selections: plan.bind(copy(values), inputs), inputs }
+  })
 })
 
 /** Runs an operation that is checked, for an event when it is a subscription. */
@@ -173,7 +181,7 @@ export const admit = Effect.fnUntraced(function*<R>(
   variables: Variables | null | undefined
 ): Effect.fn.Return<Checked<Effect.Effect<ExecutionResult, never, R>>> {
   if (operation[definition].type === "subscription") return yield* refuseType(operation, "Subscriptions are not available here")
-  return Result.map(yield* bind(schema, operation, variables), (bound) => runBound(schema, bound))
+  return Result.map(yield* bind(schema, operation, variables), (makeOperation) => runBound(schema, makeOperation()))
 })
 
 /**

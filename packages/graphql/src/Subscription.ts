@@ -1,4 +1,4 @@
-import { Duration, Effect, Exit, identity, Layer, Result, Schema, Scope, Stream } from "effect"
+import { Duration, Effect, Exit, Fiber, identity, Layer, Result, Schema, Scope, Stream } from "effect"
 import { annotationsOf, type DeprecableAnnotations } from "./Directive.ts"
 import { bind, type Checked, type ExecutionResult, readRequest, refuseType, type Request, runBound, type Variables } from "./Execution.ts"
 import { type Arguments, type DecodedArguments, type ErrorPolicy, mask, readArguments } from "./Field.ts"
@@ -6,6 +6,7 @@ import { definition, type SubscriptionDefinition } from "./internal/definition.t
 import { createSource } from "./internal/execution.ts"
 import { toPublicError } from "./internal/failure.ts"
 import { buildServices, runInTime } from "./internal/lifetime.ts"
+import type { VariableValues } from "./internal/literal.ts"
 import { copyJson } from "./internal/scalars.ts"
 import type { CompiledSchema } from "./Schema.ts"
 import type { OutputType } from "./Type.ts"
@@ -102,8 +103,24 @@ export interface SubscribeOptions<Services = never, E = never, Needs = never> {
   readonly timeout?: Duration.Input | undefined
 }
 
-/** It leaves alone what is not JSON, which only a program can give. */
-const copyVariables = (variables: Request["variables"]) => copyJson(variables, identity) as Variables
+/** It leaves alone what is not JSON, such as an instance of a class that a codec made. */
+const copyValue = (value: unknown) => copyJson(value, identity)
+
+const copyValues = (values: VariableValues): VariableValues =>
+  new Map(Array.from(values, ([name, { decoded, size, source }]) => [
+    name,
+    { decoded: copyValue(decoded), size, source: source.kind === "Variable" ? { ...source, value: copyValue(source.value) } : source }
+  ]))
+
+/**
+ * Runs an effect that ends with a scope. Closing the scope interrupts it, and
+ * waits for that. Whoever waits for the effect is then interrupted too.
+ */
+const runIn = <A, E, R>(effect: Effect.Effect<A, E, R>, scope: Scope.Scope): Effect.Effect<A, E, R> =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.flatMap(Effect.forkIn(effect, scope), (fiber) =>
+      Effect.onInterrupt(restore(Fiber.join(fiber)), () => Fiber.interrupt(fiber)))
+  )
 
 /**
  * Subscribes to the events that a client asks for. The success is a failed
@@ -111,8 +128,9 @@ const copyVariables = (variables: Request["variables"]) => copyJson(variables, i
  * start, and otherwise a stream with one result for each event.
  *
  * The source is created once, before this returns. It is released when the
- * stream ends, for whatever reason, or else when the scope closes. So the
- * stream can only run once, while the scope is open.
+ * stream ends, for whatever reason, or when the scope closes, which interrupts
+ * a stream that still runs. So the stream can only run once, while the scope is
+ * open.
  *
  * Each event runs as an operation of its own, with its own limits. An error of
  * one event is in its result, and the stream goes on. It asks the source for
@@ -135,19 +153,20 @@ export const subscribe = Effect.fn("GraphQL.subscribe")(function*<R, Services = 
   if (Result.isFailure(prepared)) return Result.fail({ errors: prepared.failure })
   const operation = prepared.success
   if (operation[definition].type !== "subscription") return Result.mapError(yield* refuseType(operation, "Only subscriptions are available here"), (errors) => ({ errors }))
-  // The codec of a custom scalar can return a part of a variable itself. A resolver that changes it may not change it for
-  // the next event, and neither may the application, so each run gets a copy of what the client sent.
-  const variables = copyVariables(request.variables)
-  const bindCopy = Effect.suspend(() => bind(schema, operation, copyVariables(variables)))
-  const bound = yield* bindCopy
+  // The variables are decoded once, so all events have the same values. A resolver that changes one may not change it for
+  // the next event, and neither may the application, so each run gets a copy. The codec of a custom scalar can return a
+  // part of a variable itself, which is why this decodes a copy too.
+  const bound = yield* bind(schema, operation, copyValue(request.variables) as Variables | null | undefined)
   if (Result.isFailure(bound)) return Result.fail({ errors: bound.failure })
+  const makeOperation = () => bound.success(copyValues)
 
   const timeout = Duration.fromInputUnsafe(options.timeout ?? Duration.infinity)
   // Without the option there are no `Services`, and this layer has none.
   const services = options.services ?? (Layer.empty as unknown as Layer.Layer<Services, E, Needs>)
   const scope = yield* Scope.fork(yield* Effect.scope)
+  const start = makeOperation()
   const created = yield* Effect.flatMap(buildServices(services), (context) =>
-    createSource(schema, bound.success, bound.success.inputs).pipe(Effect.map(Result.map(Stream.provideContext(context))), Effect.provideContext(context))).pipe(
+    createSource(schema, start, start.inputs).pipe(Effect.map(Result.map(Stream.provideContext(context))), Effect.provideContext(context))).pipe(
     Effect.timeoutOrElse({
       duration: timeout,
       orElse: () => Effect.succeed<Checked<never>>(Result.fail([{ message: `The subscription did not start, because that took longer than ${Duration.format(timeout)}` }]))
@@ -157,28 +176,26 @@ export const subscribe = Effect.fn("GraphQL.subscribe")(function*<R, Services = 
     Effect.onExit((exit) => Exit.isSuccess(exit) && Result.isSuccess(exit.value) ? Effect.void : Scope.close(scope, exit))
   )
   if (Result.isFailure(created)) return Result.fail({ errors: created.failure })
-  const events = created.success
+
+  const runEvent = (event: unknown) =>
+    Effect.scoped(runInTime("subscription", Effect.flatMap(buildServices(services), (context) =>
+      Effect.provideContext(runBound(schema, { ...makeOperation(), event }), context)), timeout))
+  const results = created.success.pipe(
+    Stream.mapError((error) => new SubscriptionError({ errors: [error] })),
+    Stream.mapEffect(runEvent)
+  )
 
   let isReady = true
   yield* Scope.addFinalizer(scope, Effect.sync(() => {
     isReady = false
   }))
-  const source = Stream.unwrap(Effect.gen(function*() {
+  return Result.succeed(Stream.unwrap(Effect.gen(function*() {
     if (!isReady) return yield* Effect.die(new Error("The stream of a subscription can run once, while the scope of `subscribe` is open"))
     isReady = false
-    // What the source acquires while it runs is added later, and therefore released before this.
     yield* Effect.addFinalizer((exit) => Scope.close(scope, exit))
-    return events
-  }))
-  const runEvent = (event: unknown) =>
-    Effect.scoped(runInTime("subscription", Effect.gen(function*() {
-      const context = yield* buildServices(services)
-      const again = yield* bindCopy
-      if (Result.isFailure(again)) return { errors: again.failure }
-      return yield* Effect.provideContext(runBound(schema, { ...again.success, event }), context)
-    }), timeout))
-  return Result.succeed(source.pipe(
-    Stream.mapError((error) => new SubscriptionError({ errors: [error] })),
-    Stream.mapEffect(runEvent)
-  ))
+    // What the source acquires while it runs is added to the scope later, and therefore released first.
+    const pull = yield* Scope.provide(Stream.toPull(results), scope)
+    // The scope can close while the stream runs. An event may not go on with a source that is released.
+    return Stream.fromPull(Effect.succeed(runIn(pull, scope)))
+  })))
 })

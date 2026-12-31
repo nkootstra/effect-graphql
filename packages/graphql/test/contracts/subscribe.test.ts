@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Queue, Ref, Request, RequestResolver, Result, Schema, type Scope, Stream } from "effect"
+import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Queue, Ref, Request, RequestResolver, Result, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as Gql from "../../src/index.ts"
 
@@ -292,6 +292,39 @@ describe("an event", () => {
 
       expect(seen).toEqual([`{"given":[1]}`, `{"given":[1]}`, `{"given":[1]}`])
     }).pipe(Effect.scoped))
+
+  it.effect("cannot change a variable inside a literal for the next one", () =>
+    Effect.gen(function*() {
+      const seen: Array<string> = []
+      const ticks = Gql.subscription({
+        args: { any: Gql.scalar("Any", { codec: Schema.Json }) },
+        output: Gql.Int,
+        subscribe: () => Effect.succeed(Stream.make(1, 2)),
+        resolve: (tick, { any }) => Effect.sync(() => {
+          seen.push(JSON.stringify(any))
+          Reflect.set(Reflect.get(any as object, "part") as object, "changed", tick)
+          return tick
+        })
+      })
+      const variables = { part: { given: 1 } }
+      yield* collect(yield* started(Gql.subscribe(yield* compile(ticks), { document: "subscription ($part: Any) { ticks(any: { part: $part }) }", variables })))
+      expect(seen).toEqual([`{"part":{"given":1}}`, `{"part":{"given":1}}`])
+    }).pipe(Effect.scoped))
+
+  it.effect("has the variables that were decoded at the start, also when their codec would now refuse them", () =>
+    Effect.gen(function*() {
+      let decoded = 0
+      const Ticket = Schema.String.check(Schema.makeFilter(() => ++decoded === 1))
+      const ticks = Gql.subscription({
+        args: { ticket: Gql.nonNull(Gql.scalar("Ticket", { codec: Ticket })) },
+        output: Gql.String,
+        subscribe: () => Effect.succeed(Stream.make(1, 2)),
+        resolve: (tick, { ticket }) => Effect.succeed(`${ticket} ${tick}`)
+      })
+      const stream = yield* started(Gql.subscribe(yield* compile(ticks), { document: "subscription ($ticket: Ticket!) { ticks(ticket: $ticket) }", variables: { ticket: "a" } }))
+      expect((yield* collect(stream)).results).toEqual([{ data: { ticks: "a 1" } }, { data: { ticks: "a 2" } }])
+      expect(decoded).toBe(1)
+    }).pipe(Effect.scoped))
 })
 
 describe("the end of a subscription", () => {
@@ -354,6 +387,74 @@ describe("the end of a subscription", () => {
       expect(results).toEqual([])
       expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toEqual(new Error("The stream of a subscription can run once, while the scope of `subscribe` is open"))
       expect(trace.events).toEqual(["source opens", "source closes"])
+    }))
+
+  it.effect("does not come when the consumer interrupts one pull, but the event of that pull ends", () =>
+    Effect.gen(function*() {
+      const trace = makeTrace()
+      const runs = yield* Deferred.make<void>()
+      const ticks = Gql.subscription({
+        output: Gql.Int,
+        subscribe: () => Effect.as(trace.resource("source"), Stream.make(1)),
+        resolve: () => Effect.scoped(Effect.andThen(trace.resource("tick"), Effect.andThen(Deferred.succeed(runs, undefined), Effect.never)))
+      })
+      const pull = yield* Stream.toPull(yield* started(Gql.subscribe(yield* compile(ticks), { document })))
+      const fiber = yield* Effect.forkChild(pull)
+      yield* Deferred.await(runs)
+      yield* Fiber.interrupt(fiber)
+      expect(trace.events).toEqual(["source opens", "tick opens", "tick closes"])
+    }).pipe(Effect.scoped))
+
+  it.effect("comes when the scope closes while an event runs, which is interrupted first", () =>
+    Effect.gen(function*() {
+      const trace = makeTrace()
+      const runs = yield* Deferred.make<void>()
+      const ticks = Gql.subscription({
+        output: Gql.Int,
+        subscribe: () => Effect.as(trace.resource("source"), Stream.unwrap(Effect.as(trace.resource("stream"), Stream.make(1, 2, 3)))),
+        resolve: (tick) =>
+          tick === 1 ? Effect.succeed(tick) : Effect.scoped(Effect.andThen(trace.resource(`tick ${tick}`), Effect.andThen(Deferred.succeed(runs, undefined), Effect.never)))
+      })
+      const scope = yield* Scope.make()
+      const stream = yield* started(Scope.provide(Gql.subscribe(yield* compile(ticks), { document }), scope))
+      const fiber = yield* Effect.forkChild(collect(stream))
+      yield* Deferred.await(runs)
+      yield* Scope.close(scope, Exit.void)
+
+      expect(trace.events).toEqual(["source opens", "stream opens", "tick 2 opens", "tick 2 closes", "stream closes", "source closes"])
+      const { exit, results } = yield* Fiber.join(fiber)
+      expect(values(results)).toEqual([1])
+      expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+      expect(trace.count("source closes")).toBe(1)
+    }))
+
+  it.effect("comes when the scope closes while the stream waits for an event", () =>
+    Effect.gen(function*() {
+      const trace = makeTrace()
+      const waits = yield* Deferred.make<void>()
+      const ticks = Gql.subscription({
+        output: Gql.Int,
+        subscribe: () => Effect.as(trace.resource("source"), Stream.fromEffect(Effect.andThen(Deferred.succeed(waits, undefined), Effect.never))),
+        resolve: () => Effect.succeed(1)
+      })
+      const scope = yield* Scope.make()
+      const stream = yield* started(Scope.provide(Gql.subscribe(yield* compile(ticks), { document }), scope))
+      const fiber = yield* Effect.forkChild(collect(stream))
+      yield* Deferred.await(waits)
+      yield* Scope.close(scope, Exit.void)
+      const { exit } = yield* Fiber.join(fiber)
+      expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+      expect(trace.events).toEqual(["source opens", "source closes"])
+    }))
+
+  it.effect("comes when the consumer closes the scope between two results", () =>
+    Effect.gen(function*() {
+      const { ticks, trace } = counting()
+      const scope = yield* Scope.make()
+      const stream = yield* started(Scope.provide(Gql.subscribe(yield* compile(ticks), { document }), scope))
+      const exit = yield* Effect.exit(Stream.runForEach(stream, () => Scope.close(scope, Exit.void)))
+      expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+      expect(trace.events).toEqual(["source opens", "stream opens", "tick 1", "stream closes", "source closes"])
     }))
 
   it.effect("is final: the stream does not run a second time", () =>
