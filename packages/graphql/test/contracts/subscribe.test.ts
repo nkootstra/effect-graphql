@@ -229,6 +229,42 @@ describe("an event", () => {
       expect(exit).toEqual(Exit.void)
     }).pipe(Effect.scoped))
 
+  it.effect("counts the document again that it reads, so a subscription can go on for any time", () =>
+    Effect.gen(function*() {
+      const Row = Gql.object("Row", Schema.Struct({ id: Schema.String }), { id: Gql.property("id", Gql.ID) })
+      const rows = Gql.subscription({
+        output: Gql.list(Row),
+        subscribe: () => Effect.succeed(Stream.make(3, 4, 3, 3)),
+        resolve: (length) => Effect.succeed(Array.from({ length }, (_, index) => ({ id: `${index}` })))
+      })
+      const many = `subscription { rows { ${"id ".repeat(20)} } }`
+      // The field and 3 items, 20 selections that are read for the first item, and one field for each of the others.
+      const compiled = yield* Gql.compile(Gql.schema({ query, subscription: { rows } }), { limits: { work: 26, listSize: 1 } })
+      const { results } = yield* collect(yield* started(Gql.subscribe(compiled, { document: many })))
+      const three = { data: { rows: [{ id: "0" }, { id: "1" }, { id: "2" }] } }
+      expect(results).toEqual([three, { errors: [{ message: "The operation was stopped, because it needs more work than the limit of 26" }], data: null }, three, three])
+    }).pipe(Effect.scoped))
+
+  it.effect.each([1, 2, 51])("with a list of %i that has a failing property says so, and the next one is complete", (length) =>
+    Effect.gen(function*() {
+      const Row = Gql.object("Row", Schema.Struct({ id: Schema.String }), { id: Gql.property("id", Gql.nonNull(Gql.ID)) })
+      const rowsOf = (event: number) => Array.from({ length }, (_, index) => ({
+        get id() {
+          if (event === 2 && index === length - 1) throw new Error(secret)
+          return `${event}-${index}`
+        }
+      }))
+      const rows = Gql.subscription({ output: Gql.list(Row), subscribe: () => Effect.succeed(Stream.make(1, 2, 3)), resolve: (event) => Effect.succeed(rowsOf(event)) })
+      const compiled = yield* Gql.compile(Gql.schema({ query, subscription: { rows } }))
+      const { results } = yield* collect(yield* started(Gql.subscribe(compiled, { document: "subscription { rows { id } }" })))
+      const complete = (event: number) => Array.from({ length }, (_, index) => ({ id: `${event}-${index}` }))
+      expect(results).toEqual([
+        { data: { rows: complete(1) } },
+        { errors: [{ message: "Internal error", path: ["rows", length - 1, "id"], locations: [{ line: 1, column: 23 }] }], data: { rows: [...complete(2).slice(0, -1), null] } },
+        { data: { rows: complete(3) } }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(quiet)))
+
   it.effect("has a limit of inputs of its own", () =>
     Effect.gen(function*() {
       const sum = Gql.subscription({
