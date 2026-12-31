@@ -1,6 +1,7 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import { describe, expect, it } from "@effect/vitest"
 import { ByteSize, Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Queue, Request, RequestResolver, Schema } from "effect"
-import { HttpRouter, HttpServerRequest, HttpServerRespondable, HttpServerResponse } from "effect/http"
+import { FindMyWay, HttpRouter, HttpServerRequest, HttpServerRespondable, HttpServerResponse } from "effect/http"
 import * as GqlHttp from "../../src/http.ts"
 import * as Gql from "../../src/index.ts"
 import { json, open, send, withServer, written } from "./server.ts"
@@ -587,5 +588,27 @@ describe("the application", () => {
       expect([shared.body, shared.headers["cache-control"]]).toEqual([greeted, "max-age=60"])
       expect([closed.body, closed.headers["cache-control"]]).toEqual([{ data: { me: "ada" } }, "no-store"])
     }).pipe(withServer(routes))
+  })
+
+  describe.each(["/GRAPHQL", "/graphql/", "/%67raphql", "//graphql", "/graphql;a=b"])("that also gets requests for %s", (url) => {
+    it.effect("reaches the route by default", () => {
+      const { server } = endpoint()
+      return Effect.gen(function*() {
+        const { body, status } = yield* send({ query: greeting }, { url })
+        expect([status, body]).toEqual([200, greeted])
+      }).pipe(server)
+    })
+
+    it.effect("does not reach it with the strict configuration of the router", () => {
+      const { calls, schema } = counting()
+      const route = GqlHttp.route(schema, { path: "/graphql" })
+      const strict = HttpRouter.serve(route, { routerConfig: FindMyWay.strictConfig, disableLogger: true, disableListenLog: true })
+      return Effect.gen(function*() {
+        const { status } = yield* send({ query: greeting }, { url })
+        expect([status, calls]).toEqual([404, []])
+        const { body } = yield* send({ query: greeting })
+        expect(body).toEqual(greeted)
+      }).pipe(Effect.provide(Layer.provideMerge(strict, NodeHttpServer.layerTest)))
+    })
   })
 })

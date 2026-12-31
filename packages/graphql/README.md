@@ -236,6 +236,18 @@ const route = GqlHttp.route(api, { path: "/graphql", request: Layer.merge(viewer
 - An error of the layer becomes the response, as an error of any route of Effect does. Give it a `HttpServerRespondable` to choose the status, such as 401. A request that is refused earlier never gets there, so someone who is not signed in can still learn from the errors which fields the schema has. If that may not happen, authenticate in a middleware around the route. A defect gives an empty response with status 500.
 - When a client disconnects, its resolvers are interrupted, and the finalizers of the resolvers and of this layer run. A write that has started is interrupted too, unless it uses `Effect.uninterruptible`.
 
+### Other spellings of the path
+
+The router of Effect does not only match the exact path. By default `/GRAPHQL`, `/graphql/`, `//graphql`, `/%67raphql` and `/graphql;a=b` reach the route of `/graphql` too. If a proxy or a middleware allows or refuses requests by their path, it has to treat all of these as the same path. Or let the router match only the exact path:
+
+```ts
+import { FindMyWay, HttpRouter } from "effect/http"
+
+HttpRouter.serve(route, { routerConfig: FindMyWay.strictConfig })
+```
+
+This configuration applies to every route of that router.
+
 ### Requests from browsers
 
 A page on any website can make the browser of your user send requests to your server, with the cookies of that user. The endpoint refuses these by default:
