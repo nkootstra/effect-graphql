@@ -6,4 +6,4 @@
 
 Each root field of a mutation is complete, with everything below it, before the next one starts. A root field that makes all of `data` null stops the later ones. Nothing undoes the writes that ran before.
 
-Introspection and `toSDL` have the type of the mutation. An existing schema needs no change.
+Introspection and `toSDL` have the type of the mutation.
