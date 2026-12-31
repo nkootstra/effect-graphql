@@ -33,6 +33,13 @@ const endpoint = (options: Partial<GqlHttp.RouteOptions> = {}) => {
   const { calls, schema } = counting()
   return { calls, server: withServer(GqlHttp.route(schema, { path: "/graphql", ...options })) }
 }
+/** The endpoint in an application whose router matches only what it has to. */
+const strictEndpoint = () => {
+  const { calls, schema } = counting()
+  const route = GqlHttp.route(schema, { path: "/graphql" })
+  const served = HttpRouter.serve(route, { routerConfig: FindMyWay.strictConfig, disableLogger: true, disableListenLog: true })
+  return { calls, server: Effect.provide(Layer.provideMerge(served, NodeHttpServer.layerTest)) }
+}
 const get = (parameters: Readonly<Record<string, string>>, method = "GET", headers: Readonly<Record<string, string>> = {}) =>
   send(undefined, { method, headers, url: `/graphql?${new URLSearchParams(parameters).toString()}` })
 
@@ -589,14 +596,6 @@ describe("the application", () => {
       expect([closed.body, closed.headers["cache-control"]]).toEqual([{ data: { me: "ada" } }, "no-store"])
     }).pipe(withServer(routes))
   })
-
-  /** The endpoint in an application whose router matches only what it has to. */
-  const strictEndpoint = () => {
-    const { calls, schema } = counting()
-    const route = GqlHttp.route(schema, { path: "/graphql" })
-    const served = HttpRouter.serve(route, { routerConfig: FindMyWay.strictConfig, disableLogger: true, disableListenLog: true })
-    return { calls, server: Effect.provide(Layer.provideMerge(served, NodeHttpServer.layerTest)) }
-  }
 
   describe.each(["/GRAPHQL", "/graphql/", "/%67raphql", "//graphql", "/graphql;a=b"])("that also gets requests for %s", (url) => {
     it.effect("reaches the route by default", () => {
