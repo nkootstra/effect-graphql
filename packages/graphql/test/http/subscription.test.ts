@@ -392,18 +392,21 @@ describe("the client of graphql-sse", () => {
   it.effect("subscribes again when the longest duration is over", () =>
     Effect.gen(function*() {
       const source = yield* makeSource
-      const retried = yield* Deferred.make<void>()
+      const [starts, retried] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+      const signaling = { ...source, source: Effect.tap(source.source, Deferred.succeed(starts, undefined)) }
       yield* Effect.gen(function*() {
         const client = yield* connect({ retryAttempts: 1, retry: async () => {
           Deferred.doneUnsafe(retried, Effect.void)
         } })
         const reading = yield* Effect.forkChild(all(client, query))
+        // Before this, time that passes would end the request itself, which has a timeout.
+        yield* Deferred.await(starts)
         yield* Effect.raceFirst(Deferred.await(retried), passing("1 minute"))
         yield* Queue.offer(source.queue, 1)
         yield* Queue.end(source.queue)
         expect(yield* Fiber.join(reading)).toEqual([{ data: { ticks: 1 } }])
         expect(source.counts).toMatchObject({ opened: 2 })
-      }).pipe(withServer(GqlHttp.route(schemaOf(source), { path: "/graphql", maxSubscriptionDuration: "1 hour" })))
+      }).pipe(withServer(GqlHttp.route(schemaOf(signaling), { path: "/graphql", maxSubscriptionDuration: "1 hour" })))
     }))
 })
 
