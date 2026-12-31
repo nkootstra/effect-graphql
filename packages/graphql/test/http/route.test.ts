@@ -1,6 +1,7 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
 import { describe, expect, it } from "@effect/vitest"
 import { ByteSize, Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Queue, Request, RequestResolver, Schema } from "effect"
-import { HttpRouter, HttpServerRequest, HttpServerRespondable, HttpServerResponse } from "effect/http"
+import { FindMyWay, HttpRouter, HttpServerRequest, HttpServerRespondable, HttpServerResponse } from "effect/http"
 import * as GqlHttp from "../../src/http.ts"
 import * as Gql from "../../src/index.ts"
 import { json, open, send, withServer, written } from "./server.ts"
@@ -31,6 +32,13 @@ const counting = () => {
 const endpoint = (options: Partial<GqlHttp.RouteOptions> = {}) => {
   const { calls, schema } = counting()
   return { calls, server: withServer(GqlHttp.route(schema, { path: "/graphql", ...options })) }
+}
+/** The endpoint in an application whose router matches only what it has to. */
+const strictEndpoint = () => {
+  const { calls, schema } = counting()
+  const route = GqlHttp.route(schema, { path: "/graphql" })
+  const served = HttpRouter.serve(route, { routerConfig: FindMyWay.strictConfig, disableLogger: true, disableListenLog: true })
+  return { calls, server: Effect.provide(Layer.provideMerge(served, NodeHttpServer.layerTest)) }
 }
 const get = (parameters: Readonly<Record<string, string>>, method = "GET", headers: Readonly<Record<string, string>> = {}) =>
   send(undefined, { method, headers, url: `/graphql?${new URLSearchParams(parameters).toString()}` })
@@ -587,5 +595,34 @@ describe("the application", () => {
       expect([shared.body, shared.headers["cache-control"]]).toEqual([greeted, "max-age=60"])
       expect([closed.body, closed.headers["cache-control"]]).toEqual([{ data: { me: "ada" } }, "no-store"])
     }).pipe(withServer(routes))
+  })
+
+  describe.each(["/GRAPHQL", "/graphql/", "/%67raphql", "//graphql", "/graphql;a=b"])("that also gets requests for %s", (url) => {
+    it.effect("reaches the route by default", () => {
+      const { server } = endpoint()
+      return Effect.gen(function*() {
+        const { body, status } = yield* send({ query: greeting }, { url })
+        expect([status, body]).toEqual([200, greeted])
+      }).pipe(server)
+    })
+
+    it.effect("does not reach it with the strict configuration of the router", () => {
+      const { calls, server } = strictEndpoint()
+      return Effect.gen(function*() {
+        const { status } = yield* send({ query: greeting }, { url })
+        expect([status, calls]).toEqual([404, []])
+        const { body } = yield* send({ query: greeting })
+        expect(body).toEqual(greeted)
+      }).pipe(server)
+    })
+  })
+
+  // `fetch` cannot send these. The README says that they get through, so that nobody trusts the strict configuration too much.
+  it.effect.each(["*graphql", "/graphql#a"])("still gets requests for %s with the strict configuration", (target) => {
+    const { server } = strictEndpoint()
+    return Effect.gen(function*() {
+      const { response } = yield* open(written({ query: greeting }).replace("/graphql", target))
+      expect(yield* response).toMatch(/^HTTP\/1\.1 200 [^]*{"data":{"greeting":"hello"}}$/)
+    }).pipe(Effect.scoped, server)
   })
 })
