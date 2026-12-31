@@ -219,11 +219,26 @@ jobs:
       # The commands in the README of that example, with the packed library and outside the workspace.
       - run: pnpm run check:package example --from "$RUNNER_TEMP/package"
 
+  # Reads of the backend, fibers and memory that are left, and times that are far above what they should be.
+  measurements:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run measure
+
   # The branch ruleset requires this job by name. Every other job must be in
   # `needs` and in the arguments below; test/tooling/workflows.test.ts checks both.
   graphql-conformance:
     if: always()
-    needs: [quality, native-effect, package, effect-contracts, lowest-effect, spec-coverage, core-conformance, reference-parity, http-conformance]
+    needs: [quality, native-effect, package, effect-contracts, lowest-effect, spec-coverage, core-conformance, reference-parity, http-conformance, measurements]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -236,4 +251,4 @@ jobs:
       - name: Require every job to have succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: node scripts/ci/require-success.ts quality native-effect package effect-contracts lowest-effect spec-coverage core-conformance reference-parity http-conformance
+        run: node scripts/ci/require-success.ts quality native-effect package effect-contracts lowest-effect spec-coverage core-conformance reference-parity http-conformance measurements
