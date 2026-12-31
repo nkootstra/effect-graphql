@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import type { Field, RecordServices } from "./Field.ts"
 import { type Annotations, annotationsOf, type DirectiveType } from "./Directive.ts"
-import { definition, type FieldDeclarations, type ObjectDefinition, type RootsDefinition, settings } from "./internal/definition.ts"
+import { definition, type Executes, type FieldDeclarations, marked, type ObjectDefinition, type RootsDefinition, settings } from "./internal/definition.ts"
 import { checkOptions, type CompileOptions, type Settings } from "./internal/settings.ts"
 import { makeRegistry, type SchemaPlan } from "./internal/registry.ts"
 import { printSchema } from "./internal/sdl.ts"
@@ -10,16 +10,25 @@ import { declareFields, type ObjectType, type ServicesOf } from "./Type.ts"
 
 export type { CompileOptions }
 
-/** A schema that is declared, but not checked yet. `R` is the union of the services that its fields need. */
-export interface SchemaDefinition<out R> {
-  readonly [definition]: RootsDefinition<R>
+/**
+ * A schema that is declared, but not checked yet. `R` is the union of the services that its fields need. `Q` has those
+ * that a query or a mutation can need, so it lacks what only the source and the resolver of a subscription use. A type
+ * with only `R` says that a query can need all of them.
+ */
+export interface SchemaDefinition<out R, out Q = R> {
+  readonly [definition]: RootsDefinition<R> & Executes<Q>
 }
 
-/** A valid schema, ready to use for any number of requests. It holds no request and no services. */
-export interface CompiledSchema<out R> {
-  readonly [definition]: SchemaPlan<R>
+/** A valid schema, ready to use for any number of requests. It holds no request and no services. `R` and `Q` are those of `SchemaDefinition`. */
+export interface CompiledSchema<out R, out Q = R> {
+  readonly [definition]: SchemaPlan<R> & Executes<Q>
   readonly [settings]: Settings
 }
+
+/** The services of a field of a subscription that a query can need too. */
+type SharedServices<F> = F extends SubscriptionField<unknown, infer Q> ? Q : never
+/** The services of a record of fields of a subscription that a query can need too. It visits each member of a union, as `RecordServices` does. */
+export type RecordSharedServices<Fields> = Fields extends unknown ? SharedServices<Fields[keyof Fields]> : never
 
 /**
  * Declares a schema by the fields of its query type, of its mutation type when
@@ -50,8 +59,11 @@ export const schema = <
     readonly types?: T
     readonly directives?: ReadonlyArray<DirectiveType<never>>
   }
-): SchemaDefinition<RecordServices<F> | RecordServices<M> | RecordServices<S> | ServicesOf<T[number]>> => ({
-  [definition]: {
+): SchemaDefinition<
+  RecordServices<F> | RecordServices<M> | RecordServices<S> | ServicesOf<T[number]>,
+  RecordServices<F> | RecordServices<M> | RecordSharedServices<S> | ServicesOf<T[number]>
+> => ({
+  [definition]: marked({
     kind: "Schema",
     query: rootType("Query", declareFields(options.query)),
     ...(options.mutation === undefined ? {} : { mutation: rootType("Mutation", declareFields(options.mutation)) }),
@@ -60,7 +72,7 @@ export const schema = <
     types: ((options.types ?? []) as ReadonlyArray<ObjectType<never, ServicesOf<T[number]>>>).map((type) => type?.[definition]),
     directives: (options.directives ?? []).map((directive) => directive?.[definition]),
     ...annotationsOf(options)
-  }
+  })
 })
 
 const rootType = <R>(name: string, fields: FieldDeclarations<R>): ObjectDefinition<R> => ({ kind: "Object", name, interfaces: [], fields: () => fields })
@@ -82,17 +94,17 @@ export class InvalidSchemaError extends Schema.TaggedError<InvalidSchemaError>()
  * Checks a schema and prepares it for requests. Compile once, when the
  * application starts. Later changes to the declaration have no effect.
  */
-export const compile = Effect.fn("GraphQL.compile")(function*<R>(
-  declaration: SchemaDefinition<R>,
+export const compile = Effect.fn("GraphQL.compile")(function*<R, Q = R>(
+  declaration: SchemaDefinition<R, Q>,
   options: CompileOptions = {}
-): Effect.fn.Return<CompiledSchema<R>, InvalidSchemaError> {
+): Effect.fn.Return<CompiledSchema<R, Q>, InvalidSchemaError> {
   const checked = checkOptions(options)
   // An option that is wrong is reported itself, and not each default that does not fit it.
   const largestDefault = checked.diagnostics.length > 0 ? Number.POSITIVE_INFINITY : checked.settings.limits.inputs
   const registry = yield* makeRegistry(declaration[definition], largestDefault)
   const diagnostics = [...registry.diagnostics, ...checked.diagnostics]
   if (diagnostics.length > 0) return yield* new InvalidSchemaError({ diagnostics })
-  return { [definition]: registry.plan, [settings]: checked.settings }
+  return { [definition]: marked(registry.plan), [settings]: checked.settings }
 })
 
 /**

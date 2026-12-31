@@ -112,8 +112,9 @@ const changed = Gql.subscription({
     return { message: error.message }
   }
 })
-is<Gql.SubscriptionField<Topics | Pool | Users | Audit>>()(changed, true)
-is<Gql.SchemaDefinition<Topics | Pool | Users | Audit>>()(Gql.schema({ query: { stub }, subscription: { changed } }), true)
+// A query can also need those of the output, and no others.
+is<Gql.SubscriptionField<Topics | Pool | Users | Audit, Audit>>()(changed, true)
+is<Gql.SchemaDefinition<Topics | Pool | Users | Audit, Audit>>()(Gql.schema({ query: { stub }, subscription: { changed } }), true)
 // @ts-expect-error `Topics` is missing.
 accept<Gql.SchemaDefinition<Pool | Users | Audit>>(Gql.schema({ query: { stub }, subscription: { changed } }))
 
@@ -185,6 +186,83 @@ declare const either: { readonly a: typeof audited } | { readonly b: typeof audi
 is<Gql.SchemaDefinition<Audit>>()(Gql.schema({ query: either }), true)
 is<Gql.ObjectType<User, Audit, "Either">>()(Gql.object("Either", User, either), true)
 is<Gql.ObjectType<User, Audit, "Either">>()(Gql.object("Either", User, () => either), true)
+
+// What only the source and the resolver of a subscription need is no requirement of `execute`. Everything else is.
+const ask = { document: "{ a }" }
+const live = Gql.subscription({
+  output: Gql.String,
+  subscribe: () => Pool.use(({ lease }) => lease).pipe(Effect.as(Stream.unwrap(Topics.use(({ names }) => Effect.succeed(names))))),
+  resolve: ({ id }) => Users.use(() => Effect.succeed(id)),
+  errors: Gql.mask
+})
+const separate = Gql.schema({ query: { audits }, subscription: { live } })
+is<Gql.SchemaDefinition<Topics | Pool | Users | Audit, Audit>>()(separate, true)
+declare const compiledSeparate: Effect.Success<ReturnType<typeof Gql.compile<Topics | Pool | Users | Audit, Audit>>>
+is<Effect.Effect<Gql.CompiledSchema<Topics | Pool | Users | Audit, Audit>, Gql.InvalidSchemaError>>()(Gql.compile(separate), true)
+is<Effect.Effect<Gql.ExecutionResult, never, Audit>>()(Gql.execute(compiledSeparate, ask), true)
+// @ts-expect-error `Audit` is missing.
+accept<Effect.Effect<Gql.ExecutionResult>>(Gql.execute(compiledSeparate, ask))
+// A subscription can read what queries read, so it needs all of them.
+accept<Effect.Effect<unknown, never, Topics | Pool | Users | Audit | Scope.Scope>>(Gql.subscribe(compiledSeparate, ask))
+// @ts-expect-error `Topics` is missing.
+accept<Effect.Effect<unknown, never, Pool | Users | Audit | Scope.Scope>>(Gql.subscribe(compiledSeparate, ask))
+
+// A service that queries or mutations need too stays, also when a subscription needs it.
+is<Gql.SchemaDefinition<Topics | Pool | Users | Audit, Users | Audit>>()(Gql.schema({ query: { user: userField }, subscription: { live } }), true)
+is<Gql.SchemaDefinition<Topics | Pool | Users | Audit, Users | Audit>>()(Gql.schema({ query: { stub }, mutation: { user: userField }, subscription: { live } }), true)
+is<Gql.SchemaDefinition<Topics | Pool | Users | Audit, Audit>>()(Gql.schema({ query: { stub }, types: [UserType], subscription: { live } }), true)
+
+// The type of an interface does not say what the object types behind it need. Here only the subscription names
+// `Noted`, and a query reaches it through `Known`.
+const Known = Gql.interface("Known", { id: Gql.signature({ output: Gql.nonNull(Gql.ID) }) })
+const Noted = Gql.object("Noted", User, { id: Gql.property("id", Gql.nonNull(Gql.ID)), audits }, { implements: [Known] })
+const behind = Gql.schema({
+  query: { known: Gql.field({ output: Known, resolve: () => Effect.succeed(Gql.as(Noted, user)) }) },
+  subscription: { noted: Gql.subscription({ output: Noted, subscribe: () => Topics.use(() => Effect.succeed(Stream.empty)), resolve: () => Effect.succeed(null) }) }
+})
+is<Gql.SchemaDefinition<Topics | Audit, Audit>>()(behind, true)
+
+// A type with one parameter says that a query can need everything, so it never loses a service.
+const stored: Gql.CompiledSchema<Topics | Pool | Users | Audit> = compiledSeparate
+is<Effect.Effect<Gql.ExecutionResult, never, Topics | Pool | Users | Audit>>()(Gql.execute(stored, ask), true)
+const executeAny = <R>(compiled: Gql.CompiledSchema<R>) => Gql.execute(compiled, ask)
+is<Effect.Effect<Gql.ExecutionResult, never, Topics | Pool | Users | Audit>>()(executeAny(compiledSeparate), true)
+const executeOnly = <R, Q>(compiled: Gql.CompiledSchema<R, Q>) => Gql.execute(compiled, ask)
+is<Effect.Effect<Gql.ExecutionResult, never, Audit>>()(executeOnly(compiledSeparate), true)
+const executeDeclared = (schema: Gql.SchemaDefinition<Topics | Pool | Users | Audit>) => Effect.flatMap(Gql.compile(schema), (compiled) => Gql.execute(compiled, ask))
+is<Effect.Effect<Gql.ExecutionResult, Gql.InvalidSchemaError, Topics | Pool | Users | Audit>>()(executeDeclared(separate), true)
+// @ts-expect-error The query needs `Audit`.
+accept<Gql.CompiledSchema<Topics | Pool | Users | Audit, never>>(compiledSeparate)
+// @ts-expect-error A copy needs `Audit` too.
+accept<Gql.CompiledSchema<Topics | Pool | Users | Audit, never>>({ ...compiledSeparate })
+// @ts-expect-error A copy needs `Audit` too.
+accept<Gql.SchemaDefinition<Topics | Pool | Users | Audit, never>>({ ...separate })
+// @ts-expect-error A copy needs `Audit` too.
+accept<Gql.SubscriptionField<Topics | Pool | Users | Audit, never>>({ ...changed })
+// A type that lost keys fits no schema, whether these were its own or those of its definition.
+type Filtered = Pick<typeof compiledSeparate, Extract<keyof typeof compiledSeparate, keyof Gql.OutputType<never>> | Exclude<keyof typeof compiledSeparate, keyof typeof separate>>
+declare const filtered: Filtered
+// @ts-expect-error The query needs `Audit`.
+accept<Gql.CompiledSchema<Topics | Pool | Users | Audit, never>>(filtered)
+type Texts<T> = { readonly [K in keyof T]: Pick<T[K], Extract<keyof T[K], string>> }
+const [texts, declaredTexts, fieldTexts]: [Texts<typeof compiledSeparate>, Texts<typeof separate>, Texts<typeof changed>] = [compiledSeparate, separate, changed]
+// @ts-expect-error The query needs `Audit`.
+accept<Gql.CompiledSchema<Topics | Pool | Users | Audit, never>>(texts)
+// @ts-expect-error The query needs `Audit`.
+accept<Gql.SchemaDefinition<Topics | Pool | Users | Audit, never>>(declaredTexts)
+// @ts-expect-error A query can reach the output, which needs `Audit`.
+accept<Gql.SubscriptionField<Topics | Pool | Users | Audit, never>>(fieldTexts)
+// @ts-expect-error The query needs `Audit`.
+accept<Gql.SchemaDefinition<Topics | Pool | Users | Audit, Users>>(separate)
+// @ts-expect-error The subscription needs `Topics`.
+accept<Gql.CompiledSchema<Pool | Users | Audit>>(compiledSeparate)
+// @ts-expect-error The output of the subscription needs `Audit`, and a query can reach it.
+accept<Gql.SubscriptionField<Topics | Pool | Users | Audit, never>>(changed)
+// An annotation without the second parameter keeps everything too.
+const annotated: Gql.SubscriptionField<Topics | Pool | Users> = live
+is<Gql.SchemaDefinition<Topics | Pool | Users>>()(Gql.schema({ query: { stub }, subscription: { annotated } }), true)
+declare const eitherLive: { readonly a: typeof live } | { readonly b: typeof changed }
+is<Gql.SchemaDefinition<Topics | Pool | Users | Audit, Audit>>()(Gql.schema({ query: { stub }, subscription: eitherLive }), true)
 
 // ---------------------------------------------------------------------------
 // Loaders

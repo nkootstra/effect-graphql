@@ -65,7 +65,7 @@ const publicApi: ReadonlyMap<string, ReadonlyArray<string>> = new Map([[join(out
   "DeprecableAnnotations", "DirectiveArguments", "DirectiveOptions", "DirectiveType", "EnumOptions", "EnumType", "ErrorPolicy", "ExecutableLocation",
   "ExecutionResult", "Field", "FieldOptions", "FieldServices", "FieldShape", "Float", "ID", "Implemented", "InputObjectType", "InputOutputType", "InputType",
   "Instance", "Int", "InterfaceType", "InvalidRequestError", "InvalidSchemaError", "Literal", "LoaderOptions", "Location", "Named", "NullableArgumentType", "NullableInputOutputType",
-  "NullableInputType", "NullableType", "ObjectType", "OutputType", "PreparedOperation", "PublicError", "RecordServices", "Request", "ResponseError", "ResponseMap",
+  "NullableInputType", "NullableType", "ObjectType", "OutputType", "PreparedOperation", "PublicError", "RecordServices", "RecordSharedServices", "Request", "ResponseError", "ResponseMap",
   "ResponseValue", "ScalarOptions", "ScalarType", "SchemaDefinition", "SchemaLocation", "Signature", "String", "SubscribeOptions", "SubscriptionError", "SubscriptionField", "UnionType", "Variables", "annotate", "apply", "as",
   "compile", "directive", "enum", "execute", "field", "input", "interface", "list", "loader", "mask", "nonNull", "object", "oneOf", "prepare", "property", "scalar", "schema",
   "signature", "subscribe", "subscription", "toSDL", "union", "withDefault"
