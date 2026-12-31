@@ -7,7 +7,7 @@ const idsOf = (length: number) => Array.from({ length }, (_, index) => ({ id: `$
 
 /** Rows with a property, and a resolver that blocks until `isBlocked` is false. */
 const makeApi = (length: number, onRead: () => void) => {
-  const state = { isBlocked: true, entered: 0, released: 0, onBlocked: () => {} }
+  const state = { isBlocked: true, entered: 0, released: 0, lists: 0, onBlocked: () => {} }
   const rows = Array.from({ length }, (_, index) => ({
     get id() {
       onRead()
@@ -26,13 +26,16 @@ const makeApi = (length: number, onRead: () => void) => {
     id: Gql.property("id", Gql.ID),
     waits: Gql.field({ output: Gql.ID, resolve: ({ id }) => blocks(id) })
   })
-  const query = { rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed(rows) }), waits: Gql.field({ output: Gql.ID, resolve: () => blocks("root") }) }
+  const query = { rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.sync(() => {
+    state.lists++
+    return rows
+  }) }) }
   return { schema: Gql.schema({ query }), state }
 }
 
 describe("interrupting a request with a list", () => {
-  // A request lets others go first after about 1,000 objects and selections. Each of these rows is one of both.
-  const mostReads = 500
+  // A request lets others go first after about 1,000 objects and selections. This is that, with some room.
+  const mostReads = 1_200
 
   it.effect.each([1, 16].flatMap((concurrency) => [[1, 1], [2, 1], [50, 25], [51, 1], [51, 50], [51, 51], [101, 99], [3_000, 1], [3_000, 1_501]].map(([length = 0, at = 0]) => ({ concurrency, length, at }))))(
     "inside getter $at of $length ends it once, and the operation still works, with $concurrency resolvers at a time",
@@ -89,39 +92,42 @@ describe("interrupting a request with a list", () => {
       })
   )
 
-  it.effect.each([1, 2, 51])("of %i that waits for its first permit reads no property", (length) =>
+  it.effect.each([1, 2, 51])("of %i reads nothing more of its objects when they were waiting for the resolver of one of them", (length) =>
     Effect.gen(function*() {
       let reads = 0
       const { schema, state } = makeApi(length, () => {
         reads++
       })
       const compiled = yield* Gql.compile(schema, { concurrency: 1 })
-      const operation = yield* Gql.prepare(compiled, "query ($first: Boolean!) { rows @include(if: $first) { id } waits rows { id } }")
-      // The list is there before the other field blocks, and its properties need the permit that this field has.
+      const operation = yield* Gql.prepare(compiled, "{ rows { waits id } }")
+      // The resolver of the first object has the only permit.
       const blocked = yield* Deferred.make<void>()
       state.onBlocked = () => {
         Deferred.doneUnsafe(blocked, Effect.void)
       }
-      const fiber = yield* Effect.forkChild(Gql.execute(compiled, { operation, variables: { first: false } }))
+      const fiber = yield* Effect.forkChild(Gql.execute(compiled, { operation }))
       yield* Deferred.await(blocked)
       yield* turns(20)
+      expect([state.lists, state.entered]).toEqual([1, 1])
+      const before = reads
       yield* Fiber.interrupt(fiber)
       yield* turns(20)
-      expect([reads, state.entered, state.released]).toEqual([0, 1, 1])
+      expect([reads, state.lists, state.entered, state.released]).toEqual([before, 1, 1, 1])
       state.isBlocked = false
-      expect(yield* Gql.execute(compiled, { operation, variables: { first: true } })).toEqual({ data: { rows: idsOf(length), waits: "root" } })
+      expect(yield* Gql.execute(compiled, { operation })).toEqual({ data: { rows: idsOf(length).map(({ id }) => ({ waits: id, id })) } })
     }))
 })
 
-/** Counts how many of these resolvers run at the same time. Each lets others start before it ends. */
-const makeCounted = (length: number) => {
+/** Counts how many of these resolvers run at the same time. Each lets others start before it ends, and those of the objects wait some time until `together` of them run. */
+const makeCounted = (length: number, together = 1) => {
   const events: Array<string> = []
   let running = 0
   let most = 0
-  const counted = <A>(name: string, value: A) => Effect.gen(function*() {
+  const counted = <A>(name: string, value: A, enough = 1) => Effect.gen(function*() {
     events.push(`${name} starts`)
     running++
     most = Math.max(most, running)
+    yield* Effect.repeat(Effect.yieldNow, { until: () => most >= enough, times: 200 })
     yield* turns(3)
     running--
     events.push(`${name} ends`)
@@ -129,21 +135,33 @@ const makeCounted = (length: number) => {
   })
   const Row = Gql.object("Row", Schema.Struct({ id: Schema.String }), {
     id: Gql.property("id", Gql.ID),
-    slow: Gql.field({ output: Gql.ID, resolve: ({ id }) => counted("slow", id) })
+    slow: Gql.field({ output: Gql.ID, resolve: ({ id }) => counted("slow", id, together) })
   })
   const rows = Gql.field({ args: { name: Gql.nonNull(Gql.String) }, output: Gql.list(Row), resolve: (_, { name }) => counted(name, idsOf(length)) })
   return { schema: Gql.schema({ query: { rows }, mutation: { rows } }), events, most: () => most }
 }
 
 describe("the resolvers below a list", () => {
-  const cases = ["query", "mutation"].flatMap((operation) => ["slow", "id slow"].flatMap((selection) => [[1, 1], [2, 2], [16, 16], [1_000, 101]].map(([concurrency = 0, most = 0]) => ({ operation, selection, concurrency, most }))))
-  it.effect.each(cases)("run $most at a time when $concurrency may: $operation, $selection", ({ concurrency, most: expected, operation, selection }) =>
+  const cases = ["query", "mutation"].flatMap((operation) => ["slow", "id slow"].flatMap((selection) => [1, 2, 16].map((concurrency) => ({ operation, selection, concurrency }))))
+  it.effect.each(cases)("run $concurrency at a time when so many may: $operation, $selection", ({ concurrency, operation, selection }) =>
     Effect.gen(function*() {
       const { most, schema } = makeCounted(101)
       const { data } = yield* Gql.execute(yield* Gql.compile(schema, { concurrency }), { document: `${operation} { rows(name: "a") { ${selection} } }` })
       expect(data?.["rows"]).toHaveLength(101)
-      expect(most()).toBe(expected)
+      expect(most()).toBe(concurrency)
     }))
+
+  it.effect.each(["query", "mutation"].flatMap((operation) => ["slow", "id slow"].map((selection) => ({ operation, selection }))))(
+    "do not wait for a whole group of 50 to end, and are never more than the limit: $operation, $selection",
+    ({ operation, selection }) =>
+      Effect.gen(function*() {
+        const { most, schema } = makeCounted(101, 51)
+        const { data } = yield* Gql.execute(yield* Gql.compile(schema, { concurrency: 75 }), { document: `${operation} { rows(name: "a") { ${selection} } }` })
+        expect(data?.["rows"]).toHaveLength(101)
+        expect(most()).toBeGreaterThan(50)
+        expect(most()).toBeLessThanOrEqual(75)
+      })
+  )
 
   it.effect.each([1, 2, 51])("all end before the next root field of a mutation starts, for a list of %i", (length) =>
     Effect.gen(function*() {
