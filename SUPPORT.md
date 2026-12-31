@@ -42,7 +42,7 @@ The package is ESM only. CI installs the packed library in a new project for eac
 
 ## Upgrades
 
-Until version 1.0, a new minor version can change the API, and so can each beta of `0.1.0`. The changelog names every such change and what to do. Install with `--save-exact`, as the README does, so that an upgrade is your own decision.
+Until version 1.0, a new minor version can change the API, and so can each beta of `0.1.0`. The [changelog](packages/graphql/CHANGELOG.md) names every such change and what to do. Install with `--save-exact`, as the README does, so that an upgrade is your own decision.
 
 These are the API: what the two imports export with its types, the default of each option, the statuses and headers of HTTP, the names and labels of the metrics, and the names and attributes of the spans. The text of an error message can change in any version, so do not let a program depend on it.
 
