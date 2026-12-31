@@ -64,6 +64,7 @@ const isComplete = (text: string): boolean => {
 export const open = Effect.fn(function*(text: string | Uint8Array) {
   const { hostname, port } = new URL(yield* origin)
   const response = yield* Deferred.make<string>()
+  const closed = yield* Deferred.make<void>()
   const socket = yield* Effect.acquireRelease(
     Effect.sync(() => {
       const connection = connect(Number(port), hostname)
@@ -78,14 +79,17 @@ export const open = Effect.fn(function*(text: string | Uint8Array) {
       connection.on("error", ({ message }) => {
         problem = ` (${message})`
       })
-      connection.on("close", () => Deferred.doneUnsafe(response, Effect.succeed(`${received}[closed${problem}]`)))
+      connection.on("close", () => {
+        Deferred.doneUnsafe(response, Effect.succeed(`${received}[closed${problem}]`))
+        Deferred.doneUnsafe(closed, Effect.void)
+      })
       return connection
     }),
     (connection) => Effect.sync(() => connection.destroy())
   )
   socket.write(text)
   /** `response` is all that arrived until the response was complete or the connection closed. */
-  return { disconnect: Effect.sync(() => socket.destroy()), response: Deferred.await(response) }
+  return { disconnect: Effect.sync(() => socket.destroy()), response: Deferred.await(response), closed: Deferred.await(closed) }
 })
 
 /** The text of a POST request with a body and these headers. */

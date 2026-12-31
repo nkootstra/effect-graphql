@@ -130,8 +130,6 @@ A request gives others a turn while it runs, and stops at an interruption, so a 
 
 `@nkootstra/effect-graphql/http` adds an endpoint to the `HttpRouter` of Effect. It follows the September 2026 edition of [GraphQL over HTTP](https://http-spec.graphql.org/September2026/). You choose the server and the runtime. The main import loads nothing for HTTP.
 
-**It has no deadline and no protection against requests from other websites yet.** Until it has, put these in front of the route.
-
 This is a whole server for Node. It uses the `api` and `users` from [the first example](#run-a-query), and needs `@effect/platform-node`:
 
 ```ts
@@ -156,6 +154,9 @@ NodeRuntime.runMain(Layer.launch(server))
 | `path` | | The path of the endpoint |
 | `request` | None | A layer with the services of one request, such as the viewer and the loaders |
 | `maxBodySize` | 256 KiB | The largest body. The bytes are counted while they arrive, whatever `Content-Length` says, and nothing of a larger body is parsed |
+| `timeout` | 30 seconds | How long the body may take to arrive, and then how long the operation may run |
+| `allowedOrigins` | None | The [other websites](#requests-from-browsers) that may use the endpoint, or `"*"` for all of them |
+| `allowCredentials` | `false` | Whether these websites may send the cookies of the user |
 | `partialSuccessStatus` | 294 | The status of a response with `data` and `errors`. The other choice is 200 |
 
 ### Services of a request
@@ -177,6 +178,35 @@ const route = GqlHttp.route(api, { path: "/graphql", request: Layer.merge(viewer
 - An error of the layer becomes the response, as an error of any route of Effect does. Give it a `HttpServerRespondable` to choose the status, such as 401. A request that is refused earlier never gets there, so someone who is not signed in can still learn from the errors which fields the schema has. If that may not happen, authenticate in a middleware around the route. A defect gives an empty response with status 500.
 - When a client disconnects, its resolvers are interrupted, and the finalizers of the resolvers and of this layer run. A write that has started is interrupted too, unless it uses `Effect.uninterruptible`.
 
+### Requests from browsers
+
+A page on any website can make the browser of your user send requests to your server, with the cookies of that user. The endpoint refuses these by default:
+
+- A request for a page of another origin gets status 403 before it is read. The browser says where the page is from in `Sec-Fetch-Site` and `Origin`, and a page cannot change that. A subdomain is another origin too.
+- A body has to be `application/json`, which a page cannot send to another origin before the browser has asked the server for permission. A `GET` never runs a mutation. So a mutation does not run either when an old browser sends neither header. It can then send a `GET` that runs a query, but the page cannot read the response.
+
+Clients that are not a browser do not send these headers, and nothing changes for them. Browsers send `Sec-Fetch-Site` only to HTTPS and to `localhost`. Without it a request is judged by comparing `Origin` with `Host`, so let a proxy in front of the server keep the `Host` that the browser sent.
+
+If your pages are on another origin, name each one:
+
+```ts
+const route = GqlHttp.route(api, {
+  path: "/graphql",
+  allowedOrigins: ["https://app.example.com"],
+  allowCredentials: true
+})
+```
+
+The route then also answers the question of the browser with the headers of CORS, so do not put `HttpRouter.cors` around it. Write an origin as the browser does: the scheme, the host and a port that is not the usual one, without a path or a slash at the end. The server does not start when an origin is written in another way. Use `"*"` only for data that everyone may read. Cookies are never allowed with it, whatever `allowCredentials` says.
+
+This does not say who the user is. Do that in the `request` layer, and [check in the resolver](#authorization) what the user may see. A schema that a client cannot read is not a protection either, because names can be guessed. The library therefore has no option to turn introspection off.
+
+### Deadlines
+
+The operation, with the services of its request, may take 30 seconds. After that its resolvers and batches are interrupted, their finalizers run, and the client gets `data: null` and an error that says so. The response waits for these finalizers, and for a write that uses `Effect.uninterruptible`. A mutation keeps what it wrote before, and its error says that too. For a shorter deadline of one resolver, use `Effect.timeout` in it.
+
+A body that does not arrive within that time gets status 408, and the connection closes. It also closes after a response to a request whose body was not read, so a slow client cannot keep it. The time for the headers of a request is up to the server. Node has `headersTimeout` for that, 60 seconds by default. Sending the response is up to the server too: a client that stops reading keeps its connection and the rest of the response in memory, until a `timeout` of the Node server closes it. There is none by default.
+
 ### What a client gets
 
 The last column says who decides that: the specification with a *must* or a *should*, or this library where the specification leaves it open.
@@ -184,24 +214,26 @@ The last column says who decides that: the specification with a *must* or a *sho
 | Request | Response | Decided by |
 |---|---|---|
 | `POST` with a query or a mutation as `application/json` | Runs it. 200 without errors | Must, and should for the status |
-| The same, and a field fails or the operation is stopped by a limit | 294, also when `data` is `null` | Should. 200 is an option for clients or proxies that do not know 294 |
+| The same, and a field fails or the operation is stopped by a limit or the deadline | 294, also when `data` is `null` | Should. 200 is an option for clients or proxies that do not know 294 |
 | `GET` with a query in the parameters of the URL | As for `POST` | Library: `GET` is optional |
 | `HEAD` | As for `GET`, without the body. It runs the query | HTTP |
 | `GET` or `HEAD` with a mutation | 405 with `Allow: POST` | Must not run. Should for the status |
-| `OPTIONS` | 204 with `Allow` | Library |
+| `OPTIONS` | 204 with `Allow`, and the headers of CORS for `allowedOrigins` | Library |
 | Another method | 405 with `Allow` | Should |
+| A page of another origin that is not in `allowedOrigins` | 403 | Library: a server may refuse any request |
 | `Accept` allows neither `application/graphql-response+json` nor `application/json` | 406 | Should. Ignoring the header is also allowed |
 | No `Accept`, or an empty one | As for `application/graphql-response+json` | Library |
 | A `Content-Type` that is missing, is not `application/json`, or has another charset than UTF-8 | 415 | Should. The status for a missing one is a choice of the library |
 | A body with a `Content-Encoding` | 415 | Library |
 | A body over `maxBodySize` | 413 | Should |
+| A body that does not arrive in time | 408 | Should |
 | A body that is not UTF-8 or not JSON, or a document that has a syntax error or is over a limit for reading it | 400 | Should |
 | Parameters of the wrong type, no `query`, a document that is not valid, an operation that does not exist, variables that do not fit, or an estimate over `limits.work` | 422 | Should |
 | A list of requests | 422, and none of them runs | Library: the specification has no batches |
 | A parameter of the URL more than once | 422 | Library |
 
 - **The type** is `application/graphql-response+json`. A client that accepts only `application/json`, or prefers it, gets that for a response with a 2xx status. Every refusal has the first type, because only that one says that the response comes from GraphQL.
-- **Caches** store no result: it has `Cache-Control: no-store`, because a cache cannot see that an answer depends on the viewer. It also has `Vary: Accept`. The response to `OPTIONS` has neither, and your services decide about their own responses. For answers that everyone may have, replace the header in a middleware around the route.
+- **Caches** store no result: it has `Cache-Control: no-store`, because a cache cannot see that an answer depends on the viewer. It also has `Vary: Accept`. The response to `OPTIONS` has neither, and your services decide about their own responses. For answers that everyone may have, replace the header in a middleware around the route, and only when the status is 200.
 - **Limits of the server** come before the route. Node itself answers 431 when the headers and the URL together are over 16 KiB, so use `POST` for a long query.
 
 ## Mutations

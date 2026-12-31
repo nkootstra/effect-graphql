@@ -51,6 +51,10 @@ is<Layer.Layer<never>>()(GqlHttp.route(plain, { path }), true)
 // ---------------------------------------------------------------------------
 
 GqlHttp.route(plain, { path, partialSuccessStatus: 200, concurrency: 4, limits: { work: 1_000 } })
+GqlHttp.route(plain, { path, timeout: "5 seconds", allowedOrigins: ["https://app.example"], allowCredentials: true })
+GqlHttp.route(plain, { path, timeout: "5 seconds", allowedOrigins: "*" })
+// @ts-expect-error One origin is a list too, so that it is not mistaken for a pattern.
+GqlHttp.route(plain, { path, timeout: "5 seconds", allowedOrigins: "https://app.example" })
 // @ts-expect-error A response with data has the status 200 or 294.
 GqlHttp.route(plain, { path, partialSuccessStatus: 207, concurrency: 4, limits: { work: 1_000 } })
 // @ts-expect-error A path starts with a slash.
