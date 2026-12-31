@@ -579,6 +579,8 @@ const started = yield* Gql.subscribe(compiled, request, {
 
 The layer is built once for the source, which has it until the subscription ends, and again for each event. So a loader remembers nothing of an earlier event. `timeout` limits how long the source takes to start, and then the operation of each event. It does not limit the time between events. There is no limit without it.
 
+`execute` does not ask for the services that only `subscribe` and `resolve` of a subscription use, so a program that runs queries needs no source of events. `subscribe` and the HTTP route ask for all services of the schema. When you write the type of a schema yourself, `Gql.CompiledSchema<Users | Messages>` says that a query can need both, and `Gql.CompiledSchema<Users | Messages, Users>` that it only needs `Users`. TypeScript refuses the second one when a query needs more.
+
 Services that you provide around `subscribe` are the same for all events. Do not provide a loader that way: it would answer the second event with what it read for the first.
 
 ### Authorization of a subscription

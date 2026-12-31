@@ -181,12 +181,14 @@ export const runBound = <R>(schema: CompiledSchema<R>, operation: BoundOperation
  * between.
  */
 export const admit = Effect.fnUntraced(function*<R>(
-  schema: CompiledSchema<R>,
+  schema: CompiledSchema<unknown, R>,
   operation: PreparedOperation,
   variables: Variables | null | undefined
 ): Effect.fn.Return<Checked<Effect.Effect<ExecutionResult, never, R>>> {
   if (operation[definition].type === "subscription") return yield* refuseType(operation, "Subscriptions are not available here")
-  return Result.map(yield* bind(schema, operation, variables), (makeOperation) => runBound(schema, makeOperation()))
+  return Result.map(yield* bind(schema, operation, variables), (makeOperation) =>
+    // Only the source and the resolver of a subscription need more than `R`, and this operation is none.
+    runBound(schema as CompiledSchema<R>, makeOperation()))
 })
 
 /**
@@ -198,7 +200,7 @@ export const admit = Effect.fnUntraced(function*<R>(
  * the application, and therefore a defect.
  */
 export const execute = Effect.fn("GraphQL.execute")(function*<R>(
-  schema: CompiledSchema<R>,
+  schema: CompiledSchema<unknown, R>,
   request: Request
 ): Effect.fn.Return<ExecutionResult, never, R> {
   const prepared = yield* readRequest(schema, request)

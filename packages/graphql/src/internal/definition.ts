@@ -26,6 +26,14 @@ export declare const signatures: unique symbol
 export declare const names: unique symbol
 /** Exists only in types: where a directive can be. */
 export declare const locations: unique symbol
+/** Exists only in types: the services that queries and mutations can need. */
+export declare const executes: unique symbol
+/** The key is required, because a type that lacks an optional one would fit any `Q`. */
+export interface Executes<out Q> {
+  readonly [executes]: (() => Q) | undefined
+}
+/** Only the declared type of what is made says which services `Q` has. The key does not exist when the program runs. */
+export const marked = <D>(made: D): D & Executes<never> => made as D & Executes<never>
 /** Exists only in types: the declared arguments of a directive. */
 export declare const directiveArguments: unique symbol
 

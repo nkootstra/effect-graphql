@@ -2,7 +2,7 @@ import { Duration, Effect, Exit, Fiber, identity, Layer, Result, Schema, Scope, 
 import { annotationsOf, type DeprecableAnnotations } from "./Directive.ts"
 import { bind, type Checked, type ExecutionResult, readRequest, refuseType, type Request, runBound, type Variables } from "./Execution.ts"
 import { type Arguments, type DecodedArguments, type ErrorPolicy, mask, readArguments } from "./Field.ts"
-import { definition, type SubscriptionDefinition } from "./internal/definition.ts"
+import { definition, type Executes, marked, type SubscriptionDefinition } from "./internal/definition.ts"
 import { createSource } from "./internal/execution.ts"
 import { toPublicError } from "./internal/failure.ts"
 import { buildServices, runInTime } from "./internal/lifetime.ts"
@@ -12,9 +12,12 @@ import { observeSubscription } from "./internal/telemetry.ts"
 import type { CompiledSchema } from "./Schema.ts"
 import type { OutputType } from "./Type.ts"
 
-/** A root field of a subscription. `R` has the services of its source, of its resolver and of what it returns. */
-export interface SubscriptionField<out R = never> {
-  readonly [definition]: SubscriptionDefinition<R>
+/**
+ * A root field of a subscription. `R` has the services of its source, of its resolver and of what it returns. `Q` has
+ * only those of what it returns, because a query can reach the same types.
+ */
+export interface SubscriptionField<out R = never, out Q = R> {
+  readonly [definition]: SubscriptionDefinition<R> & Executes<Q>
 }
 
 /** `args` can only be left out when `subscribe` and `resolve` expect no arguments. */
@@ -48,19 +51,19 @@ export function subscription<A, OutputServices, Event = unknown, SourceError = n
   options: SubscriptionOptions<Args, Event, A, OutputServices, SourceError, Source, StreamError, StreamServices, E, R> & {
     readonly errors: ErrorPolicy<NoInfer<SourceError | StreamError | E>>
   }
-): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>>
+): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>, OutputServices>
 export function subscription<A, OutputServices, Event = unknown, Source = never, StreamServices = never, R = never, Args extends Arguments = {}>(
   options: SubscriptionOptions<Args, Event, A, OutputServices, never, Source, never, StreamServices, never, R>
-): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>>
+): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>, OutputServices>
 export function subscription<A, OutputServices, Event, SourceError, Source, StreamError, StreamServices, E, R, Args extends Arguments = {}>(
   options: SubscriptionOptions<Args, Event, A, OutputServices, SourceError, Source, StreamError, StreamServices, E, R> & {
     readonly errors?: ErrorPolicy<SourceError | StreamError | E>
   }
-): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>> {
+): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>, OutputServices> {
   const { args, errors, output, resolve, subscribe } = options
   const expose = errors === mask ? undefined : errors
   return {
-    [definition]: {
+    [definition]: marked({
       args: readArguments(args),
       output: output?.[definition],
       ...annotationsOf(options),
@@ -73,7 +76,7 @@ export function subscription<A, OutputServices, Event, SourceError, Source, Stre
           Effect.map(Stream.catchCause((cause) => Stream.fromEffect(toPublicError(expose, report)(cause)))),
           Effect.catchCause(toPublicError(expose, report))
         )
-    } as SubscriptionDefinition<AllServices<OutputServices, Source, StreamServices, R>>
+    } as SubscriptionDefinition<AllServices<OutputServices, Source, StreamServices, R>>)
   }
 }
 

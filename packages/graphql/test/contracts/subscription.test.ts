@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Effect, Result, Schema, Stream } from "effect"
+import { Context, Effect, Result, Schema, Stream } from "effect"
 import * as Gql from "../../src/index.ts"
 
 const one = Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1) })
@@ -184,6 +184,20 @@ describe("a document with a subscription", () => {
       expect(yield* Gql.subscribe(compiled, { operation: { ...operation, type: "subscription" } })).toMatchObject(Result.fail({ errors: [{ message: "Only subscriptions are available here" }] }))
       expect(calls).toEqual([])
     }).pipe(Effect.scoped)
+  })
+
+  it.effect("needs its services only when a client subscribes", () => {
+    class Ticks extends Context.Service<Ticks, Stream.Stream<number>>()("test/Ticks") {}
+    const ticks = Gql.subscription({ output: Gql.Int, subscribe: () => Ticks, resolve: (tick) => Ticks.use(() => Effect.succeed(tick)) })
+    // Nothing provides `Ticks`, which TypeScript accepts for `execute`.
+    return Effect.gen(function*() {
+      const compiled = yield* Gql.compile(Gql.schema({ query, mutation: { one }, subscription: { ticks } }))
+      expect(yield* Gql.execute(compiled, { document: "{ one }" })).toEqual({ data: { one: 1 } })
+      expect(yield* Gql.execute(compiled, { document: "mutation { one }" })).toEqual({ data: { one: 1 } })
+      expect(yield* Gql.execute(compiled, { document: "subscription { ticks }" })).toEqual({
+        errors: [{ message: "Subscriptions are not available here", locations: [{ line: 1, column: 1 }] }]
+      })
+    })
   })
 
   it.effect("is not run by `execute`, not even in part", () => {
