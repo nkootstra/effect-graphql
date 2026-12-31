@@ -110,7 +110,7 @@ To answer requests of clients, [serve it over HTTP](#serve-it-over-http). The re
 | Supported | Not supported yet |
 |---|---|
 | Queries and mutations with names, more than one operation in a document, aliases | `@defer` and `@stream` |
-| [Subscriptions](#subscriptions), after 0.1.0-beta.0 and in your own process | Subscriptions over HTTP or WebSocket |
+| [Subscriptions](#subscriptions), after 0.1.0-beta.0, in your own process or as server-sent events | Subscriptions over WebSocket |
 | Arguments with literals, lists, input objects and variables, and defaults of all of these | |
 | Objects, interfaces, unions, lists, enums, the five built-in scalars and your own | |
 | Merging of fields with the same response key, fragments, and `__typename` | |
@@ -212,6 +212,8 @@ curl http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -d '{"que
 | `request` | None | A layer with the services of one request, such as the viewer and the loaders |
 | `maxBodySize` | 256 KiB | The largest body. The bytes are counted while they arrive, whatever `Content-Length` says, and nothing of a larger body is parsed |
 | `timeout` | 30 seconds | How long the body may take to arrive, and then how long the operation may run |
+| `keepAlive` | 15 seconds | How often [a subscription](#subscriptions-over-http) sends a line that says nothing, so that no proxy closes the connection |
+| `maxSubscriptionDuration` | None | How long a subscription may stay open |
 | `allowedOrigins` | None | The [other websites](#requests-from-browsers) that may use the endpoint, or `"*"` for all of them |
 | `allowCredentials` | `false` | Whether these websites may send the cookies of the user |
 | `partialSuccessStatus` | 294 | The status of a response with `data` and `errors`. The other choice is 200 |
@@ -291,12 +293,12 @@ The last column says who decides that: the specification with a *must* or a *sho
 | `GET` with a query in the parameters of the URL | As for `POST` | Library: `GET` is optional |
 | `HEAD` | As for `GET`, without the body. It runs the query | HTTP |
 | `GET` or `HEAD` with a mutation | 405 with `Allow: POST` | Must not run. Should for the status |
-| A subscription, in a schema that has these | 422, and nothing runs | Library: the specification has no subscriptions |
+| A subscription, in a schema that has these | 200 with [server-sent events](#subscriptions-over-http). 406 when `Accept` does not allow `text/event-stream`, and 405 for `HEAD` | Library: the specification has no subscriptions |
 | `OPTIONS` | 204 with `Allow`, and the headers of CORS for `allowedOrigins` | Library |
 | Another method | 405 with `Allow` | Should |
 | A page of another origin that is not in `allowedOrigins` | 403 | Library: a server may refuse any request |
-| `Accept` allows neither `application/graphql-response+json` nor `application/json` | 406 | Should. Ignoring the header is also allowed |
-| No `Accept`, or an empty one | As for `application/graphql-response+json` | Library |
+| `Accept` allows neither `application/graphql-response+json` nor `application/json`, and also not the `text/event-stream` of a schema with subscriptions | 406 | Should. Ignoring the header is also allowed |
+| No `Accept`, or an empty one | As for `application/graphql-response+json`, and for a subscription as for `text/event-stream` | Library |
 | A `Content-Type` that is missing, is not `application/json`, or has another charset than UTF-8 | 415 | Should. The status for a missing one is a choice of the library |
 | A body with a `Content-Encoding` | 415 | Library |
 | A body over `maxBodySize` | 413 | Should |
@@ -332,7 +334,7 @@ A field has no span of its own, because a response can have thousands of them. G
 
 - `type` is `query`, `mutation` or `subscription`. An operation of the last one is one event.
 - `outcome` is `success`, `partial` (data with errors), `failed` (no data left), `stopped` (by `limits.work`), `interrupted` (by a client that left, or a deadline) or `defect`.
-- `reason` is `parse`, `validate`, `select`, `variables`, `work` or, after 0.1.0-beta.0, `operation` for one of a type that does not run there: a subscription for `execute` and the route, and a query or a mutation for `subscribe`. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
+- `reason` is `parse`, `validate`, `select`, `variables`, `work` or, after 0.1.0-beta.0, `operation` for one of a type that does not run there: a subscription for `execute`, and a query or a mutation for `subscribe`. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
 
 No label has a text of the client, not even the name of an operation. A metric keeps every combination of its labels, so a client could fill the memory with those. Spans do have such text: the name of the operation, and in a `GraphQL.prepare` that failed the errors for the client, which name parts of its document.
 
@@ -585,6 +587,44 @@ A viewer can lose access while the subscription is open. Check at the start, and
 A layer that only reads what the client sent at the start, such as the name in a token, does not notice that access is lost. Let it ask the store of your sessions, or compare the time at which the token expires.
 
 A subscription that is open and has no events is not checked. If it has to end then too, end the stream of your source, for example with `Stream.interruptWhen`.
+
+### Subscriptions over HTTP
+
+The [HTTP route](#serve-it-over-http) of a schema with subscriptions sends them as server-sent events. There is nothing to turn on, and a schema without subscriptions behaves as before. The format is the *distinct connections mode* of the [GraphQL over Server-Sent Events Protocol](https://github.com/enisdenjo/graphql-sse/blob/master/PROTOCOL.md): one request for each subscription, a `next` event for each result and a `complete` event at the end.
+
+```sh
+curl -N http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
+  -d '{"query":"subscription { messageAdded(room: \"1\") { text } }"}'
+```
+
+```
+:
+
+event: next
+data: {"data":{"messageAdded":{"text":"Hello"}}}
+```
+
+The line with only a colon is a comment, which clients ignore. It comes at the start and then once in each `keepAlive`.
+
+Clients that know this protocol are for example [graphql-sse](https://github.com/enisdenjo/graphql-sse), with which CI tests the route, and the `EventSource` of a browser, for a `GET`. Everything that protects a query also protects a subscription: the origins, the size and the type of the body, and the limits. The `request` layer takes the place of [`services`](#services-of-an-event), so it is built when the client subscribes and again for each event.
+
+| What happens | What the client gets |
+|---|---|
+| The source ends | `complete` |
+| The source fails | `next` with only `errors`, and `complete` |
+| The document is not valid, or the source cannot be created | The same, with status 200. A client that also accepts JSON gets a JSON response with status 400 or 422 |
+| The `request` layer fails when the client subscribes | Its response, such as 401 |
+| It fails for a later event, or `maxSubscriptionDuration` is over | The response ends without `complete`. A client then subscribes again, and gets for example the 401 |
+
+A client that accepts only `text/event-stream` gets a query or a mutation in this format too, when the schema has subscriptions.
+
+- **A client that disconnects** interrupts the event that runs, and the source is released. A connection that breaks without a sign is noticed when something is sent, and `keepAlive` sees to that.
+- **A client that stays and does not read** slows down the source, as [every slow consumer](#subscriptions) does. That begins when the buffers of the connection are full, which the operating system has on both sides and which can take tens of megabytes. When an event then waits for the time of `timeout`, the source is released and the response ends. A client that does not read a subscription with few events fills no buffer and keeps it open, so set `maxSubscriptionDuration` if that matters. The connection itself stays until the server closes it. Node does that with `server.timeout`, which is off by default. Set it to more than `keepAlive`.
+- **A server that stops** waits for open responses, and a subscription has no end of its own. The Node server of Effect interrupts them after `gracefulShutdownTimeout`, 20 seconds by default, and their sources are released then.
+- **How many subscriptions** a client can have open is not limited. Each has a connection and what your source holds, so put a limit in front of the route.
+- **Set `maxSubscriptionDuration`** if a subscription without events may not outlive a session. A client that subscribes again can miss the events in between, so let it ask for the present state too.
+
+Browsers open at most six connections to a server over HTTP/1.1, for all tabs together, and each subscription is one of them. Put a proxy with HTTP/2 in front of the server. The single connection mode of the protocol and WebSocket are not supported.
 
 ## Declare a schema
 

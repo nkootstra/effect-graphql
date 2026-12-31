@@ -22,7 +22,7 @@ The library targets the September 2026 editions of the [GraphQL specification](h
 
 Passing tests do not prove full compliance with the specification. A capability is "Partly supported" when the library passes some of its cases, and becomes "Supported" when every section it covers has a passing case.
 
-What works today is a query or a mutation over objects, interfaces, unions, lists, enums, the five built-in scalars and custom ones, with aliases, arguments, input objects, variables, defaults, fragments, directives, introspection and more than one operation in a document. `toSDL` prints the schema. Subscriptions are not in 0.1.0-beta.0: there a schema cannot declare them, so a document that has one is not valid, and nothing in it runs. The next beta runs them in your own process, with `Gql.subscribe`. There is no transport for them yet, so the HTTP route refuses them. The [package README](packages/graphql/README.md#what-a-document-can-use) has the full list.
+What works today is a query or a mutation over objects, interfaces, unions, lists, enums, the five built-in scalars and custom ones, with aliases, arguments, input objects, variables, defaults, fragments, directives, introspection and more than one operation in a document. `toSDL` prints the schema. Subscriptions are not in 0.1.0-beta.0: there a schema cannot declare them, so a document that has one is not valid, and nothing in it runs. The next beta runs them in your own process, with `Gql.subscribe`, and over HTTP as [server-sent events](packages/graphql/README.md#subscriptions-over-http). The [package README](packages/graphql/README.md#what-a-document-can-use) has the full list.
 
 GraphQL over HTTP has an import of its own, `@nkootstra/effect-graphql/http`, for servers that use the `HttpRouter` of Effect. CI sends every HTTP case to it over a real connection. The [package README](packages/graphql/README.md#what-a-client-gets) says for each kind of request whether the specification or the library decides about the response. It refuses requests from the pages of other websites unless you allow these, and has a deadline and limits for each request. It does not limit how many requests a client may send. The statuses 414 and 431 depend on the server that you choose.
 
@@ -50,8 +50,8 @@ The lowest supported version of Effect only goes up in a minor version of the li
 
 ## Known gaps
 
-- Subscriptions have no transport yet, neither over HTTP nor over WebSocket. `@defer` and `@stream` do not exist.
-- There is no limit on the number of requests of a client. Put one in front of the route.
+- Subscriptions over WebSocket are not supported, and neither is the single connection mode of server-sent events. `@defer` and `@stream` do not exist.
+- There is no limit on the number of requests or open subscriptions of a client. Put one in front of the route.
 - The library has no transactions and no authentication. The README shows where yours belong.
 - The span that Effect makes for each HTTP request has the whole URL, and so the document and the variables of a `GET`, until you [hide these](packages/graphql/README.md#observe-requests).
 - `limits.work` counts an object once that a custom scalar returns in several places of one value, although the response has it in each of them.

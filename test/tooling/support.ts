@@ -63,7 +63,7 @@ export const copyRepository = (): string => {
   for (const file of files) {
     if (existsSync(join(repositoryRoot, file))) cpSync(join(repositoryRoot, file), join(root, file))
   }
-  for (const directory of ["node_modules", "packages/graphql/node_modules"]) {
+  for (const directory of ["node_modules", "packages/graphql/node_modules", "test/conformance/reference/node_modules"]) {
     symlinkSync(join(repositoryRoot, directory), join(root, directory))
   }
   return root

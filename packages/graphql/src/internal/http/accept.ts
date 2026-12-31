@@ -1,6 +1,9 @@
+import { eventStream } from "./events.ts"
+
 /** The media types of a response, the preferred one first. The second is for clients that know nothing of GraphQL over HTTP. */
 const mediaTypes = ["application/graphql-response+json", "application/json"] as const
-export type ResponseType = typeof mediaTypes[number]
+type JsonType = typeof mediaTypes[number]
+export type ResponseType = JsonType | typeof eventStream
 
 const token = "[!#$%&'*+.^_`|~\\w-]+"
 const range = new RegExp(`^(\\*/\\*|${token}/(?:\\*|${token}))$`)
@@ -48,21 +51,27 @@ const readRange = (entry: string): ReadonlyArray<MediaRange> => {
   return [{ type: type.toLowerCase(), hasCharset, quality }]
 }
 
+/** What a client accepts by its `Accept` header. */
+export interface Accepted {
+  /** The type for a single response, or undefined when the client accepts none of them. */
+  readonly json: JsonType | undefined
+  readonly events: boolean
+}
+
 /**
- * Chooses the media type for a response by the `Accept` header, or gives
- * undefined when the client accepts none. The most specific range that matches
- * a type decides about it, so a type with the quality 0 is excluded, whatever
- * a wildcard says. An entry with mistakes counts as absent.
+ * Reads the `Accept` header. The most specific range that matches a type
+ * decides about it, so a type with the quality 0 is excluded, whatever a
+ * wildcard says. An entry with mistakes counts as absent.
  */
-export const negotiate = (accept: string | undefined): ResponseType | undefined => {
-  if (accept === undefined || accept.trim() === "") return mediaTypes[0]
+export const negotiate = (accept: string | undefined): Accepted => {
+  if (accept === undefined || accept.trim() === "") return { json: mediaTypes[0], events: true }
   const ranges = splitOutsideQuotes(accept, ",").flatMap(readRange)
   const qualityOf = (type: ResponseType): number => {
-    const matching = [type, "application/*", "*/*"].flatMap((wanted) =>
+    const matching = [type, type.replace(/\/.*/, "/*"), "*/*"].flatMap((wanted) =>
       [true, false].map((hasCharset) => ranges.filter((candidate) => candidate.type === wanted && candidate.hasCharset === hasCharset)))
     return matching.find((found) => found.length > 0)?.reduce((highest, { quality }) => Math.max(highest, quality), 0) ?? 0
   }
   const [preferred, other] = [qualityOf(mediaTypes[0]), qualityOf(mediaTypes[1])]
-  if (preferred === 0 && other === 0) return undefined
-  return preferred >= other ? mediaTypes[0] : mediaTypes[1]
+  const json = preferred >= other ? mediaTypes[0] : mediaTypes[1]
+  return { json: preferred === 0 && other === 0 ? undefined : json, events: qualityOf(eventStream) > 0 }
 }
