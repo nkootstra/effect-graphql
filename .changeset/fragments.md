@@ -8,4 +8,4 @@ Every rule for fragments is checked before anything runs, and an error of a reso
 
 An error about a document cuts off a name after 100 characters. The errors about the values of variables do not.
 
-The limit also holds for documents without fragments. If you raised `limits.tokens` for very large documents, raise `limits.selections` too when a request now fails with "The document has more than 10000 selections, with its fragments in place". It adds up all operations of the document.
+The limit also holds for documents without fragments. If you raise `limits.tokens` for very large documents, raise `limits.selections` too when a request fails with "The document has more than 10000 selections, with its fragments in place". It adds up all operations of the document.

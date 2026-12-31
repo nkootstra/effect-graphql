@@ -2,22 +2,22 @@
 
 A type-safe GraphQL server engine built natively on [Effect](https://effect.website) v4.
 
-**This package is under development and has no npm release.** It runs text queries and mutations over a schema that you declare in code. Follow progress in the [repository](https://github.com/nkootstra/effect-graphql).
+**This package is a beta, and its API can still change.** It runs text queries and mutations over a schema that you declare in code. Follow progress in the [repository](https://github.com/nkootstra/effect-graphql).
 
 ## Install
 
-The first release will be a beta, with the npm tag `beta`:
+The releases before 0.1.0 have the npm tag `beta`:
 
 ```sh
-npm install @nkootstra/effect-graphql@beta effect@^4.2.2
+npm install --save-exact @nkootstra/effect-graphql@beta effect@^4.2.2
 ```
 
 - **Node** 22.18 or later in the 22 line, 24.11 or later in the 24 line, or 26.
-- **ES modules only.** Set `"type": "module"` in your `package.json`, or use the extension `.mts`. There is no CommonJS build.
+- **ES modules only.** Set `"type": "module"` in your `package.json`. There is no CommonJS build.
 - **TypeScript** 5.9 or later, with `strict` and a `module` such as `NodeNext`.
 - **One copy of `effect`.** It is a peer dependency, so your application and the library share it.
 
-To check types, also install the compiler, and the types of Node for a server:
+To check types, also install the compiler and the types of Node:
 
 ```sh
 npm install --save-dev typescript @types/node
@@ -173,7 +173,7 @@ A request gives others a turn while it runs, and stops at an interruption, so a 
 To serve [the first example](#run-a-query), install the server of Effect for Node, in the version of your `effect`. It needs Node 22.19 or later in the 22 line:
 
 ```sh
-npm install @effect/platform-node@^4.2.2
+npm install --save-exact @effect/platform-node@^4.2.2
 ```
 
 Copy `main.ts` to `server.ts`. Remove `program`, `result` and the last line, keep `api` and `users`, and add this, with the imports at the top:

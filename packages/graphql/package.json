@@ -1,7 +1,7 @@
 {
   "name": "@nkootstra/effect-graphql",
   "version": "0.0.0",
-  "description": "A type-safe GraphQL engine built natively on Effect v4. Under development.",
+  "description": "A type-safe GraphQL engine built natively on Effect v4",
   "keywords": [
     "effect",
     "graphql",

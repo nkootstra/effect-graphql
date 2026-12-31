@@ -1,6 +1,6 @@
 # Security policy
 
-There is no released version yet. From the first release until version 1.0, only the newest release gets security fixes, and betas count as releases.
+Until version 1.0, only the newest release gets security fixes, and betas count as releases.
 
 ## Reporting a vulnerability
 
