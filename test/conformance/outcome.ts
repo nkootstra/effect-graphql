@@ -17,7 +17,8 @@ export interface ExpectedError {
    * Once this resolver ran, its error happened and has to be reported.
    */
   readonly raisedBy?: string
-  readonly path?: ReadonlyArray<string | number>
+  /** `unspecified` for an error of a request at a field: there is no result with a position for it, and nothing forbids to name the field. */
+  readonly path?: ReadonlyArray<string | number> | "unspecified"
   readonly locations?: ErrorPosition["locations"] | "unspecified"
 }
 
@@ -39,6 +40,15 @@ export interface Complete {
   readonly errors: ReadonlyArray<ErrorPosition & { readonly nulls: ReadonlyArray<string | number> }>
 }
 
+/** What a subscription that started gave to its client, and what became of its source. */
+export interface ResponseStream<Problem = ErrorPosition> {
+  readonly results: ReadonlyArray<{ readonly data?: Json; readonly errors: ReadonlyArray<Problem> }>
+  /** `complete` when the source ended, `error` when it failed, and `unsubscribed` when the client had enough. */
+  readonly end: "complete" | "error" | "unsubscribed"
+  /** How often the source was told to end or ended by itself. */
+  readonly released: number
+}
+
 export interface Outcome {
   readonly phase: Phase
   /** Why the engine rejected the case before execution, in its own words. See `reference/reasons.json` and `native/reasons.json`. */
@@ -48,6 +58,8 @@ export interface Outcome {
   readonly errors: ReadonlyArray<ErrorPosition>
   /** The resolvers that ran, as `Type.field`, in starting order. */
   readonly calls: ReadonlyArray<string>
+  /** Only for a subscription that started. `data` and `errors` are then absent and empty, because each result has its own. */
+  readonly stream?: ResponseStream
   /**
    * For each of `calls`, which call returned the object that it got: the index
    * of that call, and then the position of the object when it was in a list.
@@ -58,7 +70,8 @@ export interface Outcome {
   readonly complete?: Complete
 }
 
-export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete"> {
+export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete" | "stream"> {
+  readonly stream?: ResponseStream<ExpectedError>
   readonly errors: ReadonlyArray<ExpectedError>
   /** Resolvers in `calls` that an engine may cancel before they start, once for each call. */
   readonly optionalCalls?: ReadonlyArray<string>
@@ -79,6 +92,14 @@ export interface EngineInput {
    * for the first call of another resolver, and then return the `$value` next to it.
    */
   readonly root?: { readonly [key: string]: Json }
+  /** What the source of a subscription does. Each event is the root value of one operation. */
+  readonly source?: {
+    readonly events: ReadonlyArray<{ readonly [key: string]: Json }>
+    /** `creation` when there is no source at all, and `end` when it fails after its events. */
+    readonly fails?: "creation" | "end"
+  }
+  /** After how many results the client of a subscription has enough. */
+  readonly take?: number
   readonly document?: string
   readonly variables?: { readonly [key: string]: Json }
   readonly operationName?: string
@@ -160,11 +181,23 @@ export const differences = (expected: ExpectedOutcome, actual: Outcome): Readonl
     found.push(`errors: expected at least one of ${JSON.stringify(expected.errors)}, got none`)
   }
 
+  const [before, after] = [expected.stream, actual.stream]
+  compare("stream", describeStream(before), describeStream(after))
+  for (const [index, result] of (before?.results ?? []).entries()) {
+    const given = after?.results[index]
+    if (given === undefined) continue
+    const each = { phase: "execute", calls: [] } as const
+    found.push(...differences({ ...each, ...result }, { ...each, ...given }).map((text) => `result ${index + 1}: ${text}`))
+  }
+
   const required = withoutCancelled(expected, actual.calls)
   const order = (names: ReadonlyArray<string>) => expected.callOrder === "serial" ? names : names.toSorted()
   compare("calls", JSON.stringify(order(required)), JSON.stringify(order(actual.calls)))
   return found
 }
+
+const describeStream = (stream: ResponseStream<unknown> | undefined): string =>
+  stream === undefined ? "none" : `${stream.results.length} results, ${stream.end}, released ${stream.released} times`
 
 /** JSON text keeps the key order, which the specification fixes for `data`. */
 const describeData = (outcome: ExpectedOutcome, unordered: ReadonlyArray<string>): string => {
@@ -182,14 +215,17 @@ const describeData = (outcome: ExpectedOutcome, unordered: ReadonlyArray<string>
   return JSON.stringify(describe(outcome.data ?? null, ""))
 }
 
+/** How much of an expectation is left open. */
+const openness = ({ locations, path }: ExpectedError): number => Number(locations === "unspecified") + Number(path === "unspecified")
+
 const matchErrors = (expected: ReadonlyArray<ExpectedError>, actual: Outcome) => {
   const unexpected = [...actual.errors]
   // Exact expectations choose first, so that an open one cannot take their match.
-  const exactFirst = expected.toSorted((a, b) => Number(a.locations === "unspecified") - Number(b.locations === "unspecified"))
+  const exactFirst = expected.toSorted((a, b) => openness(a) - openness(b))
   const missing = exactFirst.filter((error) => {
     const happened = error.raisedBy === undefined || actual.calls.includes(error.raisedBy)
     const index = !happened ? -1 : unexpected.findIndex((candidate) =>
-      JSON.stringify(candidate.path) === JSON.stringify(error.path) &&
+      (error.path === "unspecified" || JSON.stringify(candidate.path) === JSON.stringify(error.path)) &&
       (error.locations === "unspecified" || JSON.stringify(candidate.locations) === JSON.stringify(error.locations))
     )
     if (index >= 0) unexpected.splice(index, 1)

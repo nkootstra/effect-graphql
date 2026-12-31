@@ -4,10 +4,10 @@
  *
  * Usage: run.ts < cases.json
  */
-import { Effect, Logger, Result } from "effect"
+import { Effect, Exit, Logger, Result, Stream } from "effect"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { type EngineInput, type EngineReport, type Outcome, readResponse } from "../../../../test/conformance/outcome.ts"
+import { type EngineInput, type EngineReport, type Outcome, readResponse, type ResponseStream } from "../../../../test/conformance/outcome.ts"
 import { makeRecorder } from "../../../../test/conformance/recorder.ts"
 import * as Gql from "../../src/index.ts"
 import { declareSchema, OutsideSubset } from "./sdl.ts"
@@ -15,10 +15,11 @@ import { declareSchema, OutsideSubset } from "./sdl.ts"
 const messages = (errors: ReadonlyArray<{ readonly message: string }>): string => errors.map(({ message }) => message).join("\n")
 
 /** The outcome, or why the library cannot run the case: what it says about a feature, or what the schema needs. */
-const runCase = Effect.fn(function*({ document = "", id, operationName, root = {}, schema, variables }: EngineInput) {
+const runCase = Effect.fn(function*({ document = "", id, operationName, root = {}, schema, source = { events: [] }, take = Number.POSITIVE_INFINITY, variables }: EngineInput) {
   const recorder = makeRecorder()
+  let released = 0
   const declared = yield* Effect.result(Effect.try({
-    try: () => declareSchema(schema, root, recorder),
+    try: () => declareSchema(schema, root, recorder, { ...source, onRelease: () => released++ }),
     catch: (error) => {
       // Anything else is a mistake in the case, and has to stop the run.
       if (!(error instanceof OutsideSubset)) throw error
@@ -29,6 +30,14 @@ const runCase = Effect.fn(function*({ document = "", id, operationName, root = {
   const checked = yield* Effect.result(Gql.compile(declared.success))
   if (Result.isFailure(checked)) return Result.succeed<Outcome>({ phase: "schema", reason: checked.failure.message, errors: [], calls: [] })
   const compiled = checked.success
+  /** Takes the results of a subscription until the client has enough. */
+  const readStream = Effect.fnUntraced(function*(stream: Stream.Stream<Gql.ExecutionResult, Gql.SubscriptionError>) {
+    const results: Array<ResponseStream["results"][number]> = []
+    const exit = yield* Effect.exit(Stream.runForEach(Stream.take(stream, take), (result) => Effect.sync(() => {
+      results.push(readResponse(id, result))
+    })))
+    return { results, end: Exit.isFailure(exit) ? "error" : results.length === take ? "unsubscribed" : "complete", released } satisfies ResponseStream
+  })
   const prepared = yield* Effect.result(Gql.prepare(compiled, document, operationName))
   // Runs every document, also one that `prepare` refuses, to see that no resolver runs.
   const result = yield* Gql.execute(compiled, { document, operationName, variables })
@@ -41,6 +50,20 @@ const runCase = Effect.fn(function*({ document = "", id, operationName, root = {
       return yield* Effect.die(new Error(`${id} was refused by prepare, but execute returned ${JSON.stringify({ result, calls })}`))
     }
     return Result.succeed<Outcome>({ phase: phase === "select" ? "request" : phase, reason: message, errors: response.errors, calls })
+  }
+  // No other operation has a source, so this says nothing about those.
+  const subscribed = yield* Effect.scoped(Effect.gen(function*() {
+    const started = yield* Gql.subscribe(compiled, { document, operationName, variables })
+    return Result.isSuccess(started) ? Result.succeed(yield* readStream(started.success)) : Result.fail(started.failure)
+  }))
+  const isSubscription = Result.isSuccess(subscribed) || !(subscribed.failure.errors ?? []).some(({ message }) => message === "Only subscriptions are available here")
+  if (isSubscription) {
+    // `execute` ran no part of it.
+    if (calls.length > 0 || "data" in result) return yield* Effect.die(new Error(`${id} is a subscription, but execute returned ${JSON.stringify({ result, calls })}`))
+    const own = recorder.take()
+    return Result.succeed<Outcome>(Result.isSuccess(subscribed)
+      ? { phase: "execute", errors: [], ...own, stream: subscribed.success }
+      : { ...readResponse(id, subscribed.failure), phase: "request", reason: messages(subscribed.failure.errors ?? []), calls: own.calls })
   }
   // A request that starts with the prepared operation has to do the same.
   const again = yield* Gql.execute(compiled, { operation: prepared.success, variables })

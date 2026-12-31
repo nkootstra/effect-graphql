@@ -14,7 +14,7 @@
     { "id": "schema-coordinates", "title": "Schema coordinates", "milestone": "not planned", "status": "unimplemented" },
     { "id": "mutations", "title": "Mutations", "milestone": "writes and batching", "status": "supported" },
     { "id": "http", "title": "GraphQL over HTTP", "milestone": "first beta", "status": "supported" },
-    { "id": "subscriptions", "title": "Subscriptions", "milestone": "after the first beta", "status": "partial" }
+    { "id": "subscriptions", "title": "Subscriptions", "milestone": "after the first beta", "status": "supported" }
   ],
   "rules": [
     { "id": "core/Language.Source-Text", "section": "2.1", "capability": "language", "applies": true, "cases": [ "language.source.unicode" ] },
@@ -150,10 +150,10 @@
     { "id": "core/Executing-Operations", "section": "6.2", "capability": "execution", "applies": true, "cases": [ "execution.operation.onlyTheSelected", "execution.mutation.selectedByName" ] },
     { "id": "core/Query", "section": "6.2.1", "capability": "execution", "applies": true, "cases": [ "execution.query.root" ] },
     { "id": "core/Mutation", "section": "6.2.2", "capability": "mutations", "applies": true, "cases": [ "execution.mutation.serialOrder", "execution.mutation.slowestChild", "execution.mutation.nullableError" ] },
-    { "id": "core/Subscription", "section": "6.2.3", "capability": "subscriptions", "applies": true, "cases": [] },
-    { "id": "core/Source-Stream", "section": "6.2.3.1", "capability": "subscriptions", "applies": true, "cases": [] },
-    { "id": "core/Subscription.Response-Stream", "section": "6.2.3.2", "capability": "subscriptions", "applies": true, "cases": [] },
-    { "id": "core/Unsubscribe", "section": "6.2.3.3", "capability": "subscriptions", "applies": true, "cases": [] },
+    { "id": "core/Subscription", "section": "6.2.3", "capability": "subscriptions", "applies": true, "cases": [ "subscription.event.root" ] },
+    { "id": "core/Source-Stream", "section": "6.2.3.1", "capability": "subscriptions", "applies": true, "cases": [ "subscription.source.creation", "subscription.source.arguments", "subscription.source.variables", "subscription.source.empty" ] },
+    { "id": "core/Subscription.Response-Stream", "section": "6.2.3.2", "capability": "subscriptions", "applies": true, "cases": [ "subscription.event.selection", "subscription.event.arguments", "subscription.source.failure", "subscription.result.rootError" ] },
+    { "id": "core/Unsubscribe", "section": "6.2.3.3", "capability": "subscriptions", "applies": true, "cases": [ "subscription.unsubscribe", "subscription.unsubscribe.afterError" ] },
     { "id": "core/Executing-Selection-Sets", "section": "6.3", "capability": "execution", "applies": true, "cases": [ "execution.selection.recursive" ] },
     { "id": "core/Executing-the-Root-Selection-Set", "section": "6.3.1", "capability": "execution", "applies": true, "cases": [ "execution.root.fragmentOnly" ] },
     { "id": "core/Field-Collection", "section": "6.3.2", "capability": "execution", "applies": true, "cases": [ "execution.order.firstEncounter", "execution.directives.skipInclude", "execution.merge.subselections", "execution.fragment.repeated", "execution.abstract.order", "execution.abstract.mergeBelow", "execution.directives.repeatedFragment", "execution.directives.nullVariable" ] },
@@ -166,7 +166,7 @@
     { "id": "core/Handling-Execution-Errors", "section": "6.4.4", "capability": "execution", "applies": true, "cases": [ "execution.alias.list.nullableItem", "execution.alias.list.nullableList", "execution.alias.list.nonNull", "execution.nonNull.root", "execution.nullable.siblingErrors", "execution.nonNull.siblingErrors", "execution.nonNull.completedSiblingError" ] },
     { "id": "core/Response-Format", "section": "7.1", "capability": "response", "applies": true, "cases": [ "response.format.withoutErrors" ] },
     { "id": "core/Execution-Result", "section": "7.1.1", "capability": "response", "applies": true, "cases": [ "response.executionResult.dataAndErrors" ] },
-    { "id": "core/Response-Format.Response-Stream", "section": "7.1.2", "capability": "subscriptions", "applies": true, "cases": [] },
+    { "id": "core/Response-Format.Response-Stream", "section": "7.1.2", "capability": "subscriptions", "applies": true, "cases": [ "subscription.result.nullableError" ] },
     { "id": "core/Request-Error-Result", "section": "7.1.3", "capability": "response", "applies": true, "cases": [ "response.requestError.withoutData" ] },
     { "id": "core/Response-Position", "section": "7.1.4", "capability": "response", "applies": true, "cases": [ "response.position.aliasesAndIndexes" ] },
     { "id": "core/Data", "section": "7.1.5", "capability": "response", "applies": true, "cases": [ "response.data.null" ] },

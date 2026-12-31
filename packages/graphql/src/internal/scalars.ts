@@ -77,12 +77,12 @@ export const isPlain = (value: object): boolean => {
 
 /**
  * A copy with arrays and plain objects of its own, so that a change to one of
- * the two does not reach the other. An object of another kind becomes undefined,
- * which is no JSON: such an object can look like a plain one when it is read
- * again. It does not call itself, because JSON can be deeper than calls can be,
+ * the two does not reach the other. An object of another kind becomes what
+ * `other` gives. Without it that is undefined, which is no JSON: such an object can
+ * look like a plain one when it is read again. It does not call itself, because JSON can be deeper than calls can be,
  * and it copies a part once that is in more than one place.
  */
-export const copyJson = (json: unknown): unknown => {
+export const copyJson = (json: unknown, other: (part: object) => unknown = () => undefined): unknown => {
   const root = { json }
   const copies = new Map<object, object>([[root, root]])
   // A Map also visits the copies that are added during the loop.
@@ -94,7 +94,7 @@ export const copyJson = (json: unknown): unknown => {
       const known = copies.get(part)
       const own = known ?? (Arr.isArray(part) ? Array.from({ length: part.length }, (_, index): unknown => part[index]) : isPlain(part) ? Object.fromEntries(Object.entries(part)) : undefined)
       if (known === undefined && own !== undefined) copies.set(part, own)
-      Reflect.set(copy, key, own)
+      Reflect.set(copy, key, own ?? other(part))
     }
   }
   return root.json
@@ -272,7 +272,7 @@ export const customScalar = <A, E extends Schema.Json>(
     encode: (value: unknown) =>
       Effect.suspend(() => encode(value)).pipe(
         // The check is for what the response has. Reading a value again could give something else.
-        Effect.map(copyJson),
+        Effect.map((json) => copyJson(json)),
         // Whether there is a value is not up to a scalar. The same holds for `decode`.
         Effect.filterOrFail((json): json is E => json !== null && isJson(json), () => "The codec did not return JSON"),
         Effect.sandbox

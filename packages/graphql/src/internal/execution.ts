@@ -1,4 +1,4 @@
-import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, type Scope, Semaphore } from "effect"
+import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, Result, type Scope, Semaphore, Stream } from "effect"
 import type { CompiledSchema } from "../Schema.ts"
 import { decodeDefault, type InputBudget, describeProblem } from "./coercion.ts"
 import {
@@ -27,6 +27,9 @@ export interface ResponseError extends PublicError {
   /** Where the cause is in the document. */
   readonly locations?: ReadonlyArray<Location>
 }
+
+/** An error of a request that did not run, or of a source of events. No place in `data` belongs to it. */
+export type RequestError = Omit<ResponseError, "path">
 
 /** What a client receives. It has the shape and the order of keys that the GraphQL specification describes. */
 export interface ExecutionResult {
@@ -145,6 +148,52 @@ const withFreshStack = <A, E, R>(path: Position["path"], completion: Effect.Effe
       ))
   )
 
+/** Decodes the arguments of a selected field, or fails with what to tell the client about the first one that is wrong. */
+const decodeArguments = Effect.fnUntraced(function*<R>(schema: CompiledSchema<R>, field: FieldPlan<R>, selection: Selection, inputs: InputBudget): Effect.fn.Return<Readonly<Record<string, unknown>>, RequestError> {
+  const { types } = schema[definition]
+  const decoded: Array<readonly [string, unknown]> = []
+  const { args = new Map<string, never>() } = selection
+  // A query can select a field in very many places, and each of these has the same arguments. All of them for each object would multiply the response.
+  const refuse = (message: string, location: Location | undefined = selection.locations?.[0]): RequestError => ({ message, ...(location === undefined ? {} : { locations: [location] }) })
+  for (const [name, given] of args) {
+    const value = yield* Effect.mapError(given, (problem) => refuse(`Argument ${describeProblem(name, problem)}`, problem.location))
+    decoded.push([name, value])
+  }
+  const { defaulted, required } = absentIn(field.args)
+  for (const [name] of required) if (!args.has(name)) return yield* Effect.fail(refuse(`Argument "${name}" is required`))
+  for (const [name, { defaultInput, type }] of defaulted) {
+    if (args.has(name)) continue
+    // Compilation decoded it once, but a codec of the application may change its mind.
+    decoded.push([name, yield* Effect.mapError(decodeDefault(types, type, defaultInput, inputs), (problem) => refuse(`Argument ${describeProblem(name, problem)}`))])
+  }
+  return argumentsOf(field.args, decoded)
+})
+
+/**
+ * Creates the source of a subscription. The result has the errors for the
+ * client when that fails, and the stream fails with one when the source does.
+ *
+ * An operation that does not fit the schema is a defect, as it is for `execute`.
+ */
+export const createSource = Effect.fnUntraced(function*<R>(
+  schema: CompiledSchema<R>,
+  operation: Operation,
+  inputs: InputBudget
+): Effect.fn.Return<Result.Result<Stream.Stream<unknown, RequestError, R>, ReadonlyArray<RequestError>>, never, R | Scope.Scope> {
+  const root = schema[definition].types.get(rootNames.subscription)
+  // Validation makes sure that there is one, and the first is the one that the events are for.
+  const [selection] = operation.selections
+  const field = root?.kind === "Object" && selection !== undefined ? root.fields.get(selection.field) : undefined
+  if (selection === undefined || field?.subscribe === undefined) return yield* Effect.die(new Error("The operation has no source of events"))
+  const located = ({ message }: PublicError): RequestError => ({ message, ...(selection.locations === undefined ? {} : { locations: selection.locations }) })
+  // What it would add is what the effect or the stream fails with.
+  const report: Report = { add: () => {}, field: () => `${rootNames.subscription}.${selection.field}` }
+  const args = yield* Effect.result(decodeArguments(schema, field, selection, inputs))
+  if (Result.isFailure(args)) return Result.fail([args.failure])
+  const source = yield* Effect.result(field.subscribe(args.success, report))
+  return Result.isFailure(source) ? Result.fail([located(source.failure)]) : Result.succeed(Stream.mapError(source.success, located))
+})
+
 /**
  * Runs an operation. The result has every field error that occurred, up to
  * the one that says that the operation was stopped. The Effect itself never fails.
@@ -207,26 +256,6 @@ const run = Effect.fnUntraced(function*<R>(
       record(position, locations)({ message })
       return propagate
     })
-
-  const decodeArguments = Effect.fnUntraced(function*(field: FieldPlan<R>, position: Position) {
-    const decoded: Array<readonly [string, unknown]> = []
-    const { args = new Map<string, never>() } = position.selection
-    // A query can select a field in very many places, and each of these has the same arguments. All of them for each object would multiply the response.
-    const first = () => position.selection.locations?.slice(0, 1)
-    for (const [name, given] of args) {
-      const value = yield* Effect.catch(given, (problem) =>
-        fail(position, `Argument ${describeProblem(name, problem)}`, problem.location === undefined ? first() : [problem.location]))
-      decoded.push([name, value])
-    }
-    const { defaulted, required } = absentIn(field.args)
-    for (const [name] of required) if (!args.has(name)) return yield* fail(position, `Argument "${name}" is required`, first())
-    for (const [name, { defaultInput, type }] of defaulted) {
-      if (args.has(name)) continue
-      // Compilation decoded it once, but a codec of the application may change its mind.
-      decoded.push([name, yield* Effect.catch(decodeDefault(types, type, defaultInput, options.inputs), (problem) => fail(position, `Argument ${describeProblem(name, problem)}`, first()))])
-    }
-    return argumentsOf(field.args, decoded)
-  })
 
   /** Reads a part of a value that a resolver returned. That can run code of the application, such as a getter. */
   const read = <A>(part: () => A, position: Position) =>
@@ -305,7 +334,8 @@ const run = Effect.fnUntraced(function*<R>(
   }
 
   const executeField = (field: FieldPlan<R>, parent: unknown, position: Position) =>
-    decodeArguments(field, position).pipe(
+    decodeArguments(schema, field, position.selection, options.inputs).pipe(
+      Effect.catch(({ locations, message }) => fail(position, message, locations)),
       Effect.flatMap((args) =>
         // A type only selects from values that its fields accept. The permit
         // covers the resolver and not its children, which need permits too.
@@ -397,7 +427,7 @@ const run = Effect.fnUntraced(function*<R>(
 
   const data = yield* catchPropagated(executeSelections(
     rootNames[operation.type],
-    undefined,
+    operation.event,
     { path: [], parent: "", selection: { responseKey: "", field: "", selections: () => operation.selections } },
     operation.type === "mutation" ? 1 : "unbounded"
   ), Effect.succeed(null))

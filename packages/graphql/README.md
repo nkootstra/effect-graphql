@@ -109,7 +109,8 @@ To answer requests of clients, [serve it over HTTP](#serve-it-over-http). The re
 
 | Supported | Not supported yet |
 |---|---|
-| Queries and mutations with names, more than one operation in a document, aliases | Subscriptions. After 0.1.0-beta.0 a schema can declare them, but nothing runs them yet |
+| Queries and mutations with names, more than one operation in a document, aliases | `@defer` and `@stream` |
+| [Subscriptions](#subscriptions), after 0.1.0-beta.0 and in your own process | Subscriptions over HTTP or WebSocket |
 | Arguments with literals, lists, input objects and variables, and defaults of all of these | |
 | Objects, interfaces, unions, lists, enums, the five built-in scalars and your own | |
 | Merging of fields with the same response key, fragments, and `__typename` | |
@@ -319,6 +320,7 @@ The library uses the spans, metrics and logs of Effect. Your application chooses
 | `GraphQL.prepare` | Parsing and checking a document |
 | `GraphQL.operation` | Running an operation, with the attributes `graphql.operation.type`, `graphql.operation.outcome` and, if the client gave one, `graphql.operation.name` |
 | `GraphQL.execute` | All of `Gql.execute`, around the two before |
+| `GraphQL.subscribe` | Starting a subscription. It ends when the stream is there, and each event then has a `GraphQL.operation` |
 
 A field has no span of its own, because a response can have thousands of them. Give your services spans with `Effect.fn`, and these show up below the operation.
 
@@ -328,9 +330,9 @@ A field has no span of its own, because a response can have thousands of them. G
 | `graphql_requests_refused` | `reason` | Documents and variables that the library refused before a resolver ran. `Gql.prepare` counts too, when you call it yourself |
 | `graphql_batch_size` | | How many requests a loader gave to its resolver together |
 
-- `type` is `query` or `mutation`.
+- `type` is `query`, `mutation` or `subscription`. An operation of the last one is one event.
 - `outcome` is `success`, `partial` (data with errors), `failed` (no data left), `stopped` (by `limits.work`), `interrupted` (by a client that left, or a deadline) or `defect`.
-- `reason` is `parse`, `validate`, `select`, `variables`, `work` or, after 0.1.0-beta.0, `operation` for a subscription, which `execute` and the route do not run. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
+- `reason` is `parse`, `validate`, `select`, `variables`, `work` or, after 0.1.0-beta.0, `operation` for one of a type that does not run there: a subscription for `execute` and the route, and a query or a mutation for `subscribe`. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
 
 No label has a text of the client, not even the name of an operation. A metric keeps every combination of its labels, so a client could fill the memory with those. Spans do have such text: the name of the operation, and in a `GraphQL.prepare` that failed the errors for the client, which name parts of its document.
 
@@ -502,6 +504,87 @@ const invoices = RequestResolver.makeGrouped({
 `makeGrouped` starts one batch for each key, so a read never mixes tenants, viewers or sets of columns. A resolver can deny one request of a batch with `Exit.fail(new NotAllowed())`, and the others keep their result.
 
 With a loader for each operation and a resolver that remembers nothing, operations share no batch and no result, whatever is in the request. The fields above are then only for one operation that reads for more than one tenant, viewer or set of columns. They are necessary when something behind the loader is shared and remembers results, such as `RequestResolver.withCache` or a cache of your own.
+
+## Subscriptions
+
+These exist in the version after 0.1.0-beta.0. A root field of a subscription is made with `Gql.subscription`. Its `subscribe` returns a `Stream` of Effect with the events, and its `resolve` runs for each event:
+
+```ts
+import { Context, Effect, PubSub, Result, Schema, Stream } from "effect"
+
+const Message = Schema.Struct({ room: Schema.String, text: Schema.String })
+const MessageType = Gql.object("Message", Message, { text: Gql.property("text", Gql.nonNull(Gql.String)) })
+
+class Messages extends Context.Service<Messages, PubSub.PubSub<typeof Message.Type>>()("app/Messages") {}
+
+const api = Gql.schema({
+  query: { /* as before */ },
+  subscription: {
+    messageAdded: Gql.subscription({
+      args: { room: Gql.nonNull(Gql.ID) },
+      output: MessageType,
+      subscribe: (args) =>
+        Effect.gen(function*() {
+          const events = yield* PubSub.subscribe(yield* Messages)
+          return Stream.fromSubscription(events).pipe(Stream.filter(({ room }) => room === args.room))
+        }),
+      resolve: (message) => Effect.succeed(message)
+    })
+  }
+})
+
+const program = Effect.gen(function*() {
+  const compiled = yield* Gql.compile(api)
+  const started = yield* Gql.subscribe(compiled, { document: `subscription { messageAdded(room: "1") { text } }` })
+  if (Result.isFailure(started)) return yield* Effect.log(started.failure)
+  yield* Stream.runForEach(started.success, (result) => Effect.log(result))
+}).pipe(Effect.scoped)
+```
+
+`subscribe` needs a `Scope`, and its success is a `Result`:
+
+- **A failure** is the response for a client whose subscription does not start: the document is not valid, a variable does not fit, or the source cannot be created.
+- **A success** is a stream with one result for each event. Nothing of the source is missed in between, because it exists before `subscribe` returns.
+
+Each event runs as an operation of its own, with its own limits, errors and services. The variables are decoded once, when the subscription starts. Each event gets a copy of their arrays and plain objects, but an instance of a class that a codec made is the same for all events, so do not change it. An error in a resolver is in the result of that event, with `data` as for a query, and the next event still comes.
+
+| How it ends | What the stream does | What clients may learn |
+|---|---|---|
+| The source ends | It ends | |
+| The source fails | It fails with a `SubscriptionError`, after the results that came before | `errors` of that error, which your policy or `mask` made |
+| You take no more results, or interrupt it | It stops, and so does the event that runs | |
+| The scope closes | It is interrupted, and so is the event that runs | |
+
+In each case the source is released once, after the event that runs. The stream runs once, and only while the scope is open. Closing the scope waits for the event that runs, so a resolver or a layer of the event may not close it and wait for that: the two would wait for each other forever. To end the subscription from there, let the layer in `services` fail. To subscribe again, call `subscribe` again.
+
+**A slow consumer slows down the source.** The library asks for the next event when you take the next result, and keeps none in between. Some sources cannot wait, such as a `PubSub.unbounded`, whose events then stay in memory for each slow subscriber. Bound them where you make them, with `PubSub.sliding` or `PubSub.dropping`, or on the stream, with `Stream.buffer({ capacity: 16, strategy: "sliding" })`.
+
+### Services of an event
+
+`execute` runs once, and a subscription for as long as its client stays. So give the services that belong to one operation, such as a viewer and loaders, as a layer:
+
+```ts
+const started = yield* Gql.subscribe(compiled, request, {
+  services: Layer.merge(viewer, Layer.effect(UserLoader, makeUserLoader)),
+  timeout: "10 seconds"
+})
+```
+
+The layer is built once for the source, which has it until the subscription ends, and again for each event. So a loader remembers nothing of an earlier event. `timeout` limits how long the source takes to start, and then the operation of each event. It does not limit the time between events. There is no limit without it.
+
+Services that you provide around `subscribe` are the same for all events. Do not provide a loader that way: it would answer the second event with what it read for the first.
+
+### Authorization of a subscription
+
+A viewer can lose access while the subscription is open. Check at the start, and again for each event:
+
+- **At the start,** fail in `subscribe` of the field. There is no source then, and the client gets the error.
+- **For each event,** fail in `resolve` or in a field below it, with a check that reads the present state. The client gets the error for that event only.
+- **To end the subscription,** fail in the `services` layer, for example because a session has expired. It is built before each event, so that event does not run. The stream then fails with the error of your layer.
+
+A layer that only reads what the client sent at the start, such as the name in a token, does not notice that access is lost. Let it ask the store of your sessions, or compare the time at which the token expires.
+
+A subscription that is open and has no events is not checked. If it has to end then too, end the stream of your source, for example with `Stream.interruptWhen`.
 
 ## Declare a schema
 
