@@ -145,7 +145,8 @@ describe("a document with a subscription", () => {
       const asQuery = yield* time("query", "Query")
       // Reading the directives again for each operation takes 20 times as long.
       expect((yield* time("subscription", "Subscription")) / asQuery).toBeLessThan(5)
-    }))
+      // Only the ratio says something. On a busy machine both take long.
+    }), 60_000)
 
   it.effect("can run its queries", () => {
     const { calls, schema } = counting()
