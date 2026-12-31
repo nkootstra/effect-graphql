@@ -7,7 +7,7 @@ const source = "packages/graphql/src"
 
 describe("pr:create", () => {
   it("opens one pull request for a clean, reviewed branch", () => {
-    const fixture = pullRequestFixture()
+    const fixture = pullRequestFixture({ allContracts: true })
     writeFiles(fixture.root, {
       [`${source}/internal/compiled.ts`]: `import { Effect } from "effect"\nexport const plan = Effect.succeed("compiled")\n`
     })
@@ -28,7 +28,8 @@ describe("pr:create", () => {
     const body = readFileSync(calls[0]?.at(-1) ?? "", "utf8")
     expect(body).toContain("Describes the fixture change.")
     expect(body).toContain(`\`${head}\` on \`${fixture.base}\``)
-    expect(body).toContain("- behavior: passed")
+    // The small set of the other scenarios has one test. This one has to run the real contract tests.
+    expect(Number(/^- behavior: passed \((\d+) contract tests\)$/m.exec(body)?.[1])).toBeGreaterThan(1000)
     expect(body).toContain("### Review\n\nNo boundary changed.")
   })
 

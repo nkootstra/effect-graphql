@@ -56,12 +56,12 @@ export const commit = (cwd: string, message = validMessage): string => {
   return git(cwd, "rev-parse", "HEAD")
 }
 
-/** A copy of this repository's current files with its installed packages linked in. */
-export const copyRepository = (): string => {
+/** A copy of this repository's current files, without the `omitted` ones, with its installed packages linked in. */
+export const copyRepository = (omitted: (file: string) => boolean = () => false): string => {
   const root = join(temporaryDirectory(), "repository")
   const files = git(repositoryRoot, "-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard").split("\n")
   for (const file of files) {
-    if (existsSync(join(repositoryRoot, file))) cpSync(join(repositoryRoot, file), join(root, file))
+    if (!omitted(file) && existsSync(join(repositoryRoot, file))) cpSync(join(repositoryRoot, file), join(root, file))
   }
   for (const directory of ["node_modules", "packages/graphql/node_modules", "test/conformance/reference/node_modules"]) {
     symlinkSync(join(repositoryRoot, directory), join(root, directory))
@@ -80,9 +80,23 @@ export interface PullRequestFixture {
   readonly clientCalls: () => ReadonlyArray<ReadonlyArray<string>>
 }
 
-/** A branch ready for `pr:create`: a real Git remote, and a stub in place of the GitHub client. */
-export const pullRequestFixture = ({ signedIn = true } = {}): PullRequestFixture => {
-  const root = copyRepository()
+export const contracts = "packages/graphql/test/contracts"
+
+/**
+ * A branch ready for `pr:create`: a real Git remote, and a stub in place of the GitHub client.
+ * The command runs the real check, but over one small contract test, unless `allContracts` keeps all of them.
+ */
+export const pullRequestFixture = ({ signedIn = true, allContracts = false } = {}): PullRequestFixture => {
+  const root = copyRepository((file) => !allContracts && file.startsWith(`${contracts}/`))
+  if (!allContracts) {
+    writeFiles(root, {
+      [`${contracts}/small.test.ts`]: `import { expect, it } from "@effect/vitest"
+import { Effect } from "effect"
+
+it.effect("succeeds", () => Effect.map(Effect.succeed(1), (value) => expect(value).toBe(1)))
+`
+    })
+  }
   const outside = dirname(root)
   const remote = join(outside, "remote.git")
   const bin = join(outside, "bin")
