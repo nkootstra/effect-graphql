@@ -4,7 +4,7 @@
 
 Declare interfaces with `interface` and `signature`, and unions with `union`.
 
-An object type lists its interfaces in `implements`, and TypeScript and `compile` check that its fields fit them. A resolver for an interface or a union returns `as(Type, value)`, so a value without a type, or with the wrong one, does not typecheck. That needs types whose own names TypeScript knows. An object type that only an interface leads to goes in the new option `types` of `schema`.
+An object type lists its interfaces in `implements`, and TypeScript and `compile` check that its fields fit them. A resolver for an interface or a union returns `as(Type, value)`, so a value without a type, or with the wrong one, does not typecheck. That needs types whose own names TypeScript knows. An object type that only an interface leads to goes in the option `types` of `schema`.
 
 `__typename` works on every type with fields. Fields with the same response key are compared for each object type that a value can have. A document that needs more than ten times the limit `selections` of these comparisons is refused.
 
