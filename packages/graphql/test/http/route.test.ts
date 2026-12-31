@@ -597,6 +597,26 @@ describe("the application", () => {
     }).pipe(withServer(routes))
   })
 
+  it.effect("can refuse a request in a middleware before anything reads its document", () => {
+    const { schema } = counting()
+    const signedIn = HttpRouter.middleware((handled) =>
+      Effect.flatMap(HttpServerRequest.HttpServerRequest, ({ headers, method }) =>
+        method === "OPTIONS" || headers["x-user"] !== undefined
+          ? handled
+          : Effect.succeed(HttpServerResponse.empty({ status: 401, headers: { connection: "close" } }))))
+    const route = GqlHttp.route(schema, { path: "/graphql", allowedOrigins: ["https://app.example.com"] }).pipe(Layer.provide(signedIn.layer))
+    return Effect.gen(function*() {
+      const unknown = yield* send({ query: "{ nothing }" }, { headers: { ...json, origin: "https://app.example.com" } })
+      const known = yield* send({ query: "{ nothing }" }, as("ada"))
+      const preflight = yield* send(undefined, { method: "OPTIONS", headers: { origin: "https://app.example.com", "access-control-request-method": "POST" } })
+
+      expect([unknown.status, unknown.body, unknown.headers["access-control-allow-origin"]]).toEqual([401, "", undefined])
+      expect(unknown.headers["connection"]).toBe("close")
+      expect([known.status, known.body]).toMatchObject([422, { errors: [{ message: expect.stringContaining("nothing") }] }])
+      expect([preflight.status, preflight.headers["access-control-allow-origin"]]).toEqual([204, "https://app.example.com"])
+    }).pipe(withServer(route))
+  })
+
   describe.each(["/GRAPHQL", "/graphql/", "/%67raphql", "//graphql", "/graphql;a=b"])("that also gets requests for %s", (url) => {
     it.effect("reaches the route by default", () => {
       const { server } = endpoint()
