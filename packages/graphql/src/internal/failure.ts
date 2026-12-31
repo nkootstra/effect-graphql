@@ -30,6 +30,8 @@ export const toPublicError = <E>(expose: Expose<E>, report: Report) => (cause: C
   try {
     // Only the message, because a policy may return an object that has more, such as the error itself.
     const { message } = expose(failure.error)
+    // A cast or `any` can hide that this is not a string, and the response may only have a string.
+    if (typeof message !== "string") throw new TypeError("The errors policy of the field returned a message that is not a string")
     report.add({ message })
     return Effect.fail({ message })
   } catch (defect) {
