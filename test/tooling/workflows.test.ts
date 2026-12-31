@@ -50,7 +50,7 @@ describe("the conformance workflow", () => {
       expect(commands(job)).toContain(`pnpm run test:${job}`)
     }
     expect(commands("http-conformance")).toEqual(expect.arrayContaining([
-      "pnpm run test:example", 'pnpm run check:package example --from "$RUNNER_TEMP/package"'
+      "pnpm run test:http", "pnpm run test:example", 'pnpm run check:package example --from "$RUNNER_TEMP/package"'
     ]))
     expect(commands("native-effect")).toContain("node scripts/check-native-effect.ts")
     expect(commands("package")).toContain('pnpm run check:package pack --out "$RUNNER_TEMP/package"')
@@ -76,7 +76,7 @@ describe("the conformance workflow", () => {
       "fail-fast": false,
       matrix: { node: ["22.18.0", "22.24.0", "24.11.0", "24.24.0", "26.0.0", "26.15.1"] }
     })
-    // The example needs a newer Node 22 than the library, for its platform package.
+    // The server in the tests and the example needs a newer Node 22 than the library.
     expect(workflow.jobs["http-conformance"]?.strategy).toEqual({
       "fail-fast": false,
       matrix: { node: ["22.19.0", "22.24.0", "24.11.0", "24.24.0", "26.0.0", "26.15.1"] }
@@ -89,7 +89,7 @@ describe("the conformance workflow", () => {
     expect(commands("lowest-effect")).toEqual([
       "pnpm install --frozen-lockfile",
       "node scripts/ci/use-lowest-effect.ts",
-      ...["typecheck", "test:contracts", "test:core-conformance", "test:reference-parity", "test:http-conformance", "test:example"]
+      ...["typecheck", "test:contracts", "test:core-conformance", "test:reference-parity", "test:http-conformance", "test:http", "test:example"]
         .map((name) => `pnpm run ${name}`)
     ])
   })

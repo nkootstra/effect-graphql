@@ -96,7 +96,7 @@ const summary = [
   `- ${coverage.outside.length} core cases have a schema that its API cannot declare yet, so they did not reach the library`,
   `- ${known.corpus.length} core cases ran with the pinned GraphQL.js ("${groups.reference}")`,
   `- ${known.http.length} HTTP cases ran with a fixture server ("${groups.http}")`,
-  `- ${known.http.length - coverage.outsideExample.length} HTTP cases passed with the example, which is not part of the library ("${groups.example}")`,
+  `- ${known.http.length} HTTP cases passed with the library ("${groups.nativeHttp}")`,
   `- ${covered.length} of ${coverage.rules.length} listed sections have a case`,
   "",
   capabilityTable(coverage),

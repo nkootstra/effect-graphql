@@ -1,8 +1,8 @@
 # GraphQL over HTTP: an example
 
-An HTTP server with one GraphQL route, built with `effect/http` and `@nkootstra/effect-graphql`. It reuses the services of an existing application, gives each request its own services, reads users in batches, and stops the work of a client that disconnects.
+An HTTP server with one GraphQL route, built with `effect/http` and `@nkootstra/effect-graphql/http`. It reuses the services of an existing application, gives each request its own services, reads users in batches, and stops the work of a client that disconnects.
 
-**This is an example and not a supported adapter. Do not use it in production.** The library itself has no HTTP support yet. [What is missing](#what-is-missing) lists what a real server needs.
+The route is a supported part of the library. **The rest is an example: do not use it in production as it is.** [What is missing](#what-is-missing) lists what a real server needs.
 
 ## Start it
 
@@ -117,32 +117,17 @@ npm install
 |---|---|
 | `src/users.ts` | The application: a `Users` service and its layer. It knows nothing about GraphQL or HTTP |
 | `src/schema.ts` | The GraphQL schema over that service, and two services of a request: `Viewer` says who sent it, and `UserLoader` reads users in batches |
-| `src/route.ts` | The route: it reads a request, runs it with `prepare` and `execute`, and chooses the status |
-| `src/app.ts` | The route with this schema, and the layers of a request: the viewer from a header, and the loader |
+| `src/app.ts` | The route of the library with this schema, and the layers of a request: the viewer from a header, and the loader |
 | `src/main.ts` | The host: it provides the layers and a Node server, and is the only file that starts a runtime |
 
 - **Services of the application** are built once, when the server starts.
 - **Services of a request** come from the `request` layer. The route builds it in the scope of the request, so its finalizers run when the request ends. The loader is one of these services, because it remembers what it read.
 - **A client that disconnects** interrupts the fiber of its request. That interrupts the resolvers, and runs their finalizers and those of the request layer.
-- **A body** may have 256 KiB. The server counts the bytes while they arrive, whatever `Content-Length` says, and parses nothing of a body that is larger.
-
-| Request | Status |
-|---|---|
-| Every field succeeded | 200 |
-| A field failed, also when that leaves no data, or the operation was stopped because it needs too much work | 294 |
-| The body is not JSON in UTF-8, or the document has a syntax error or exceeds the size, token or depth limit of the library | 400 |
-| Another method than `POST` | 405 |
-| The body is too large | 413 |
-| Another `Content-Type` than `application/json`, with or without `charset=utf-8` | 415 |
-| The body has the wrong shape, the document, the operation name or the variables are not valid, or the operation can need too much work | 422 |
-
-Every response in this table has the type `application/graphql-response+json`. Only the first two kinds of request run resolvers.
+The [README of the library](../../packages/graphql/README.md#what-a-client-gets) lists the status of each kind of request.
 
 ## What is missing
 
 - **Authentication.** The server believes the `X-User-Id` header.
-- **Content negotiation.** The route ignores `Accept`, also for a client that only knows `application/json`.
-- **GET requests.**
-- **CORS, and protection against cross-site requests** beyond the `Content-Type` it requires.
+- **CORS, and protection against cross-site requests.** Only a mutation has some, because it needs a `Content-Type` that a page cannot send without asking first.
 - **Limits** on the time a request may take, and on the number of requests.
 - **Metrics and traces** of GraphQL operations.

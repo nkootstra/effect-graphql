@@ -1,9 +1,9 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
+import * as GqlHttp from "@nkootstra/effect-graphql/http"
 import { Context, Deferred, Effect, Layer, Queue, Ref } from "effect"
 import { HttpRouter, HttpServer, type HttpServerRequest } from "effect/http"
 import { connect } from "node:net"
 import { requestLayer } from "../src/app.ts"
-import { graphqlRoute, type RouteOptions } from "../src/route.ts"
 import { schema, type UserLoader, type Viewer } from "../src/schema.ts"
 import { type User, Users } from "../src/users.ts"
 
@@ -12,8 +12,6 @@ export const grace: User = { id: "2", name: "Grace", email: "grace@example.com",
 
 /** What the server did, seen from outside the route. */
 export class Activity extends Context.Service<Activity, {
-  /** How often a resolver asked for users. Every query in these tests that may not run would do that. */
-  readonly reads: Ref.Ref<number>
   /** The ids that each read by id asked for. */
   readonly ids: Ref.Ref<ReadonlyArray<ReadonlyArray<string>>>
   readonly applicationLayers: Ref.Ref<number>
@@ -23,7 +21,6 @@ export class Activity extends Context.Service<Activity, {
 }>()("test/Activity") {
   static readonly layer = Layer.effect(Activity, Effect.gen(function*() {
     return {
-      reads: yield* Ref.make(0),
       ids: yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]),
       applicationLayers: yield* Ref.make(0),
       requestLayers: yield* Ref.make(0),
@@ -32,24 +29,23 @@ export class Activity extends Context.Service<Activity, {
   }))
 }
 
-interface ServerOptions extends Pick<RouteOptions<never, never>, "maxBodySize"> {
+interface ServerOptions {
   /** Runs before a user is read. */
   readonly onRead?: Effect.Effect<void>
 }
 
 /** The same schema and route as the application, with another backend. */
-const serve = ({ maxBodySize, onRead = Effect.void }: ServerOptions) => {
+const serve = ({ onRead = Effect.void }: ServerOptions) => {
   const users = Layer.effect(Users, Effect.gen(function*() {
-    const { applicationLayers, ids, reads } = yield* Activity
+    const { applicationLayers, ids } = yield* Activity
     yield* Ref.update(applicationLayers, (count) => count + 1)
-    const read = Effect.andThen(Ref.update(reads, (count) => count + 1), onRead)
     const stored = yield* Ref.make([ada, grace])
     return {
-      all: Effect.andThen(read, Ref.get(stored)),
+      all: Effect.andThen(onRead, Ref.get(stored)),
       // Returns the users in another order than that of the ids, as a database may.
       findMany: (wanted: ReadonlyArray<string>) =>
         Ref.update(ids, (all) => [...all, wanted]).pipe(
-          Effect.andThen(read),
+          Effect.andThen(onRead),
           Effect.andThen(Ref.get(stored)),
           Effect.map((all) => all.filter(({ id }) => wanted.includes(id)))
         ),
@@ -63,7 +59,7 @@ const serve = ({ maxBodySize, onRead = Effect.void }: ServerOptions) => {
       yield* Effect.acquireRelease(Ref.update(requestLayers, (count) => count + 1), () => Queue.offer(released, "released"))
     }))
   )
-  return graphqlRoute(schema, { path: "/graphql", request, ...(maxBodySize === undefined ? {} : { maxBodySize }) }).pipe(
+  return GqlHttp.route(schema, { path: "/graphql", request }).pipe(
     HttpRouter.provideRequest(Layer.merge(users, Layer.effect(Activity, Activity))),
     (route) => HttpRouter.serve(route, { disableLogger: true, disableListenLog: true }),
     // Listens on a free port of 127.0.0.1, until the test ends.

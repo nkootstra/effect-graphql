@@ -27,13 +27,15 @@ export const listen = async (listener: RequestListener, calls: Endpoint["calls"]
 /** Sends the request of one case over a real connection. */
 export const exchange = (endpoint: Endpoint, input: HttpCase): Promise<Response> => {
   const url = new URL(endpoint.url)
-  for (const [name, value] of Object.entries(input.query ?? {})) url.searchParams.set(name, value)
+  for (const [name, values] of Object.entries(input.query ?? {})) {
+    for (const value of [values].flat()) url.searchParams.append(name, value)
+  }
   return fetch(url, {
     method: input.method,
     redirect: "manual",
     headers: { ...input.headers },
     // Bytes, because `fetch` adds a Content-Type of its own to text.
-    ...(input.body === undefined ? {} : { body: new TextEncoder().encode(input.body) })
+    ...(input.body === undefined ? {} : { body: typeof input.body === "string" ? new TextEncoder().encode(input.body) : input.body })
   })
 }
 

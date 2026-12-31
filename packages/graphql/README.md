@@ -63,7 +63,7 @@ This prints:
 
 `execute` never fails. A document that is not valid, an operation that does not exist or a variable that does not fit gives a result with `errors` and without `data`, and then no resolver runs. An error in a resolver gives `errors` next to the `data` of the other fields. Interrupting `execute` interrupts its resolvers.
 
-The library has no HTTP support yet. The repository has [an example](https://github.com/nkootstra/effect-graphql/tree/main/examples/http) of a server with one route that you can run. It is not part of this package and not for production.
+To answer requests of clients, [serve it over HTTP](#serve-it-over-http). The repository has [an example](https://github.com/nkootstra/effect-graphql/tree/main/examples/http) of a server that you can run.
 
 ## What a document can use
 
@@ -125,6 +125,84 @@ Set `listSize` to what your lists usually have at most, and `work` to what your 
 The limits do not cover what your resolvers do, or the size of the variables before `execute` gets them. Limit the size of a request before you read it. Resolvers that use the same variable can get the same object, so do not change it.
 
 A request gives others a turn while it runs, and stops at an interruption, so a deadline with `Effect.timeout` works. A large request is therefore not synchronous, also when all its resolvers are: `Effect.runSync` works for small ones only. Lists of an interface or a union cost the most, because selections for one of the types make the library plan again for each combination of types. A request keeps at most 50,000 selections of these plans, or one that is larger, drops the oldest and plans them again when it needs them. The objects that are not finished use at most as many at each depth. Others wait, so such a query can run fewer resolvers at once than `concurrency` allows.
+
+## Serve it over HTTP
+
+`@nkootstra/effect-graphql/http` adds an endpoint to the `HttpRouter` of Effect. It follows the September 2026 edition of [GraphQL over HTTP](https://http-spec.graphql.org/September2026/). You choose the server and the runtime. The main import loads nothing for HTTP.
+
+**It has no deadline and no protection against requests from other websites yet.** Until it has, put these in front of the route.
+
+This is a whole server for Node. It uses the `api` and `users` from [the first example](#run-a-query), and needs `@effect/platform-node`:
+
+```ts
+import * as GqlHttp from "@nkootstra/effect-graphql/http"
+import { NodeHttpServer, NodeRuntime } from "@effect/platform-node"
+import { HttpRouter } from "effect/http"
+import { createServer } from "node:http"
+
+const server = GqlHttp.route(api, { path: "/graphql" }).pipe(
+  HttpRouter.provideRequest(users),
+  (route) => HttpRouter.serve(route),
+  Layer.provide(NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 4000 }))
+)
+
+NodeRuntime.runMain(Layer.launch(server))
+```
+
+`route` takes the options of `compile`, with the same defaults, and these:
+
+| Option | Default | What it does |
+|---|---|---|
+| `path` | | The path of the endpoint |
+| `request` | None | A layer with the services of one request, such as the viewer and the loaders |
+| `maxBodySize` | 256 KiB | The largest body. The bytes are counted while they arrive, whatever `Content-Length` says, and nothing of a larger body is parsed |
+| `partialSuccessStatus` | 294 | The status of a response with `data` and `errors`. The other choice is 200 |
+
+### Services of a request
+
+The `request` layer is built for each operation, after everything that can refuse it and just before the first resolver. It is released when the request ends. It can use the `HttpServerRequest`:
+
+```ts
+class Viewer extends Context.Service<Viewer, { readonly id: string }>()("app/Viewer") {}
+
+const viewer = Layer.effect(Viewer, Effect.gen(function*() {
+  const { headers } = yield* HttpServerRequest.HttpServerRequest
+  return yield* authenticate(headers["authorization"])
+}))
+
+const route = GqlHttp.route(api, { path: "/graphql", request: Layer.merge(viewer, UserLoader.layer) })
+```
+
+- Each request has services of its own, also when the rest of the application is built from the same layer. So nothing that a loader remembers reaches another user. Services that all requests share, such as a pool of connections, belong in `HttpRouter.provideRequest`.
+- An error of the layer becomes the response, as an error of any route of Effect does. Give it a `HttpServerRespondable` to choose the status, such as 401. A request that is refused earlier never gets there, so someone who is not signed in can still learn from the errors which fields the schema has. If that may not happen, authenticate in a middleware around the route. A defect gives an empty response with status 500.
+- When a client disconnects, its resolvers are interrupted, and the finalizers of the resolvers and of this layer run. A write that has started is interrupted too, unless it uses `Effect.uninterruptible`.
+
+### What a client gets
+
+The last column says who decides that: the specification with a *must* or a *should*, or this library where the specification leaves it open.
+
+| Request | Response | Decided by |
+|---|---|---|
+| `POST` with a query or a mutation as `application/json` | Runs it. 200 without errors | Must, and should for the status |
+| The same, and a field fails or the operation is stopped by a limit | 294, also when `data` is `null` | Should. 200 is an option for clients or proxies that do not know 294 |
+| `GET` with a query in the parameters of the URL | As for `POST` | Library: `GET` is optional |
+| `HEAD` | As for `GET`, without the body. It runs the query | HTTP |
+| `GET` or `HEAD` with a mutation | 405 with `Allow: POST` | Must not run. Should for the status |
+| `OPTIONS` | 204 with `Allow` | Library |
+| Another method | 405 with `Allow` | Should |
+| `Accept` allows neither `application/graphql-response+json` nor `application/json` | 406 | Should. Ignoring the header is also allowed |
+| No `Accept`, or an empty one | As for `application/graphql-response+json` | Library |
+| A `Content-Type` that is missing, is not `application/json`, or has another charset than UTF-8 | 415 | Should. The status for a missing one is a choice of the library |
+| A body with a `Content-Encoding` | 415 | Library |
+| A body over `maxBodySize` | 413 | Should |
+| A body that is not UTF-8 or not JSON, or a document that has a syntax error or is over a limit for reading it | 400 | Should |
+| Parameters of the wrong type, no `query`, a document that is not valid, an operation that does not exist, variables that do not fit, or an estimate over `limits.work` | 422 | Should |
+| A list of requests | 422, and none of them runs | Library: the specification has no batches |
+| A parameter of the URL more than once | 422 | Library |
+
+- **The type** is `application/graphql-response+json`. A client that accepts only `application/json`, or prefers it, gets that for a response with a 2xx status. Every refusal has the first type, because only that one says that the response comes from GraphQL.
+- **Caches** store no result: it has `Cache-Control: no-store`, because a cache cannot see that an answer depends on the viewer. It also has `Vary: Accept`. The response to `OPTIONS` has neither, and your services decide about their own responses. For answers that everyone may have, replace the header in a middleware around the route.
+- **Limits of the server** come before the route. Node itself answers 431 when the headers and the URL together are over 16 KiB, so use `POST` for a long query.
 
 ## Mutations
 

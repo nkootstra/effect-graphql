@@ -1,14 +1,14 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
-import * as Gql from "@nkootstra/effect-graphql"
 import { ByteSize, Data, Effect, Layer, ManagedRuntime } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
-import { graphqlRoute } from "../src/route.ts"
+import * as GqlHttp from "../../src/http.ts"
+import * as Gql from "../../src/index.ts"
 
 const errors = () => ({ message: "This field always fails" })
 
 class Broken extends Data.TaggedError("Broken") {}
 
-/** Serves the schema of the shared HTTP cases with the route of this example, as far as the library can declare it. */
+/** Serves the schema of the shared HTTP cases with the route of the library. */
 export const startConformanceServer = async (bodyLimit: number) => {
   const calls: Array<"query" | "mutation"> = []
   const answer = <A, E>(result: Effect.Effect<A, E>, operation: "query" | "mutation" = "query") => Effect.suspend(() => {
@@ -28,7 +28,7 @@ export const startConformanceServer = async (bodyLimit: number) => {
     }
   })
   const runtime = ManagedRuntime.make(
-    HttpRouter.serve(graphqlRoute(schema, { path: "/graphql", request: Layer.empty, maxBodySize: ByteSize.bytes(bodyLimit) }), {
+    HttpRouter.serve(GqlHttp.route(schema, { path: "/graphql", maxBodySize: ByteSize.bytes(bodyLimit) }), {
       disableLogger: true,
       disableListenLog: true
     }).pipe(Layer.provideMerge(NodeHttpServer.layerTest))

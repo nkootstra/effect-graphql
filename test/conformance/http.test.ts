@@ -1,12 +1,8 @@
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
-import { isDeepStrictEqual } from "node:util"
 import { describe, expect, it, onTestFinished } from "vitest"
-import type { Coverage } from "../../scripts/conformance/coverage.ts"
-import { startConformanceServer } from "../../examples/http/test/conformance-server.ts"
-import { bodyLimit, type HttpCase, httpCases } from "./http/cases.ts"
+import { startConformanceServer } from "../../packages/graphql/test/http/conformance-server.ts"
+import { bodyLimit, httpCases } from "./http/cases.ts"
 import { type Defect, startFixtureServer } from "./http/fixture-server.ts"
-import { type Endpoint, exchange, httpDifferences, listen } from "./http/harness.ts"
+import { exchange, httpDifferences, listen } from "./http/harness.ts"
 
 const start = async (defect?: Defect) => {
   const endpoint = await startFixtureServer(defect)
@@ -26,49 +22,16 @@ describe("harness only: a correct fixture server", () => {
   })
 })
 
-// The library has no HTTP support. These cases run with the route of the example, which applications can copy.
-const { outsideExample } = JSON.parse(readFileSync(join(import.meta.dirname, "coverage.json"), "utf8")) as Coverage
-const isOutside = new Set(outsideExample.map((item) => item.case))
-const startExample = async () => {
+const startLibrary = async () => {
   const endpoint = await startConformanceServer(bodyLimit)
   onTestFinished(endpoint.close)
   return endpoint
 }
 
-describe("example only: the route in examples/http", () => {
-  it.each(httpCases.filter(({ id }) => !isOutside.has(id)).map((input) => [input.id, input] as const))("%s", async (_id, input) => {
-    expect(await httpDifferences(await startExample(), input), `level: ${input.level}`).toEqual([])
+describe("native HTTP: the route of the library", () => {
+  it.each(httpCases.map((input) => [input.id, input] as const))("%s", async (_id, input) => {
+    expect(await httpDifferences(await startLibrary(), input), `level: ${input.level}`).toEqual([])
   })
-})
-
-const answerOf = async (endpoint: Endpoint, input: HttpCase) => {
-  const response = await exchange(endpoint, input)
-  return { status: response.status, type: response.headers.get("content-type"), body: await response.text() }
-}
-/** Whether a client that prefers the GraphQL media type gets the same answer. */
-const ignoresAccept = async (endpoint: Endpoint, input: HttpCase): Promise<boolean> => {
-  const preferred = { ...input, headers: { ...input.headers, accept: "application/graphql-response+json" } }
-  return isDeepStrictEqual(await answerOf(endpoint, input), await answerOf(endpoint, preferred))
-}
-
-describe("example only: cases that need a feature it does not have", () => {
-  const ofAccept = outsideExample.filter(({ needs }) => needs === "Accept")
-
-  it.each(outsideExample.filter((item) => !ofAccept.includes(item)).map((item) => [item.case, item.needs] as const))("%s", async (id, needs) => {
-    const { errors = [] } = JSON.parse((await answerOf(await startExample(), caseNamed(id))).body) as { readonly errors?: ReadonlyArray<{ readonly message: string }> }
-    expect(errors.map(({ message }) => message)).toContainEqual(expect.stringContaining(needs))
-  })
-
-  it.each(ofAccept.map((item) => [item.case] as const))("%s", async (id) => {
-    const input = caseNamed(id)
-    expect(id).toMatch(/^http\.accept\./)
-    expect(await ignoresAccept(await startExample(), input)).toBe(true)
-  })
-})
-
-it("harness only: notices a server that chooses by Accept", async () => {
-  expect(await ignoresAccept(await start(), caseNamed("http.accept.legacy"))).toBe(false)
-  expect(await ignoresAccept(await start("ignores-accept"), caseNamed("http.accept.legacy"))).toBe(true)
 })
 
 it("harness only: sends the headers of a case, and no Content-Type of its own", async () => {

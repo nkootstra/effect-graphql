@@ -3,7 +3,8 @@
   "compilerOptions": {
     "types": ["node"],
     "paths": {
-      "@nkootstra/effect-graphql": ["../packages/graphql/src/index.ts"]
+      "@nkootstra/effect-graphql": ["../packages/graphql/src/index.ts"],
+      "@nkootstra/effect-graphql/http": ["../packages/graphql/src/http.ts"]
     }
   },
   "include": ["*/src", "*/test"]

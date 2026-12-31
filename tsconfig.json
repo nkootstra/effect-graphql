@@ -5,7 +5,8 @@
     "allowJs": true,
     "checkJs": true,
     "paths": {
-      "@nkootstra/effect-graphql": ["./packages/graphql/src/index.ts"]
+      "@nkootstra/effect-graphql": ["./packages/graphql/src/index.ts"],
+      "@nkootstra/effect-graphql/http": ["./packages/graphql/src/http.ts"]
     }
   },
   "include": ["scripts", "test", "vitest.config.ts"]

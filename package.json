@@ -15,6 +15,7 @@
     "test": "vitest run",
     "test:tooling": "vitest run --project tooling",
     "test:contracts": "vitest run --project contracts",
+    "test:http": "vitest run --project http",
     "test:example": "vitest run --project example",
     "test:core-conformance": "vitest run --project core-conformance",
     "test:reference-parity": "vitest run --project reference-parity",

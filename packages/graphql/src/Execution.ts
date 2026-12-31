@@ -102,6 +102,40 @@ const selectOperation = ({ operations }: DocumentNode, name: string | undefined)
   return named === undefined ? Result.fail(`The document has no operation with the name ${quote(name)}`) : Result.succeed(named)
 }
 
+/** What is left to run of a request when everything about it is checked, or the errors for its client. */
+type Admission<R> = Result.Result<Effect.Effect<ExecutionResult, never, R>, NonNullable<ExecutionResult["errors"]>>
+
+/**
+ * Decodes the variables of an operation and estimates its work. No resolver
+ * runs before the effect in the result does, so a server can build what the
+ * request needs in between.
+ */
+export const admit = Effect.fnUntraced(function*<R>(
+  schema: CompiledSchema<R>,
+  operation: PreparedOperation,
+  variables: Variables | null | undefined
+): Effect.fn.Return<Admission<R>> {
+  const plan = operation[definition]
+  if (plan.schema !== schema) return yield* Effect.die(new Error("The operation was prepared for another schema"))
+
+  const { concurrency, limits } = schema[settings]
+  const budget = { left: limits.inputs }
+  const { problems, values } = yield* decodeVariables(plan, variables ?? {}, limits.depth, budget)
+  if (problems.length > 0) {
+    const errors = problems.slice(0, limits.errors).map(({ message, offset }) => ({
+      message,
+      ...(offset === undefined ? {} : { locations: [plan.locate(offset)] })
+    }))
+    return Result.fail(problems.length > errors.length ? [...errors, { message: `The request has more than ${limits.errors} errors` }] : errors)
+  }
+  // Written so that a limit that is not a number refuses everything, instead of nothing.
+  if (!(plan.estimate(values, limits.listSize) <= limits.work)) {
+    const message = `The operation can need more work than the limit of ${limits.work}, if each list has ${limits.listSize} items`
+    return Result.fail([{ message, locations: [plan.locate(plan.offset)] }])
+  }
+  return Result.succeed(run(schema, { type: plan.type, selections: plan.bind(values, budget) }, { concurrency, inputs: budget, work: limits.work }))
+})
+
 /**
  * Runs a request and returns what to send to the client. It never fails: a
  * request that cannot run gives a result with `errors` and without `data`,
@@ -118,23 +152,6 @@ export const execute = Effect.fn("GraphQL.execute")(function*<R>(
     ? Result.succeed(request.operation)
     : yield* Effect.result(prepare(schema, request.document, request.operationName))
   if (Result.isFailure(prepared)) return { errors: prepared.failure.errors }
-  const plan = prepared.success[definition]
-  if (plan.schema !== schema) return yield* Effect.die(new Error("The operation was prepared for another schema"))
-
-  const { concurrency, limits } = schema[settings]
-  const budget = { left: limits.inputs }
-  const { problems, values } = yield* decodeVariables(plan, request.variables ?? {}, limits.depth, budget)
-  if (problems.length > 0) {
-    const errors = problems.slice(0, limits.errors).map(({ message, offset }) => ({
-      message,
-      ...(offset === undefined ? {} : { locations: [plan.locate(offset)] })
-    }))
-    return { errors: problems.length > errors.length ? [...errors, { message: `The request has more than ${limits.errors} errors` }] : errors }
-  }
-  // Written so that a limit that is not a number refuses everything, instead of nothing.
-  if (!(plan.estimate(values, limits.listSize) <= limits.work)) {
-    const message = `The operation can need more work than the limit of ${limits.work}, if each list has ${limits.listSize} items`
-    return { errors: [{ message, locations: [plan.locate(plan.offset)] }] }
-  }
-  return yield* run(schema, { type: plan.type, selections: plan.bind(values, budget) }, { concurrency, inputs: budget, work: limits.work })
+  const admitted = yield* admit(schema, prepared.success, request.variables)
+  return Result.isFailure(admitted) ? { errors: admitted.failure } : yield* admitted.success
 })

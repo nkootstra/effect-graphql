@@ -42,16 +42,24 @@ interface Reply {
 const preferred = "application/graphql-response+json"
 const legacy = "application/json"
 
+/** Whether this is JSON in UTF-8. */
+const isJson = (type = "") => /^application\/json(; ?charset="?utf-8"?)?$/i.test(type)
+
+const isMap = (value: unknown): boolean => value === undefined || value === null || (typeof value === "object" && !Array.isArray(value))
+
 /** The quality that an Accept header gives a media type. The most specific range decides. */
 const quality = (accept: string, type: string): number => {
-  const ranges = accept.split(",").map((text) => {
+  // This is enough for the headers in the cases, where a quoted text only has to go.
+  const ranges = accept.replaceAll(/"(\\.|[^"\\])*"/g, "").split(",").flatMap((text) => {
     const [range = "", ...parameters] = text.split(";").map((part) => part.trim().toLowerCase())
     const q = parameters.find((parameter) => parameter.startsWith("q="))
-    return { range, quality: q === undefined ? 1 : Number(q.slice(2)) }
+    const weight = q === undefined ? 1 : Number(q.slice(2))
+    return Number.isNaN(weight) || parameters.includes("charset=iso-8859-1") ? [] : [{ range, hasCharset: parameters.some((parameter) => parameter.startsWith("charset=")), quality: weight }]
   })
   for (const range of [type, "application/*", "*/*"]) {
-    const found = ranges.find((candidate) => candidate.range === range)
-    if (found !== undefined) return found.quality
+    const all = ranges.filter((candidate) => candidate.range === range)
+    const withCharset = all.filter(({ hasCharset }) => hasCharset)
+    if (all.length > 0) return Math.max(...(withCharset.length > 0 ? withCharset : all).map((candidate) => candidate.quality))
   }
   return 0
 }
@@ -99,6 +107,22 @@ export const startFixtureServer = (defect?: Defect): Promise<Endpoint> => {
       const text = (variables as { readonly text?: unknown } | undefined)?.text
       return typeof text === "string" ? read({ status: 200, body: { data: { echo: text } } }) : refuse(422, "Expected a String")
     },
+    "query A { health } query C ($text: String!) { echo(text: $text) }": (_, name) =>
+      name === "C" ? read({ status: 200, body: { data: { echo: "hi" } } }) : refuse(422, "Name an operation"),
+    [`query A { health } query null { echo(text: "null") }`]: (_, name) =>
+      name === "null" ? read({ status: 200, body: { data: { echo: "null" } } }) : refuse(422, "Name an operation"),
+    "{ a: health b: broken }": () => read({
+      status: 294,
+      body: { data: { a: "ok", b: null }, errors: [{ message: "broken", path: ["b"] }] }
+    }),
+    "query ($text: String) { health }": () => refuse(422, "Unused variable"),
+    "mutation { touch } fragment F on Query { health }": () => refuse(422, "Unused fragment"),
+    "mutation { a: touch b: touch }": () => {
+      touch()
+      touch()
+      return { status: 200, body: { data: { a: true, b: true } } }
+    },
+    "": () => refuse(400, "Syntax error"),
     [`query A { health } query B { echo(text: "b") }`]: (_, name) =>
       name === "B" ? read({ status: 200, body: { data: { echo: "b" } } }) : refuse(422, "Name an operation"),
     "query A { health } query B { health }": () => refuse(422, "Name an operation"),
@@ -133,11 +157,19 @@ export const startFixtureServer = (defect?: Defect): Promise<Endpoint> => {
     const allow: Readonly<Record<string, string>> = defect === "omits-allow" ? {} : { allow: "GET, POST" }
     if (request.method === "GET") {
       const parameters = new URL(request.url ?? "", "http://localhost").searchParams
-      const query = parameters.get("query") ?? ""
+      if (["query", "variables"].some((name) => parameters.getAll(name).length > 1)) return refuse(422, "Give a parameter once")
+      const query = parameters.get("query")
+      if (query === null) return refuse(422, "Give a query")
       const named = parameters.get("operationName") === "B" && defect !== "judges-get-by-the-first-operation"
       if ((query.startsWith("mutation") || named) && defect !== "mutates-on-get") return refuse(405, "Use POST for mutations", allow)
-      const variables = defect === "ignores-get-variables" ? undefined : JSON.parse(parameters.get("variables") ?? "{}") as unknown
-      return answers[query]?.(variables) ?? refuse(422, "Unknown query")
+      let variables: unknown
+      try {
+        if (defect !== "ignores-get-variables") variables = JSON.parse(parameters.get("variables") || "{}")
+      } catch {
+        return refuse(422, "Malformed variables")
+      }
+      if (!isMap(variables)) return refuse(422, "Variables must be an object")
+      return answers[query]?.(variables, parameters.get("operationName") || undefined) ?? refuse(422, "Unknown query")
     }
     if (request.method !== "POST") return refuse(405, "Use GET or POST", allow)
     const chunks: Array<Buffer> = []
@@ -145,17 +177,21 @@ export const startFixtureServer = (defect?: Defect): Promise<Endpoint> => {
     const bytes = Buffer.concat(chunks)
     const text = bytes.toString(defect === "decodes-as-latin1" ? "latin1" : "utf8")
     if (bytes.length > bodyLimit && defect !== "parses-before-checking-size") return refuse(413, "Body too large")
-    const supported = request.headers["content-type"]?.startsWith("application/json") === true
+    const supported = isJson(request.headers["content-type"])
     if (!supported && defect !== "runs-before-checking-content-type") return refuse(415, "Send application/json")
-    let envelope: { readonly query?: string; readonly operationName?: string; readonly variables?: unknown }
+    if (text.includes("\ufffd")) return refuse(400, "Malformed UTF-8")
+    let envelope: { readonly query?: unknown; readonly operationName?: unknown; readonly variables?: unknown; readonly extensions?: unknown }
     try {
       envelope = JSON.parse(text) as typeof envelope
     } catch {
       return refuse(400, "Malformed JSON")
     }
     if (Array.isArray(envelope)) return defect === "runs-batches" ? touch() : refuse(422, "Send one request")
-    if (Array.isArray(envelope.variables)) return refuse(422, "Variables must be an object")
-    const result = answers[envelope.query ?? ""]?.(envelope.variables, envelope.operationName) ?? refuse(422, "Unknown query")
+    const { extensions, operationName, query, variables } = envelope
+    if (typeof query !== "string" || !isMap(variables) || !isMap(extensions) || !["string", "undefined"].includes(typeof (operationName ?? undefined))) {
+      return refuse(422, "Malformed request")
+    }
+    const result = answers[query]?.(variables, operationName as string | undefined) ?? refuse(422, "Unknown query")
     return supported ? result : refuse(415, "Send application/json")
   }
 

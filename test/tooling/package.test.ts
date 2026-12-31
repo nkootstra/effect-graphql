@@ -24,7 +24,9 @@ const archive = (
     "package/README.md": readme,
     "package/LICENSE": "MIT\n",
     "package/dist/index.js": "export {}\n",
-    "package/dist/index.d.ts": "export {}\n"
+    "package/dist/index.d.ts": "export {}\n",
+    "package/dist/http.js": `import { HttpRouter } from "effect/http"\nexport const { use } = HttpRouter\n`,
+    "package/dist/http.d.ts": `export * from "effect/http"\n`
   }
   for (const [path, text] of Object.entries(files)) contents[`package/${path}`] = text
   for (const path of without) delete contents[`package/${path}`]
@@ -75,24 +77,30 @@ describe("archive inspection", () => {
   })
 
   it.each([
-    ["a module for HTTP", "dist/http.js", "export {}\n"],
-    ["an internal module for HTTP", "dist/internal/graphqlHttp.js", "export {}\n"],
-    ["an import of Effect's HTTP modules", "dist/route.js", `import { HttpRouter } from "effect/http"\n`],
-    ["an import of one HTTP module", "dist/route.js", `import * as HttpRouter from "effect/http/HttpRouter"\n`],
-    ["a minified import", "dist/route.js", `import{HttpRouter}from"effect/http"\n`],
-    ["a dynamic import", "dist/route.js", `export const load = () => import("effect/http")\n`],
-    ["a re-export", "dist/index.js", `export * from "effect/http-api"\n`],
-    ["a type of an HTTP module", "dist/route.d.ts", `export declare const route: import("effect/http").HttpRouter.HttpRouter\n`],
-    ["a type of an HTTP module after a URL", "dist/route.d.ts", 'export type Route = (url: `https://${string}`, request: import("effect/http").HttpServerRequest.HttpServerRequest) => void\n'],
-    ["an import in declarations", "dist/route.d.ts", `import type { HttpRouter } from "effect/http"\nexport declare const route: HttpRouter.HttpRouter\n`],
     ["a platform package", "dist/route.js", `import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"\n`],
-    ["the server of Node", "dist/route.js", `import { createServer } from "node:http"\n`]
-  ])("rejects an HTTP adapter, given %s", (_name, file, text) => {
-    expect(inspectTarball(archive({ [file]: text }), checkout))
-      .toEqual([`${file} belongs to an HTTP adapter, which the library does not have yet`])
+    ["a platform package in a type", "dist/http.d.ts", `export declare const layer: import("@effect/platform-node").NodeHttpServer\n`],
+    ["the server of Node", "dist/http.js", `import { createServer } from "node:http"\n`]
+  ])("rejects a file that needs %s", (_name, file, text) => {
+    expect(inspectTarball(archive({ [file]: text }), checkout)).toEqual([`${file} needs the HTTP server of one runtime`])
   })
 
-  it("does not take a mention of HTTP for an adapter", () => {
+  it.each([
+    ["an import", { "dist/index.js": `import { HttpRouter } from "effect/http"\n` }, "dist/index.js", "dist/index.js"],
+    ["a minified import of one module", { "dist/index.js": `import*as HttpRouter from"effect/http/HttpRouter"\n` }, "dist/index.js", "dist/index.js"],
+    ["a dynamic import", { "dist/index.js": `export const load = () => import("effect/http")\n` }, "dist/index.js", "dist/index.js"],
+    ["a re-export", { "dist/index.js": `export * from "effect/http-api"\n` }, "dist/index.js", "dist/index.js"],
+    ["the module for HTTP", { "dist/index.js": `export * from "./http.js"\n` }, "dist/index.js", "dist/http.js"],
+    ["a file without its extension", { "dist/index.js": `export * from "./http"\n` }, "dist/index.js", "dist/http.js"],
+    ["a directory", { "dist/index.d.ts": `export * from "./server"\n`, "dist/server/index.d.ts": `export * from "effect/http"\n` }, "dist/index.d.ts", "dist/server/index.d.ts"],
+    ["another file", { "dist/index.js": `import "./internal/a.js"\n`, "dist/internal/a.js": `import "../b.js"\n`, "dist/b.js": `import "effect/http"\n` }, "dist/index.js", "dist/b.js"],
+    ["a type", { "dist/index.d.ts": `export declare const route: import("effect/http").HttpRouter.HttpRouter\n` }, "dist/index.d.ts", "dist/index.d.ts"],
+    ["a type after a URL", { "dist/index.d.ts": 'export type Route = (url: `https://${string}`, request: import("effect/http").HttpServerRequest.HttpServerRequest) => void\n' }, "dist/index.d.ts", "dist/index.d.ts"],
+    ["a type of another file, by its source name", { "dist/index.d.ts": `export * from "./http.ts"\n` }, "dist/index.d.ts", "dist/http.d.ts"]
+  ])("rejects a root that needs HTTP by %s", (_name, files, entry, file) => {
+    expect(inspectTarball(archive(files), checkout)).toEqual([`${entry} loads ${file}, which needs a module for HTTP`])
+  })
+
+  it("does not take a mention of HTTP for an import", () => {
     const library = archive({
       "README.md": `import { HttpRouter } from "effect/http"\n`,
       "dist/index.js": `/** An HTTP server can send this. See "https://example.com/http". */\nimport "http-errors"\nexport const from = "effect/http"\n`
@@ -110,7 +118,7 @@ describe("archive inspection", () => {
     expect(inspectTarball(library, "/opt/build/effect-graphql")).toEqual(["dist/index.js contains a path of the machine that built it"])
   })
 
-  it.each(["README.md", "LICENSE", "dist/index.js", "dist/index.d.ts"])("rejects an archive without %s", (file) => {
+  it.each(["README.md", "LICENSE", "dist/index.js", "dist/index.d.ts", "dist/http.js", "dist/http.d.ts"])("rejects an archive without %s", (file) => {
     expect(inspectTarball(archive({}, {}, [file]), checkout)).toContain(`${file} is missing`)
   })
 
@@ -122,8 +130,8 @@ describe("archive inspection", () => {
     ["another scope", { name: "@someone/effect-graphql" }, "package.json name is @someone/effect-graphql"],
     ["restricted access", { publishConfig: { access: "restricted" } }, `publishConfig is {"access":"restricted"}`],
     ["other publishing options", { publishConfig: { access: "public", exports: {} } }, "package.json publishConfig is"],
-    ["an unknown import path", { exports: { ...(manifest["exports"] as object), "./internal": "./dist/index.js" } }, "package.json exports is .,./package.json,./internal"],
-    ["an import path for HTTP", { exports: { ...(manifest["exports"] as object), "./http": "./dist/index.js" } }, "package.json exports is .,./package.json,./http"],
+    ["an unknown import path", { exports: { ...(manifest["exports"] as object), "./internal": "./dist/index.js" } }, "package.json exports is .,./http,./package.json,./internal"],
+    ["no import path for HTTP", { exports: { ".": "./dist/index.js", "./package.json": "./package.json" } }, "package.json exports is .,./package.json, expected"],
     ["a local development dependency", { devDependencies: { helper: "file:../helper" } }, "helper uses file:../helper"],
     ["a relative development dependency", { devDependencies: { helper: "../helper" } }, "helper uses ../helper"],
     ["a nested export without a file", { exports: { ".": { import: { default: "./dist/other.js" } } } }, "missing file: ./dist/other.js"],
@@ -138,7 +146,7 @@ describe("archive inspection", () => {
     ["a workspace range", { dependencies: { other: "workspace:*" } }, "other uses workspace:*"],
     ["a local optional dependency", { optionalDependencies: { helper: "file:../helper" } }, "helper uses file:../helper"],
     ["a local peer", { peerDependencies: { effect: "file:../effect" } }, "effect uses file:../effect"],
-    ["an export without a file", { exports: { ".": "./dist/http.js" } }, "missing file: ./dist/http.js"]
+    ["an export without a file", { exports: { ".": "./dist/route.js" } }, "missing file: ./dist/route.js"]
   ])("rejects a manifest with %s", (_name, fields, problem) => {
     expect(inspectTarball(archive({}, fields), checkout).join("\n")).toContain(problem)
   })
