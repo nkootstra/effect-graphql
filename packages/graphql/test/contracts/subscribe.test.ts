@@ -293,6 +293,26 @@ describe("an event", () => {
       expect(seen).toEqual([`{"given":[1]}`, `{"given":[1]}`, `{"given":[1]}`])
     }).pipe(Effect.scoped))
 
+  it.effect("keeps its variables when the application uses their object for another subscriber, also inside an instance of a class", () =>
+    Effect.gen(function*() {
+      class Box extends Schema.Class<Box>("Box")({ inner: Schema.Json }) {}
+      const ticks = Gql.subscription({
+        args: { box: Gql.scalar("Box", { codec: Box }) },
+        output: Gql.String,
+        subscribe: () => Effect.succeed(Stream.make(1, 2)),
+        resolve: (_, { box }) => Effect.succeed(JSON.stringify(box?.inner))
+      })
+      const compiled = yield* compile(ticks)
+      const variables = { box: { inner: { user: "ada" } } }
+      const subscribe = Gql.subscribe(compiled, { document: "subscription ($box: Box) { ticks(box: $box) }", variables })
+      const ada = yield* started(subscribe)
+      variables.box.inner.user = "grace"
+      const grace = yield* started(subscribe)
+
+      expect(values((yield* collect(ada)).results)).toEqual([`{"user":"ada"}`, `{"user":"ada"}`])
+      expect(values((yield* collect(grace)).results)).toEqual([`{"user":"grace"}`, `{"user":"grace"}`])
+    }).pipe(Effect.scoped))
+
   it.effect("gets the variables without a new copy, so a large one costs each event nothing", () =>
     Effect.gen(function*() {
       const seen: Array<unknown> = []

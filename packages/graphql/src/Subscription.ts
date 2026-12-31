@@ -1,6 +1,6 @@
 import { Duration, Effect, Exit, Fiber, identity, Layer, Result, Schema, Scope, Stream } from "effect"
 import { annotationsOf, type DeprecableAnnotations } from "./Directive.ts"
-import { bind, type Checked, type ExecutionResult, readRequest, refuseType, type Request, runBound } from "./Execution.ts"
+import { bind, type Checked, type ExecutionResult, readRequest, refuseType, type Request, runBound, type Variables } from "./Execution.ts"
 import { type Arguments, type DecodedArguments, type ErrorPolicy, mask, readArguments } from "./Field.ts"
 import { definition, type SubscriptionDefinition } from "./internal/definition.ts"
 import { createSource } from "./internal/execution.ts"
@@ -160,7 +160,9 @@ export const subscribe = Effect.fn("GraphQL.subscribe")(function*<R, Services = 
   // The variables are decoded once, so all events have the same values. A resolver that changes one may not change it for
   // the next event, and neither may the application. A copy for each event would cost as much as the variables are large,
   // for each event of a request that the client sent once. So they share one that is frozen.
-  const bound = yield* bind(schema, operation, request.variables, freezeValues)
+  // What a codec makes can keep a part of its input, also where nothing is frozen, so this decodes a copy too.
+  const variables = copyJson(request.variables, identity) as Variables | null | undefined
+  const bound = yield* bind(schema, operation, variables, freezeValues)
   if (Result.isFailure(bound)) return Result.fail({ errors: bound.failure })
   const makeOperation = bound.success
 
