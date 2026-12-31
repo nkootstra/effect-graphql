@@ -102,7 +102,7 @@ curl -N http://127.0.0.1:4000/graphql \
   -d '{"query":"subscription { userRenamed { name } }"}'
 ```
 
-Rename Ada from another terminal, as above. The first one then prints these events, with lines that only have a colon in between:
+Rename Ada from another terminal, as above. The first one prints a line with only a colon at the start and every 15 seconds, and now also these events:
 
 ```
 event: next

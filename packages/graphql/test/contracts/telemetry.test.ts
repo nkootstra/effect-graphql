@@ -135,6 +135,30 @@ describe("the metrics of an operation", () => {
       expect(metrics.filter(({ id }) => id === "graphql_subscription_duration")).toMatchObject([{ state: { count: 1, sum: 60_000 } }])
     }))
 
+  it.effect("count no subscription as open after an interruption, wherever that comes in its start", () =>
+    Effect.gen(function*() {
+      const events = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.never), resolve: () => Effect.succeed(1) })
+      const schema = yield* Gql.compile(Gql.schema({ query, subscription: { events } }))
+      const operation = yield* Gql.prepare(schema, "subscription { events }")
+      // The fiber gives way after each of its steps, so the interruption comes one step later each time.
+      const interruptedAfter = (steps: number) =>
+        Effect.gen(function*() {
+          const fiber = yield* Effect.forkChild(Effect.scoped(Effect.andThen(Gql.subscribe(schema, { operation }), Effect.never)).pipe(
+            Effect.provideService(References.MaxOpsBeforeYield, 1)
+          ))
+          yield* Effect.repeat(Effect.yieldNow, { times: steps })
+          yield* Fiber.interrupt(fiber)
+        })
+      const open: Array<unknown> = []
+      const { metrics } = yield* observed(Effect.forEach(Array.from({ length: 100 }, (_, steps) => steps), (steps) =>
+        Effect.andThen(interruptedAfter(steps), Effect.map(Metric.snapshot, (after) => open.push(counted(after)["graphql_subscriptions_open"] ?? 0)))))
+      expect(new Set(open)).toEqual(new Set([0]))
+      // Some of these came before the start was over, and some after.
+      const started = counted(metrics)["graphql_subscription_duration outcome=interrupted"]
+      expect(started).toBeGreaterThan(0)
+      expect(started).toBeLessThan(100)
+    }))
+
   it.effect("do not count a subscription that did not start as open", () =>
     Effect.gen(function*() {
       const events = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.fail(secret), resolve: () => Effect.succeed(1), errors: Gql.mask })

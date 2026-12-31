@@ -47,6 +47,9 @@ export const observeOperation = <A, E, R>(
  * long it was open and why it ended. The effect in the result says that the
  * source has no more events, which the exit of the scope cannot tell apart
  * from a consumer that has enough.
+ *
+ * An interruption between counting it and adding the finalizer would leave it
+ * open for good, so there is none here.
  */
 export const observeSubscription = Effect.fnUntraced(function*(scope: Scope.Scope) {
   let isComplete = false
@@ -64,4 +67,4 @@ export const observeSubscription = Effect.fnUntraced(function*(scope: Scope.Scop
   return Effect.sync(() => {
     isComplete = true
   })
-})
+}, Effect.uninterruptible)
