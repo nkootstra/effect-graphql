@@ -134,3 +134,29 @@ it.effect("a property field reads its own key of the parent", () =>
     expect(yield* resolve(Gql.property("name", Gql.String), user)).toBe("Ada")
     expect(yield* resolve(Gql.property("nick", Gql.String), user)).toBe("ace")
   }))
+
+describe("a field without arguments", () => {
+  it.effect("gives each call of its resolver an empty object of its own", () =>
+    Effect.gen(function*() {
+      const received: Array<Record<string, unknown>> = []
+      const takes = Gql.field({
+        output: Gql.Int,
+        resolve: (_, args: Record<string, unknown>) => Effect.sync(() => {
+          const names = Object.keys(args).length
+          args["added"] = true
+          received.push(args)
+          return names
+        })
+      })
+      const Row = Gql.object("Row", Schema.Struct({}), { takes })
+      const rows = Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed([{}, {}]) })
+      const compiled = yield* Gql.compile(Gql.schema({ query: { rows, takes } }))
+      const operation = yield* Gql.prepare(compiled, "{ one: takes two: takes rows { takes } }")
+      // The items of a list have the same selection, and so do two runs of a prepared operation.
+      for (const _ of ["first", "second"]) {
+        expect(yield* Gql.execute(compiled, { operation })).toEqual({ data: { one: 0, two: 0, rows: [{ takes: 0 }, { takes: 0 }] } })
+      }
+      expect(new Set(received).size).toBe(8)
+      expect(received.every((args) => Object.getPrototypeOf(args) === Object.prototype)).toBe(true)
+    }))
+})
