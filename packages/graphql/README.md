@@ -263,7 +263,7 @@ This does not say who the user is. Do that in the `request` layer, and [check in
 
 The operation, with the services of its request, may take 30 seconds. After that its resolvers and batches are interrupted, their finalizers run, and the client gets `data: null` and an error that says so. The response waits for these finalizers, and for a write that uses `Effect.uninterruptible`. A mutation keeps what it wrote before, and its error says that too. For a shorter deadline of one resolver, use `Effect.timeout` in it.
 
-A body that does not arrive within that time gets status 408, and the connection closes. It also closes after a response to a request whose body was not read, so a slow client cannot keep it. The time for the headers of a request is up to the server. Node has `headersTimeout` for that, 60 seconds by default. Sending the response is up to the server too: a client that stops reading keeps its connection and the rest of the response in memory, until a `timeout` of the Node server closes it. There is none by default.
+A body that does not arrive within that time gets status 408, and the connection closes. It also closes when the route answers a request before it read the body, so a slow client cannot keep it. A middleware of your own that answers first has to send `connection: close` itself. The time for the headers of a request is up to the server. Node has `headersTimeout` for that, 60 seconds by default. Sending the response is up to the server too: a client that stops reading keeps its connection and the rest of the response in memory, until a `timeout` of the Node server closes it. There is none by default.
 
 ### What a client gets
 
