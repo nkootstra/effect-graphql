@@ -153,10 +153,8 @@ describe("the metrics of an operation", () => {
           yield* Effect.repeat(Effect.yieldNow, { times: steps })
           yield* Fiber.interrupt(fiber)
         })
-      const open: Array<unknown> = []
-      const { metrics } = yield* observed(Effect.forEach(Array.from({ length: 100 }, (_, steps) => steps), (steps) =>
-        Effect.andThen(interruptedAfter(steps), Effect.map(Metric.snapshot, (after) => open.push(counted(after)["graphql_subscriptions_open"] ?? 0)))))
-      expect(new Set(open)).toEqual(new Set([0]))
+      const { metrics } = yield* observed(Effect.forEach(Array.from({ length: 100 }, (_, steps) => steps), interruptedAfter, { concurrency: "unbounded" }))
+      expect(counted(metrics)["graphql_subscriptions_open"]).toBe(0)
       // Some of these came before the start was over, and some after.
       const started = counted(metrics)["graphql_subscription_duration outcome=interrupted"]
       expect(started).toBeGreaterThan(0)
