@@ -1,9 +1,8 @@
 import { chmodSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { commit, git, pullRequestFixture, writeFiles } from "./support.ts"
+import { commit, contracts, git, pullRequestFixture, writeFiles } from "./support.ts"
 
-const contracts = "packages/graphql/test/contracts"
 const source = "packages/graphql/src"
 
 const failingInterruptionTest = `import { expect, it } from "@effect/vitest"
@@ -28,7 +27,9 @@ it.effect("releases a resource when its operation is interrupted", () =>
 describe("pr:create rejections", () => {
   it.each([
     {
+      // Every contract test fails here. `pr:create` has to read their output, which is more than the 1 MB that Node takes by default.
       name: "an aliased runtime call",
+      allContracts: true,
       files: {
         [`${source}/index.ts`]: `import { Effect as Fx } from "effect"\nconst { runSync: evaluate } = Fx\nexport const one = evaluate(Fx.succeed(1))\n`
       },
@@ -76,8 +77,8 @@ describe("pr:create rejections", () => {
       },
       message: "A test may not be marked to fail: is broken"
     }
-  ])("opens nothing for $name", ({ files, message }) => {
-    const fixture = pullRequestFixture()
+  ])("opens nothing for $name", ({ files, message, allContracts }) => {
+    const fixture = pullRequestFixture({ allContracts })
     writeFiles(fixture.root, files)
     fixture.commitReviewed()
 
