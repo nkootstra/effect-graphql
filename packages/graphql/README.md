@@ -290,6 +290,7 @@ The last column says who decides that: the specification with a *must* or a *sho
 | `GET` with a query in the parameters of the URL | As for `POST` | Library: `GET` is optional |
 | `HEAD` | As for `GET`, without the body. It runs the query | HTTP |
 | `GET` or `HEAD` with a mutation | 405 with `Allow: POST` | Must not run. Should for the status |
+| A subscription, in a schema that has these | 422, and nothing runs | Library: the specification has no subscriptions |
 | `OPTIONS` | 204 with `Allow`, and the headers of CORS for `allowedOrigins` | Library |
 | Another method | 405 with `Allow` | Should |
 | A page of another origin that is not in `allowedOrigins` | 403 | Library: a server may refuse any request |

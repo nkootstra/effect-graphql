@@ -86,7 +86,8 @@ describe("a document with a subscription", () => {
     ["subscription { ticks b: ticks c: ticks }", ["16 22 31 A subscription can only select one field"]],
     ["subscription { ticks ticks __typename }", [`28 A subscription cannot select "__typename" at its root`, "16 28 A subscription can only select one field"]],
     ["subscription { ...F @skip(if: true) } fragment F on Subscription { ticks @include(if: true) }", [`21 74 ${conditional}`]],
-    ["subscription { __schema { __typename } }", [`16 The type "Subscription" has no field "__schema"`]]
+    ["subscription { __schema { __typename } }", [`16 The type "Subscription" has no field "__schema"`]],
+    ["subscription { ticks ... on Query { one } }", [`22 A fragment on "Query" never applies to "Subscription"`]]
   ])("is refused when it breaks the rule of one field: %s", ([document, expected]) =>
     Effect.gen(function*() {
       expect(yield* problems(document)).toEqual(expected)
