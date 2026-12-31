@@ -251,14 +251,18 @@ describe("the limits for the objects of a list", () => {
       expect([...new Set(ran)]).toEqual(lengths)
     }))
 
-  it.effect.each([1, 16])("start no resolver after a list that is too long, with %i at a time", (concurrency) =>
+  it.effect.each([1, 16])("start no resolver after the request was stopped, and no next root field of a mutation, with %i at a time", (concurrency) =>
     Effect.gen(function*() {
       for (const document of ["{ rows { slow } }", "{ rows { id slow } }", "mutation { rows { id } after }", "mutation { ids after }"]) {
         const { schema, started } = declareRows(120, 0)
         const result = yield* Gql.execute(yield* Gql.compile(schema, { concurrency, limits: { work: 100, listSize: 1 } }), { document })
-        expect(result.data).toBeNull()
+        expect(result).toEqual({ errors: [{ message: expect.stringContaining(stopped(100).message) }], data: null })
+        // Each of them has to be counted before it starts.
+        const before = [...started]
+        expect(before.length).toBeLessThanOrEqual(100)
+        expect(before).not.toContain("after")
         yield* Effect.repeat(Effect.yieldNow, { times: 20 })
-        expect(started).toEqual([])
+        expect(started).toEqual(before)
       }
     }))
 

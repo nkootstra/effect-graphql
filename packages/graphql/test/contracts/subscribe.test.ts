@@ -229,7 +229,7 @@ describe("an event", () => {
       expect(exit).toEqual(Exit.void)
     }).pipe(Effect.scoped))
 
-  it.effect("counts the document again that it reads, so a subscription can go on for any time", () =>
+  it.effect("counts the document again that it reads, also after one that was stopped", () =>
     Effect.gen(function*() {
       const Row = Gql.object("Row", Schema.Struct({ id: Schema.String }), { id: Gql.property("id", Gql.ID) })
       const rows = Gql.subscription({

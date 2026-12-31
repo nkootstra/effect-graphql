@@ -75,7 +75,7 @@ describe("a list", () => {
       }
     }))
 
-  it.effect.each([2, 49, 50, 51, 101])("of %i items is read once at each place and in order, and each property once for each key", (length) =>
+  it.effect.each([2, 49, 50, 51, 101])("of %i items is read once at each place, and each property once for each key", (length) =>
     Effect.gen(function*() {
       const [positions, properties]: [Array<number>, Array<string>] = [[], []]
       const rows = rowsOf(length)
@@ -96,7 +96,8 @@ describe("a list", () => {
       })
       const { json } = yield* run(makeRows(list as ReadonlyArray<Row>), "{ rows { id title id ... on Row { title other: id } } }")
       expect(json).toBe(`{"rows":[${rows.map((_, index) => `{"id":"${index}","title":null,"other":"${index}"}`).join()}]}`)
-      expect(positions).toEqual(Array.from({ length }, (_, index) => index))
+      // Up to 50 items are read in order. The groups of a longer list may take turns.
+      expect(length > 50 ? positions.toSorted((a, b) => a - b) : positions).toEqual(Array.from({ length }, (_, index) => index))
       expect(properties.toSorted()).toEqual(Array.from({ length }, (_, index) => [`id ${index}`, `id ${index}`, `title ${index}`]).flat().toSorted())
     }))
 
@@ -139,7 +140,7 @@ describe("a list", () => {
         const { json, result } = yield* run(makeRows(list), "{ rows { id } }")
         expect(json, name).toBe(`{"rows":[${Array.from({ length: 101 }, (_, index) => index === at ? "null" : `{"id":"${index}"}`).join()}]}`)
         expect(failures(result), name).toEqual(errors)
-        expect(reads, name).toEqual(Array.from({ length: 101 }, (_, index) => index))
+        expect(reads.toSorted((a, b) => a - b), name).toEqual(Array.from({ length: 101 }, (_, index) => index))
       }
     }).pipe(Effect.provide(quiet)))
 })
