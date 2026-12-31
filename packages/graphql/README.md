@@ -238,8 +238,34 @@ const route = GqlHttp.route(api, { path: "/graphql", request: Layer.merge(viewer
 ```
 
 - Each request has services of its own, also when the rest of the application is built from the same layer. So nothing that a loader remembers reaches another user. Services that all requests share, such as a pool of connections, belong in `HttpRouter.provideRequest`. That builds them once, when the server starts, although its name says otherwise.
-- An error of the layer becomes the response, as an error of any route of Effect does. Give it a `HttpServerRespondable` to choose the status, such as 401. A request that is refused earlier never gets there, so someone who is not signed in can still learn from the errors which fields the schema has. If that may not happen, authenticate in a middleware around the route. A defect gives an empty response with status 500.
+- An error of the layer becomes the response, as an error of any route of Effect does. Give it a `HttpServerRespondable` to choose the status, such as 401. A request that is refused earlier never gets there, so someone who is not signed in can still learn from the errors which fields the schema has. If that may not happen, [authenticate in a middleware](#authenticate-before-anything-else) around the route. A defect gives an empty response with status 500.
 - When a client disconnects, its resolvers are interrupted, and the finalizers of the resolvers and of this layer run. A write that has started is interrupted too, unless it uses `Effect.uninterruptible`.
+
+### Authenticate before anything else
+
+A middleware of the router runs before the route reads the body or the document. Here `route` is the one from the block above, and `isSignedIn` is a function of your own, which returns an `Effect` of a boolean:
+
+```ts
+import { Effect, Layer } from "effect"
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+
+const signedIn = HttpRouter.middleware((handled) => Effect.gen(function*() {
+  const { headers, method } = yield* HttpServerRequest.HttpServerRequest
+  if (method === "OPTIONS" || (yield* isSignedIn(headers["authorization"]))) return yield* handled
+  return HttpServerResponse.empty({ status: 401, headers: { connection: "close" } })
+}))
+
+const closed = route.pipe(Layer.provide(signedIn.layer))
+```
+
+Serve `closed` in the place of `route`.
+
+- Keep the `request` layer for the viewer. The middleware runs once for each request, and that layer also runs [for each event](#services-of-an-event) of a subscription.
+- Let `OPTIONS` through. A browser asks with it whether [another website](#requests-from-browsers) may send the request, and it never sends the `Authorization` header along.
+- Only the route adds the headers for other websites, and this 401 comes before it. So a page of one of these cannot read the 401, and only sees that the request failed.
+- `connection: close` is there because nobody read [the body](#deadlines).
+
+A limit on the number of requests of a client can be in such a middleware too. The library has none.
 
 ### Other spellings of the path
 
@@ -650,6 +676,19 @@ A client that accepts only `text/event-stream` gets a query or a mutation in thi
 - **A server that stops** waits for open responses, and a subscription has no end of its own. The Node server of Effect interrupts them after `gracefulShutdownTimeout`, 20 seconds by default, and their sources are released then.
 - **How many subscriptions** a client can have open is not limited. Each has a connection and what your source holds, so put a limit in front of the route.
 - **Set `maxSubscriptionDuration`** if a subscription without events may not outlive a session. A client that subscribes again can miss the events in between, so let it ask for the present state too.
+
+#### Behind a proxy
+
+The library has no test with a proxy. This is what the route sends, and which settings of a proxy matter for it:
+
+| The route sends | The proxy has to |
+|---|---|
+| Each event when it happens, and `x-accel-buffering: no` | Pass on what it gets at once. Nginx does that because of this header, unless `proxy_ignore_headers` names it. Turn off buffering yourself in a proxy that does not know the header |
+| `content-type: text/event-stream` without compression | Not compress this type, or send what it has after each event |
+| A comment at the start, and one after each `keepAlive` | Wait longer than `keepAlive` for the next bytes. In Nginx that is `proxy_read_timeout` |
+| A response that can stay open | Have no limit on the time of a whole response, or a longer one than `maxSubscriptionDuration` |
+
+A proxy also has to close its connection to your server when the client leaves. Otherwise the source stays open until the subscription ends.
 
 Browsers open at most six connections to a server over HTTP/1.1, for all tabs together, and each subscription is one of them. Put a proxy with HTTP/2 in front of the server. The single connection mode of the protocol and WebSocket are not supported.
 
