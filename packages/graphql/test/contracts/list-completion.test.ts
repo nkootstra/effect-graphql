@@ -123,6 +123,25 @@ describe("a list", () => {
         expect(Math.max(...reads.values()), name).toBe(1)
       }
     }).pipe(Effect.provide(quiet)))
+
+  it.effect.each([0, 1, 49, 50, 100])("reads item %i once, also when it is null, is missing or throws", (at) =>
+    Effect.gen(function*() {
+      const absent: ReadonlyArray<readonly [name: string, give: () => unknown, errors: ReadonlyArray<string>]> = [
+        ["is null", () => null, []], ["is missing", () => undefined, []], ["throws", throws, [`rows.${at}: Internal error`]]
+      ]
+      for (const [name, give, errors] of absent) {
+        const reads: Array<number> = []
+        const list = rowsOf(101)
+        for (const [index, row] of rowsOf(101).entries()) define(list, index, () => {
+          reads.push(index)
+          return index === at ? give() : row
+        })
+        const { json, result } = yield* run(makeRows(list), "{ rows { id } }")
+        expect(json, name).toBe(`{"rows":[${Array.from({ length: 101 }, (_, index) => index === at ? "null" : `{"id":"${index}"}`).join()}]}`)
+        expect(failures(result), name).toEqual(errors)
+        expect(reads, name).toEqual(Array.from({ length: 101 }, (_, index) => index))
+      }
+    }).pipe(Effect.provide(quiet)))
 })
 
 const Loud = Gql.scalar("Loud", {
