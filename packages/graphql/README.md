@@ -609,7 +609,7 @@ data: {"data":{"messageAdded":{"text":"Hello"}}}
 
 The line with only a colon is a comment, which clients ignore. It comes at the start and then once in each `keepAlive`.
 
-Clients that know this protocol are for example [graphql-sse](https://github.com/enisdenjo/graphql-sse), with which CI tests the route, and the `EventSource` of a browser, for a `GET`. Everything that protects a query also protects a subscription: the origins, the size and the type of the body, and the limits. The `request` layer takes the place of [`services`](#services-of-an-event), so it is built when the client subscribes and again for each event.
+A client that knows this protocol is for example [graphql-sse](https://github.com/enisdenjo/graphql-sse), with which CI tests the route. The `EventSource` of a browser works too, [with some care](#eventsource). Everything that protects a query also protects a subscription: the origins, the size and the type of the body, and the limits. The `request` layer takes the place of [`services`](#services-of-an-event), so it is built when the client subscribes and again for each event.
 
 | What happens | What the client gets |
 |---|---|
@@ -628,6 +628,27 @@ A client that accepts only `text/event-stream` gets a query or a mutation in thi
 - **Set `maxSubscriptionDuration`** if a subscription without events may not outlive a session. A client that subscribes again can miss the events in between, so let it ask for the present state too.
 
 Browsers open at most six connections to a server over HTTP/1.1, for all tabs together, and each subscription is one of them. Put a proxy with HTTP/2 in front of the server. The single connection mode of the protocol and WebSocket are not supported.
+
+#### EventSource
+
+The `EventSource` of a browser does not know this protocol. A few seconds after a stream of events ends, it sends its request again, also when `complete` was the last event or the document is not valid. So close it at `complete`:
+
+```ts
+const parameters = new URLSearchParams({
+  query: "subscription ($room: ID!) { messageAdded(room: $room) { text } }",
+  variables: JSON.stringify({ room: "1" })
+})
+const events = new EventSource(`/graphql?${parameters}`)
+events.addEventListener("next", ({ data }) => console.log(JSON.parse(data)))
+events.addEventListener("complete", () => events.close())
+```
+
+- **It subscribes again by itself** when the response ends without `complete`, such as after `maxSubscriptionDuration`. The events in between are lost, so ask for the present state at each `open` event after the first.
+- **Another status than 200, such as 401, ends it for good.** The page gets an `error` event that does not say why, and `events.readyState` is then `EventSource.CLOSED`.
+- **It cannot send headers of your own,** such as `Authorization`, so the session has to be in a cookie. A page of [another origin](#requests-from-browsers) also needs `new EventSource(url, { withCredentials: true })`, and `allowedOrigins` and `allowCredentials` in the route.
+- **It only sends a `GET`.** The document and its variables are [in the URL](#observe-requests), which cannot be longer than the server allows.
+
+graphql-sse sends a `POST` with the headers that you give it, and stops at `complete`.
 
 ## Declare a schema
 
