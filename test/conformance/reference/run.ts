@@ -10,7 +10,7 @@ import { createRequire } from "node:module"
 import { dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 import type * as GraphQL from "graphql"
-import { type Complete, type EngineInput, type EngineReport, type ErrorPosition, type Json, type Outcome, readResponse } from "../outcome.ts"
+import { type Complete, type EngineInput, type EngineReport, type ErrorPosition, type Json, type Outcome, readResponse, type ResponseStream } from "../outcome.ts"
 import { makeRecorder } from "../recorder.ts"
 
 const [, , directory] = process.argv
@@ -104,6 +104,9 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
     return { phase: "validate", reason: messages(invalid), errors: positions(invalid), calls: [] }
   }
 
+  const operation = graphql.getOperationAST(document, input.operationName)
+  if (operation?.operation === graphql.OperationTypeNode.SUBSCRIPTION) return subscribe(input, schema, document)
+
   const execute = async (executed: GraphQL.DocumentNode) => {
     const recorder = makeRecorder()
     const paths: Array<Complete["calls"][number]["path"]> = []
@@ -150,6 +153,54 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
       })
     }
   }
+}
+
+/** Subscribes to the source of a case, and takes its results until the client has enough. */
+const subscribe = async ({ id, operationName, source = { events: [] }, take = Number.POSITIVE_INFINITY, variables }: EngineInput, schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNode): Promise<Outcome> => {
+  const recorder = makeRecorder()
+  let released = 0
+  const events = async function*() {
+    try {
+      yield* source.events
+      if (source.fails === "end") throw new Error("The source failed")
+    } finally {
+      released++
+    }
+  }
+  const subscribed = await graphql.subscribe({
+    schema,
+    document,
+    variableValues: variables,
+    operationName,
+    subscribeFieldResolver: () => {
+      if (source.fails === "creation") throw new Error("There is no source")
+      return events()
+    },
+    fieldResolver: (parent: unknown, args, _context, info) => {
+      const give = recorder.onCall(`${info.parentType.name}.${info.fieldName}`, parent)
+      const value = isObject(parent) ? parent[info.fieldName] ?? null : null
+      if (isObject(value) && typeof value["$error"] === "string") throw new Error(value["$error"])
+      return give(isObject(value) && value["$arguments"] === true ? JSON.stringify(sorted(args as Json)) : value)
+    }
+  })
+  if (!(Symbol.asyncIterator in subscribed)) {
+    const response = readResponse(id, subscribed)
+    if ("data" in response) throw new Error(`${id} has data without a stream`)
+    return { ...response, phase: "request", reason: messages(subscribed.errors ?? []), calls: recorder.take().calls }
+  }
+  const results: Array<ResponseStream["results"][number]> = []
+  let end: ResponseStream["end"] = "complete"
+  try {
+    for await (const result of subscribed) {
+      results.push(readResponse(id, result))
+      if (results.length < take) continue
+      end = "unsubscribed"
+      break
+    }
+  } catch {
+    end = "error"
+  }
+  return { phase: "execute", errors: [], ...recorder.take(), stream: { results, end, released } }
 }
 
 const pathOf = (path: GraphQL.GraphQLResolveInfo["path"] | undefined): ReadonlyArray<string | number> =>

@@ -57,7 +57,8 @@ export const exceptionProblems = (
   for (const { case: id, caseDigest: digest, version, rule, reason, owner, expires, outcome } of exceptions) {
     const report = (problem: string) => problems.push(`exception for ${id} ${problem}`)
     // An exception covers one exact result and nothing near it.
-    if (outcome.optionalCalls !== undefined || outcome.unorderedLists !== undefined || outcome.errors.some((error) => error.raisedBy !== undefined || error.locations === "unspecified")) {
+    const errors = [...outcome.errors, ...(outcome.stream?.results ?? []).flatMap((result) => result.errors)]
+    if (outcome.optionalCalls !== undefined || outcome.unorderedLists !== undefined || errors.some((error) => error.raisedBy !== undefined || error.locations === "unspecified" || error.path === "unspecified")) {
       report("has to state one exact result")
     }
     if (seen.has(id)) report("is listed twice")

@@ -39,8 +39,10 @@ export interface Selection {
   readonly refused?: { readonly message: string; readonly location: Location }
 }
 
-/** A query or a mutation with its response keys merged, in the order in which they appear in the response. */
+/** An operation with its response keys merged, in the order in which they appear in the response. */
 export interface Operation {
   readonly type: OperationType
+  /** The event that a subscription runs for, which its root field resolves from. Other operations start without a value. */
+  readonly event?: unknown
   readonly selections: ReadonlyArray<Selection>
 }

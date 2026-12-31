@@ -1,11 +1,12 @@
 import { Effect, Result, Schema } from "effect"
 import { definition, settings } from "./internal/definition.ts"
-import { execute as run, type ExecutionResult } from "./internal/execution.ts"
+import { execute as run, type ExecutionResult, type RequestError } from "./internal/execution.ts"
 import { quote } from "./internal/fragments.ts"
 import type { DocumentNode, OperationNode } from "./internal/language/ast.ts"
 import { parseDocument } from "./internal/language/parser.ts"
 import { makeLocator } from "./internal/language/source.ts"
-import type { Location } from "./internal/operation.ts"
+import type { Location, Operation } from "./internal/operation.ts"
+import type { InputBudget } from "./internal/coercion.ts"
 import { decodeVariables, type OperationPlan, planOperation } from "./internal/plan.ts"
 import { countRefused } from "./internal/telemetry.ts"
 import { validate, validateLiterals } from "./internal/validation.ts"
@@ -103,27 +104,39 @@ const selectOperation = ({ operations }: DocumentNode, name: string | undefined)
   return named === undefined ? Result.fail(`The document has no operation with the name ${quote(name)}`) : Result.succeed(named)
 }
 
-/** What is left to run of a request when everything about it is checked, or the errors for its client. */
-type Admission<R> = Result.Result<Effect.Effect<ExecutionResult, never, R>, NonNullable<ExecutionResult["errors"]>>
+/** Something that is checked, or the errors for the client. */
+export type Checked<A> = Result.Result<A, ReadonlyArray<RequestError>>
 
-/**
- * Decodes the variables of an operation and estimates its work. No resolver
- * runs before the effect in the result does, so a server can build what the
- * request needs in between.
- */
-export const admit = Effect.fnUntraced(function*<R>(
+/** An operation with its variables in place. */
+export interface BoundOperation extends Operation {
+  readonly name: string | undefined
+  readonly inputs: InputBudget
+}
+
+/** Finds the operation of a request. */
+export const readRequest = <R>(schema: CompiledSchema<R>, request: Request): Effect.Effect<Checked<PreparedOperation>> =>
+  request.operation !== undefined ? Effect.succeed(Result.succeed(request.operation)) : Effect.match(prepare(schema, request.document, request.operationName), {
+    onFailure: ({ errors }) => Result.fail(errors),
+    onSuccess: Result.succeed
+  })
+
+/** Refuses an operation of a type that a function or an endpoint does not run. */
+export const refuseType = Effect.fnUntraced(function*(operation: PreparedOperation, message: string): Effect.fn.Return<Checked<never>> {
+  const { locate, offset } = operation[definition]
+  yield* countRefused("operation")
+  return Result.fail([{ message, locations: [locate(offset)] }])
+})
+
+/** Decodes the variables of an operation and estimates its work. What it decodes belongs to one run of the operation. */
+export const bind = Effect.fnUntraced(function*<R>(
   schema: CompiledSchema<R>,
   operation: PreparedOperation,
   variables: Variables | null | undefined
-): Effect.fn.Return<Admission<R>> {
+): Effect.fn.Return<Checked<BoundOperation>> {
   const plan = operation[definition]
   if (plan.schema !== schema) return yield* Effect.die(new Error("The operation was prepared for another schema"))
 
-  if (plan.type === "subscription") {
-    yield* countRefused("operation")
-    return Result.fail([{ message: "Subscriptions are not available here", locations: [plan.locate(plan.offset)] }])
-  }
-  const { concurrency, limits } = schema[settings]
+  const { limits } = schema[settings]
   const budget = { left: limits.inputs }
   const { problems, values } = yield* decodeVariables(plan, variables ?? {}, limits.depth, budget)
   if (problems.length > 0) {
@@ -140,7 +153,27 @@ export const admit = Effect.fnUntraced(function*<R>(
     const message = `The operation can need more work than the limit of ${limits.work}, if each list has ${limits.listSize} items`
     return Result.fail([{ message, locations: [plan.locate(plan.offset)] }])
   }
-  return Result.succeed(run(schema, { type: plan.type, selections: plan.bind(values, budget) }, { concurrency, inputs: budget, name: plan.name, work: limits.work }))
+  return Result.succeed({ type: plan.type, name: plan.name, selections: plan.bind(values, budget), inputs: budget })
+})
+
+/** Runs an operation that is checked, for an event when it is a subscription. */
+export const runBound = <R>(schema: CompiledSchema<R>, operation: BoundOperation): Effect.Effect<ExecutionResult, never, R> => {
+  const { concurrency, limits } = schema[settings]
+  return run(schema, operation, { concurrency, inputs: operation.inputs, name: operation.name, work: limits.work })
+}
+
+/**
+ * Checks everything about a query or a mutation. No resolver runs before the
+ * effect in the result does, so a server can build what the request needs in
+ * between.
+ */
+export const admit = Effect.fnUntraced(function*<R>(
+  schema: CompiledSchema<R>,
+  operation: PreparedOperation,
+  variables: Variables | null | undefined
+): Effect.fn.Return<Checked<Effect.Effect<ExecutionResult, never, R>>> {
+  if (operation[definition].type === "subscription") return yield* refuseType(operation, "Subscriptions are not available here")
+  return Result.map(yield* bind(schema, operation, variables), (bound) => runBound(schema, bound))
 })
 
 /**
@@ -155,10 +188,8 @@ export const execute = Effect.fn("GraphQL.execute")(function*<R>(
   schema: CompiledSchema<R>,
   request: Request
 ): Effect.fn.Return<ExecutionResult, never, R> {
-  const prepared = request.operation !== undefined
-    ? Result.succeed(request.operation)
-    : yield* Effect.result(prepare(schema, request.document, request.operationName))
-  if (Result.isFailure(prepared)) return { errors: prepared.failure.errors }
+  const prepared = yield* readRequest(schema, request)
+  if (Result.isFailure(prepared)) return { errors: prepared.failure }
   const admitted = yield* admit(schema, prepared.success, request.variables)
   return Result.isFailure(admitted) ? { errors: admitted.failure } : yield* admitted.success
 })

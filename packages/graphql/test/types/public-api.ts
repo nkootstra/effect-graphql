@@ -1,4 +1,4 @@
-import { Cache, Context, Effect, Exit, Request, RequestResolver, Schema, type Scope, Stream } from "effect"
+import { Cache, Context, Effect, Exit, Layer, Request, RequestResolver, type Result, Schema, type Scope, Stream } from "effect"
 import * as Gql from "../../src/index.ts"
 
 // Each `@ts-expect-error` below has a neighbor that compiles and differs only
@@ -762,6 +762,26 @@ accept<Gql.Request>({ operation: prepared, operationName: "A" })
 accept<Gql.Request>({ operation: {} })
 // @ts-expect-error A schema has to be compiled first.
 Gql.execute(Gql.schema({ query: {} }), { document: "{ a }" })
+
+/** What `subscribe` gives: an answer that says why nothing starts, or the results. */
+type Subscribed<E, R> = Result.Result<Stream.Stream<Gql.ExecutionResult, Gql.SubscriptionError | E, R>, Gql.ExecutionResult>
+declare const topics: Gql.CompiledSchema<Topics | Users>
+// Without a layer, the application provides all services, both to start and while the stream runs.
+is<Effect.Effect<Subscribed<never, Topics | Users>, never, Topics | Users | Scope.Scope>>()(Gql.subscribe(topics, { document: "subscription { a }" }), true)
+is<Effect.Effect<Subscribed<never, Topics | Users>, never, Topics | Users | Scope.Scope>>()(Gql.subscribe(topics, { operation: prepared }, { timeout: "1 second" }), true)
+// A layer takes away what it gives, and adds its own error and what it needs, also for the events.
+declare const users: Layer.Layer<Users, Denied, Audit>
+is<Effect.Effect<Subscribed<Denied, Topics | Audit>, Denied, Topics | Audit | Scope.Scope>>()(Gql.subscribe(topics, { document: "subscription { a }" }, { services: users }), true)
+is<Effect.Effect<Subscribed<never, never>, never, Scope.Scope>>()(Gql.subscribe(topics, { document: "subscription { a }" }, { services: Layer.merge(Layer.succeed(Topics, { names: Stream.empty }), Layer.succeed(Users, { find: () => Effect.succeed(null) })) }), true)
+// @ts-expect-error A layer that gives something else leaves `Users` to the application.
+accept<Effect.Effect<unknown, never, Topics | Scope.Scope>>(Gql.subscribe(topics, { document: "subscription { a }" }, { services: Layer.succeed(Audit, { note: Effect.succeed("") }) }))
+// @ts-expect-error The stream can fail, because its source can.
+accept<(subscribed: Subscribed<never, never>) => Result.Result<Stream.Stream<Gql.ExecutionResult>, Gql.ExecutionResult>>((subscribed) => subscribed)
+// @ts-expect-error A schema has to be compiled first.
+Gql.subscribe(Gql.schema({ query: {} }), { document: "subscription { a }" })
+declare const failure: Gql.SubscriptionError
+is<ReadonlyArray<{ readonly message: string; readonly locations?: ReadonlyArray<Gql.Location> }>>()(failure.errors, true)
+
 declare const result: Gql.ExecutionResult
 // A request that did not run has no `data`, which differs from `null`.
 is<Gql.ResponseMap | null | undefined>()(result.data, true)

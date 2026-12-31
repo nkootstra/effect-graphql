@@ -10,7 +10,8 @@ import {
   type ErrorPosition,
   type ExpectedOutcome,
   type Outcome,
-  type Phase
+  type Phase,
+  type ResponseStream
 } from "../../test/conformance/outcome.ts"
 
 export interface CaseResult {
@@ -155,6 +156,7 @@ const outcome = (value: unknown, id: string): Outcome => {
     ...("data" in fields ? { data: fields["data"] as NonNullable<Outcome["data"]> } : {}),
     errors: array(fields["errors"], `${id} errors`).map((error) => errorPosition(error, `${id} error`)),
     calls: array(fields["calls"], `${id} calls`).map((call) => string(call, `${id} call`)),
+    ...("stream" in fields ? { stream: responseStream(fields["stream"], id) } : {}),
     ...("origins" in fields ? { origins: array(fields["origins"], `${id} origins`).map((origin) => indexes(origin, `${id} origin`)) } : {}),
     ...(complete === undefined ? {} : {
       complete: {
@@ -168,6 +170,25 @@ const outcome = (value: unknown, id: string): Outcome => {
           ...errorPosition(error, `${id} complete error`),
           nulls: responsePath(record(error, `${id} complete error`)["nulls"], `${id} complete error`)
         }))
+      }
+    })
+  }
+}
+
+const ends = ["complete", "error", "unsubscribed"] as const
+const responseStream = (value: unknown, id: string): ResponseStream => {
+  const fields = record(value, `${id} stream`)
+  const end = ends.find((name) => name === fields["end"])
+  if (end === undefined) throw new Error(`${id} stream has an unknown end`)
+  if (!Number.isInteger(fields["released"])) throw new Error(`${id} stream does not say how often its source was released`)
+  return {
+    end,
+    released: Number(fields["released"]),
+    results: array(fields["results"], `${id} results`).map((item) => {
+      const result = record(item, `${id} result`)
+      return {
+        ...("data" in result ? { data: result["data"] as NonNullable<Outcome["data"]> } : {}),
+        errors: array(result["errors"], `${id} result errors`).map((error) => errorPosition(error, `${id} result error`))
       }
     })
   }

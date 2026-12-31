@@ -1,5 +1,5 @@
 import { Effect, Schema, Stream } from "effect"
-import type { Json } from "../../../../test/conformance/outcome.ts"
+import type { EngineInput, Json } from "../../../../test/conformance/outcome.ts"
 import type { Recorder } from "../../../../test/conformance/recorder.ts"
 import * as Gql from "../../src/index.ts"
 
@@ -249,6 +249,11 @@ const sorted = (value: Json): Json => {
 
 const scalars = { Int: Gql.Int, Float: Gql.Float, String: Gql.String, Boolean: Gql.Boolean, ID: Gql.ID }
 
+/** What the source of a subscription does, and what to call when it is released. */
+interface DeclaredSource extends NonNullable<EngineInput["source"]> {
+  readonly onRelease: () => void
+}
+
 /**
  * Declares a schema with the public API. Its resolvers read `root`, as the
  * cases describe, and tell `onCall` that they ran, and for which object. What it
@@ -256,7 +261,7 @@ const scalars = { Int: Gql.Int, Float: Gql.Float, String: Gql.String, Boolean: G
  *
  * The types come from text, so TypeScript cannot know what they accept.
  */
-export const declareSchema = (text: string, root: Json, { onCall, whenCalled }: Pick<Recorder, "onCall" | "whenCalled">): Gql.SchemaDefinition<never> => {
+export const declareSchema = (text: string, root: Json, { onCall, whenCalled }: Pick<Recorder, "onCall" | "whenCalled">, { events, fails, onRelease }: DeclaredSource = { events: [], onRelease: () => {} }): Gql.SchemaDefinition<never> => {
   const { directives, roots, schema, types } = readTypes(text)
   const declared = new Map<string, Gql.ObjectType<never> | Gql.InputOutputType<never>>()
 
@@ -317,14 +322,11 @@ export const declareSchema = (text: string, root: Json, { onCall, whenCalled }: 
     const type = declared.get(String(value["__typename"]))
     return type === undefined ? value : Gql.as(type as Gql.ObjectType<unknown>, value)
   }
-  const fieldsOf = (parentName: string, fields: ReadonlyMap<string, FieldText>, parentOf: (parent: unknown) => unknown) =>
-    Object.fromEntries([...fields].map(([name, { args, type, ...annotated }]) => [
-      name,
-      Gql.field({
+  const optionsOfField = (parentName: string, name: string, { args, type, ...annotated }: FieldText, parentOf: (parent: unknown) => unknown) => ({
         ...annotationsOf(annotated),
         args: argumentsOf(args) as Gql.Arguments,
         output: typeOf(type),
-        resolve: (parent: unknown, received) =>
+        resolve: (parent: unknown, received: unknown) =>
           Effect.suspend((): Effect.Effect<never, string> => {
             const give = onCall(`${parentName}.${name}`, parent)
             const source = parentOf(parent)
@@ -336,9 +338,24 @@ export const declareSchema = (text: string, root: Json, { onCall, whenCalled }: 
             }
             return Effect.succeed(inType(type, give(isRecord(value) && value["$arguments"] === true ? JSON.stringify(sorted(received as Json)) : value)) as never)
           }),
-        errors: (message) => ({ message })
+        errors: (message: string) => ({ message })
+  })
+  const fieldsOf = (parentName: string, fields: ReadonlyMap<string, FieldText>, parentOf: (parent: unknown) => unknown) =>
+    Object.fromEntries([...fields].map(([name, field]) => [name, Gql.field(optionsOfField(parentName, name, field, parentOf))]))
+  /** Every field has the source of the case, whose events are the root values. */
+  const subscriptionFields = () => {
+    const type = types.get("Subscription")
+    return Object.fromEntries([...type?.kind === "Object" ? type.fields : []].map(([name, field]) => [
+      name,
+      Gql.subscription({
+        ...optionsOfField("Subscription", name, field, (event) => event),
+        subscribe: () => fails === "creation" ? Effect.fail("There is no source") : Effect.as(
+          Effect.addFinalizer(() => Effect.sync(onRelease)),
+          Stream.concat(Stream.fromIterable(events), fails === "end" ? Stream.fail("The source failed") : Stream.empty)
+        )
       })
     ]))
+  }
 
   /** An interface has to exist before the types that implement it, also when the text has it later. */
   const started = new Set<string>()
@@ -386,20 +403,6 @@ export const declareSchema = (text: string, root: Json, { onCall, whenCalled }: 
   const rootFields = (name: string) => {
     const type = types.get(name)
     return fieldsOf(name, type?.kind === "Object" ? type.fields : new Map(), () => root)
-  }
-  /** The library cannot run these yet, so they have no events. */
-  const subscriptionFields = () => {
-    const type = types.get("Subscription")
-    return Object.fromEntries([...type?.kind === "Object" ? type.fields : []].map(([name, { args, type: output, ...annotated }]) => [
-      name,
-      Gql.subscription({
-        ...annotationsOf(annotated),
-        args: argumentsOf(args) as Gql.Arguments,
-        output: typeOf(output),
-        subscribe: () => Effect.succeed(Stream.empty),
-        resolve: (event) => Effect.succeed(event)
-      })
-    ]))
   }
   const objects = [...types].flatMap(([name, type]) => type.kind === "Object" && !roots.has(name) ? [declared.get(name) as Gql.ObjectType<never>] : [])
   return Gql.schema({

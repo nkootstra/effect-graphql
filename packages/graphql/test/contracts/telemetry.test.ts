@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Cache, Context, Deferred, Effect, Exit, Fiber, Logger, Metric, References, Request, RequestResolver, Schema, Stream, Tracer } from "effect"
+import { Cache, Context, Deferred, Effect, Exit, Fiber, Logger, Metric, Option, References, Request, RequestResolver, Result, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import * as Gql from "../../src/index.ts"
 import { execute as executeOperation } from "../../src/internal/execution.ts"
@@ -77,6 +77,31 @@ describe("the metrics of an operation", () => {
     Effect.gen(function*() {
       const { metrics } = yield* observed(run({ document }))
       expect(counted(metrics)).toEqual({ [series]: 1 })
+    }))
+
+  it.effect("count each event of a subscription, and not the subscription", () =>
+    Effect.gen(function*() {
+      const events = Gql.subscription({
+        output: Gql.Int,
+        subscribe: () => Effect.succeed(Stream.make(1, 2, 3)),
+        resolve: (event) => event === 2 ? Effect.die(new Error(secret)) : Effect.succeed(event)
+      })
+      const schema = yield* Gql.compile(Gql.schema({ query, subscription: { events } }))
+      const { metrics, spans } = yield* observed(Effect.scoped(Effect.flatMap(
+        Gql.subscribe(schema, { document: "subscription Mine { events }" }),
+        (started) => Result.isSuccess(started) ? Stream.runDrain(started.success) : Effect.die(new Error("It did not start"))
+      )))
+      expect(counted(metrics)).toEqual({
+        "graphql_operation_duration outcome=partial type=subscription": 1,
+        "graphql_operation_duration outcome=success type=subscription": 2
+      })
+      const [subscribe, ...others] = spans.filter(({ name }) => name === "GraphQL.subscribe")
+      const operations = spans.filter(({ name }) => name === "GraphQL.operation")
+      expect(others).toEqual([])
+      expect(operations.map(({ attributes }) => attributes.get("graphql.operation.name"))).toEqual(["Mine", "Mine", "Mine"])
+      // It ends when the subscription has started, so a span does not stay open for as long as a client does.
+      expect(subscribe?.status).toMatchObject({ _tag: "Ended" })
+      expect(operations.map(({ parent }) => Option.getOrUndefined(parent)?.spanId)).not.toContain(subscribe?.spanId)
     }))
 
   it.effect("have the time that the operation took", () =>

@@ -1,0 +1,540 @@
+[
+  {
+    "id": "subscription.event.root",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "count": 1
+        },
+        {
+          "count": 2
+        }
+      ]
+    },
+    "document": "subscription { count }",
+    "expected": {
+      "phase": "execute",
+      "errors": [],
+      "calls": [
+        "Subscription.count",
+        "Subscription.count"
+      ],
+      "callOrder": "serial",
+      "stream": {
+        "results": [
+          {
+            "data": {
+              "count": 1
+            },
+            "errors": []
+          },
+          {
+            "data": {
+              "count": 2
+            },
+            "errors": []
+          }
+        ],
+        "end": "complete",
+        "released": 1
+      }
+    }
+  },
+  {
+    "id": "subscription.event.selection",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "user": {
+            "id": "1",
+            "name": "Ada",
+            "tags": [
+              "x"
+            ]
+          }
+        },
+        {
+          "user": null
+        }
+      ]
+    },
+    "variables": {
+      "tag": true
+    },
+    "operationName": "S",
+    "document": "query Q { a } subscription S($tag: Boolean!) { who: user { ...F tags @include(if: $tag) } } fragment F on User { name __typename }",
+    "expected": {
+      "phase": "execute",
+      "errors": [],
+      "calls": [
+        "Subscription.user",
+        "User.name",
+        "User.tags",
+        "Subscription.user"
+      ],
+      "callOrder": "serial",
+      "stream": {
+        "results": [
+          {
+            "data": {
+              "who": {
+                "name": "Ada",
+                "__typename": "User",
+                "tags": [
+                  "x"
+                ]
+              }
+            },
+            "errors": []
+          },
+          {
+            "data": {
+              "who": null
+            },
+            "errors": []
+          }
+        ],
+        "end": "complete",
+        "released": 1
+      }
+    }
+  },
+  {
+    "id": "subscription.event.arguments",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "note": {
+            "$arguments": true
+          }
+        },
+        {
+          "note": {
+            "$arguments": true
+          }
+        }
+      ]
+    },
+    "variables": {
+      "text": "hi"
+    },
+    "document": "subscription ($text: String) { note(text: $text) }",
+    "expected": {
+      "phase": "execute",
+      "errors": [],
+      "calls": [
+        "Subscription.note",
+        "Subscription.note"
+      ],
+      "callOrder": "serial",
+      "stream": {
+        "results": [
+          {
+            "data": {
+              "note": "{\"text\":\"hi\"}"
+            },
+            "errors": []
+          },
+          {
+            "data": {
+              "note": "{\"text\":\"hi\"}"
+            },
+            "errors": []
+          }
+        ],
+        "end": "complete",
+        "released": 1
+      }
+    }
+  },
+  {
+    "id": "subscription.source.creation",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "count": 1
+        }
+      ],
+      "fails": "creation"
+    },
+    "document": "subscription { count }",
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "path": "unspecified",
+          "locations": [
+            {
+              "line": 1,
+              "column": 16
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "subscription.source.arguments",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "note": "a"
+        }
+      ]
+    },
+    "variables": {
+      "text": null
+    },
+    "document": "subscription ($text: String) { note(text: $text) }",
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "path": "unspecified",
+          "locations": [
+            {
+              "line": 1,
+              "column": 43
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "subscription.source.variables",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "note": "a"
+        }
+      ]
+    },
+    "document": "subscription ($text: String!) { note(text: $text) }",
+    "expected": {
+      "phase": "request",
+      "errors": [
+        {
+          "locations": [
+            {
+              "line": 1,
+              "column": 15
+            }
+          ]
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "subscription.source.empty",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": []
+    },
+    "document": "subscription { count }",
+    "expected": {
+      "phase": "execute",
+      "errors": [],
+      "calls": [],
+      "callOrder": "serial",
+      "stream": {
+        "results": [],
+        "end": "complete",
+        "released": 1
+      }
+    }
+  },
+  {
+    "id": "subscription.source.failure",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "count": 1
+        }
+      ],
+      "fails": "end"
+    },
+    "document": "subscription { count }",
+    "expected": {
+      "phase": "execute",
+      "errors": [],
+      "calls": [
+        "Subscription.count"
+      ],
+      "callOrder": "serial",
+      "stream": {
+        "results": [
+          {
+            "data": {
+              "count": 1
+            },
+            "errors": []
+          }
+        ],
+        "end": "error",
+        "released": 1
+      }
+    }
+  },
+  {
+    "id": "subscription.result.nullableError",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "user": {
+            "id": "1",
+            "name": {
+              "$error": "no"
+            }
+          }
+        },
+        {
+          "user": {
+            "id": "2",
+            "name": "Bo"
+          }
+        }
+      ]
+    },
+    "document": "subscription { user { id name } }",
+    "expected": {
+      "phase": "execute",
+      "errors": [],
+      "calls": [
+        "Subscription.user",
+        "User.id",
+        "User.name",
+        "Subscription.user",
+        "User.id",
+        "User.name"
+      ],
+      "callOrder": "serial",
+      "stream": {
+        "results": [
+          {
+            "data": {
+              "user": {
+                "id": "1",
+                "name": null
+              }
+            },
+            "errors": [
+              {
+                "path": [
+                  "user",
+                  "name"
+                ],
+                "locations": [
+                  {
+                    "line": 1,
+                    "column": 26
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "data": {
+              "user": {
+                "id": "2",
+                "name": "Bo"
+              }
+            },
+            "errors": []
+          }
+        ],
+        "end": "complete",
+        "released": 1
+      }
+    }
+  },
+  {
+    "id": "subscription.result.rootError",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "count": 1
+        },
+        {
+          "count": {
+            "$error": "no"
+          }
+        },
+        {
+          "count": null
+        },
+        {
+          "count": 4
+        }
+      ]
+    },
+    "document": "subscription { count }",
+    "expected": {
+      "phase": "execute",
+      "errors": [],
+      "calls": [
+        "Subscription.count",
+        "Subscription.count",
+        "Subscription.count",
+        "Subscription.count"
+      ],
+      "callOrder": "serial",
+      "stream": {
+        "results": [
+          {
+            "data": {
+              "count": 1
+            },
+            "errors": []
+          },
+          {
+            "data": null,
+            "errors": [
+              {
+                "path": [
+                  "count"
+                ],
+                "locations": [
+                  {
+                    "line": 1,
+                    "column": 16
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "data": null,
+            "errors": [
+              {
+                "path": [
+                  "count"
+                ],
+                "locations": [
+                  {
+                    "line": 1,
+                    "column": 16
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "data": {
+              "count": 4
+            },
+            "errors": []
+          }
+        ],
+        "end": "complete",
+        "released": 1
+      }
+    }
+  },
+  {
+    "id": "subscription.unsubscribe",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "count": 1
+        },
+        {
+          "count": 2
+        },
+        {
+          "count": 3
+        }
+      ]
+    },
+    "take": 2,
+    "document": "subscription { count }",
+    "expected": {
+      "phase": "execute",
+      "errors": [],
+      "calls": [
+        "Subscription.count",
+        "Subscription.count"
+      ],
+      "callOrder": "serial",
+      "stream": {
+        "results": [
+          {
+            "data": {
+              "count": 1
+            },
+            "errors": []
+          },
+          {
+            "data": {
+              "count": 2
+            },
+            "errors": []
+          }
+        ],
+        "end": "unsubscribed",
+        "released": 1
+      }
+    }
+  },
+  {
+    "id": "subscription.unsubscribe.afterError",
+    "schema": "type Query { a: Int } type Subscription { count: Int! note(text: String! = \"x\"): String user(id: ID): User } type User { id: ID! name: String tags: [String!] }",
+    "source": {
+      "events": [
+        {
+          "count": {
+            "$error": "no"
+          }
+        },
+        {
+          "count": 2
+        }
+      ]
+    },
+    "take": 1,
+    "document": "subscription { count }",
+    "expected": {
+      "phase": "execute",
+      "errors": [],
+      "calls": [
+        "Subscription.count"
+      ],
+      "callOrder": "serial",
+      "stream": {
+        "results": [
+          {
+            "data": null,
+            "errors": [
+              {
+                "path": [
+                  "count"
+                ],
+                "locations": [
+                  {
+                    "line": 1,
+                    "column": 16
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "end": "unsubscribed",
+        "released": 1
+      }
+    }
+  }
+]

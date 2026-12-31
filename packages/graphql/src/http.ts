@@ -14,10 +14,10 @@ import { ByteSize, Duration, Effect, identity, Layer, Result } from "effect"
 import { HttpEffect, HttpMiddleware, HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { admit, type ExecutionResult, prepare } from "./Execution.ts"
 import { definition } from "./internal/definition.ts"
-import type { OperationType } from "./internal/language/ast.ts"
 import { negotiate, type ResponseType } from "./internal/http/accept.ts"
 import { hasBody, readBody, readParameters, receiveBody, type Refused, refuse } from "./internal/http/envelope.ts"
 import { isForeign, isOrigin } from "./internal/http/origin.ts"
+import { buildServices, runInTime } from "./internal/lifetime.ts"
 import { compile, type CompileOptions, InvalidSchemaError, type SchemaDefinition } from "./Schema.ts"
 
 /** Where and how a schema is served. */
@@ -64,12 +64,6 @@ const respond = (status: number, result: ExecutionResult, type: ResponseType, he
 
 /** `application/json` says nothing about GraphQL, so a failure always has the type that does. */
 const respondRefused = ({ errors, headers, status }: Refused) => respond(status, { errors }, "application/graphql-response+json", headers)
-
-/** A deadline ends an operation in the same way as `limits.work`: some of it has run, so there is `data`. */
-const stopped = (type: OperationType, timeout: Duration.Duration): ExecutionResult => {
-  const undone = type === "mutation" ? ". What it wrote before that is not undone" : ""
-  return { errors: [{ message: `The operation was stopped, because it took longer than ${Duration.format(timeout)}${undone}` }], data: null }
-}
 
 /**
  * Adds an endpoint for a schema to the `HttpRouter` of the application. It
@@ -127,9 +121,6 @@ export const route = <R, Services = never, E = never, Needs = never>(
       return { kind: prepared[definition].type, operation: admitted.success, type }
     })
 
-    const runInTime = <E2, R2>(kind: OperationType, operation: Effect.Effect<ExecutionResult, E2, R2>) =>
-      Effect.timeoutOrElse(operation, { duration: timeout, orElse: () => Effect.succeed(stopped(kind, timeout)) })
-
     const share: ReturnType<typeof HttpMiddleware.cors> = allowedOrigins !== "*" && allowedOrigins.length === 0 ? identity : HttpMiddleware.cors({
       ...(allowedOrigins === "*" ? {} : { allowedOrigins: (origin: string) => allowedOrigins.includes(origin), credentials: allowCredentials }),
       allowedMethods: ["GET", "HEAD", "POST"],
@@ -142,7 +133,7 @@ export const route = <R, Services = never, E = never, Needs = never>(
         : share(Effect.matchEffect(receive(request, onReceived), {
           onFailure: (refused) => Effect.succeed(respondRefused(refused)),
           onSuccess: Effect.fnUntraced(function*({ kind, operation, type }) {
-            const result = yield* requestLayer === undefined ? runInTime(kind, operation) : runInTime(kind, withServices(operation, requestLayer))
+            const result = yield* requestLayer === undefined ? runInTime(kind, operation, timeout) : runInTime(kind, withServices(operation, requestLayer), timeout)
             return respond(result.errors === undefined ? 200 : partialSuccessStatus, result, type)
           })
         }))
@@ -159,13 +150,6 @@ export const route = <R, Services = never, E = never, Needs = never>(
       }))
   }))
 
-/**
- * Builds the services in the scope of the request, which closes after the
- * response or when the client disconnects. They get a memo map of their own.
- * The one of the context would give this request what the application built
- * from the same layer, and then two users could share it.
- */
-const withServices = Effect.fnUntraced(function*<A, R, Services, E, Needs>(operation: Effect.Effect<A, never, R>, layer: Layer.Layer<Services, E, Needs>) {
-  const services = yield* Layer.buildWithMemoMap(layer, yield* Layer.makeMemoMap, yield* Effect.scope)
-  return yield* Effect.provideContext(operation, services)
-})
+/** Builds the services in the scope of the request, which closes after the response or when the client disconnects. */
+const withServices = <A, R, Services, E, Needs>(operation: Effect.Effect<A, never, R>, layer: Layer.Layer<Services, E, Needs>) =>
+  Effect.flatMap(buildServices(layer), (services) => Effect.provideContext(operation, services))
