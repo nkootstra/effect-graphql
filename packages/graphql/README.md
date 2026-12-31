@@ -6,7 +6,7 @@ A type-safe GraphQL server engine built natively on [Effect](https://effect.webs
 
 ## Install
 
-The releases before 0.1.0 have the npm tag `beta`:
+The betas have the npm tag `beta`:
 
 ```sh
 npm install --save-exact @nkootstra/effect-graphql@beta effect@^4.2.2
