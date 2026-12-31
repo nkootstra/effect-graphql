@@ -37,6 +37,13 @@ describe("a schema with subscriptions", () => {
       })
     }))
 
+  it.effect("is not every schema with a type of that name", () =>
+    Effect.gen(function*() {
+      const Subscription = Gql.object("Subscription", Schema.Struct({}), { one })
+      const compiled = yield* Gql.compile(Gql.schema({ query: { mine: Gql.field({ output: Subscription, resolve: () => Effect.succeed({}) }) } }))
+      expect((yield* Gql.execute(compiled, { document: "{ __schema { subscriptionType { name } } }" })).data).toEqual({ __schema: { subscriptionType: null } })
+    }))
+
   it.effect("has them in its text", () =>
     Effect.gen(function*() {
       const compiled = yield* Gql.compile(counting().schema)
@@ -83,9 +90,9 @@ describe("a document with a subscription", () => {
   // The corpus has a case for each part of the rule. These say what the client reads.
   it.effect.each<readonly [string, ReadonlyArray<string>]>([
     ["subscription { }", ["1 A subscription has to select a field"]],
-    ["subscription { ticks b: ticks c: ticks }", ["16 22 31 A subscription can only select one field"]],
+    ["subscription { ticks b: ticks c: ticks }", ["16 22 A subscription can only select one field"]],
     ["subscription { ticks ticks __typename }", [`28 A subscription cannot select "__typename" at its root`, "16 28 A subscription can only select one field"]],
-    ["subscription { ...F @skip(if: true) } fragment F on Subscription { ticks @include(if: true) }", [`21 74 ${conditional}`]],
+    ["subscription { ...F @skip(if: true) } fragment F on Subscription { ticks @include(if: true) }", [`21 ${conditional}`]],
     ["subscription { __schema { __typename } }", [`16 The type "Subscription" has no field "__schema"`]],
     ["subscription { ticks ... on Query { one } }", [`22 A fragment on "Query" never applies to "Subscription"`]]
   ])("is refused when it breaks the rule of one field: %s", ([document, expected]) =>
@@ -101,6 +108,19 @@ describe("a document with a subscription", () => {
       expect(error.errors.map(({ message }) => message)).toEqual([
         "A subscription can only select one field", "A subscription can only select one field", "The document has more than 2 errors"
       ])
+    }))
+
+  it.effect.each([
+    ["conditions", `ticks ${"@skip(if: true) ".repeat(400)}`],
+    ["fields", Array.from({ length: 90 }, (_, index) => `f${index}: ticks`).join(" ")],
+    ["fields for introspection", Array.from({ length: 90 }, (_, index) => `f${index}: __typename`).join(" ")]
+  ])("gets a short response when many operations share a fragment with many %s", ([, selections]) =>
+    Effect.gen(function*() {
+      const compiled = yield* Gql.compile(counting().schema)
+      const operations = Array.from({ length: 101 }, (_, index) => `subscription S${index} { ...F }`).join(" ")
+      const result = yield* Gql.execute(compiled, { document: `${operations} fragment F on Subscription { ${selections} }` })
+      expect(result.errors?.length).toBe(101)
+      expect(JSON.stringify(result).length).toBeLessThan(25_000)
     }))
 
   it.effect("can run its queries", () => {

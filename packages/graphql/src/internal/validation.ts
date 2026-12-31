@@ -198,20 +198,23 @@ const checkOperationTypes = ({ operations }: DocumentNode, known: ReadonlySet<Op
 /**
  * A subscription has one source of events, so it selects one field. Variables
  * cannot decide about that, because they are not known here.
+ *
+ * Each problem names one place, or the two that do not go together. Many
+ * operations can share a fragment, and each would repeat all places in it.
  */
 const checkSubscriptionRoot = <R>({ offset, selectionSet }: OperationNode, root: CompositePlan<R>, { fragments, types }: Pick<Scope<R>, "types" | "fragments">, report: Report) => {
-  const conditions: Array<number> = []
+  let conditional: number | undefined
   const fields = fieldsOf([{ parent: root, node: selectionSet }], fragments, (parent, condition) =>
     condition === undefined || conditionOf(condition, types)?.possible.has(root.name) === true ? parent : undefined, ({ directives }) => {
-    for (const { name, offset: place } of directives) if (name === "skip" || name === "include") conditions.push(place)
+    conditional ??= directives.find(({ name }) => name === "skip" || name === "include")?.offset
     return true
   }).map(({ node }) => node)
-  if (conditions.length > 0) report(`The field of a subscription cannot have "@skip" or "@include", also not on a fragment around it`, conditions)
-  const introspected = fields.filter(({ name }) => name === "__typename")
-  if (introspected.length > 0) report(`A subscription cannot select "__typename" at its root`, introspected.map((field) => field.offset))
+  if (conditional !== undefined) report(`The field of a subscription cannot have "@skip" or "@include", also not on a fragment around it`, [conditional])
+  const introspected = fields.find(({ name }) => name === "__typename")
+  if (introspected !== undefined) report(`A subscription cannot select "__typename" at its root`, [introspected.offset])
   const selected = groupBy(fields, responseKeyOf)
   if (selected.size === 0) report("A subscription has to select a field", [offset])
-  else if (selected.size > 1) report("A subscription can only select one field", [...selected.values()].map(([field]) => field.offset))
+  else if (selected.size > 1) report("A subscription can only select one field", [...selected.values()].slice(0, 2).map(([field]) => field.offset))
 }
 
 /** Takes what validation finds. */
