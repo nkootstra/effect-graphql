@@ -598,9 +598,13 @@ curl -N http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -H 'Ac
 ```
 
 ```
+:
+
 event: next
 data: {"data":{"messageAdded":{"text":"Hello"}}}
 ```
+
+The line with only a colon is a comment, which clients ignore. It comes at the start and then once in each `keepAlive`.
 
 Clients that know this protocol are for example [graphql-sse](https://github.com/enisdenjo/graphql-sse), with which CI tests the route, and the `EventSource` of a browser, for a `GET`. Everything that protects a query also protects a subscription: the origins, the size and the type of the body, and the limits. The `request` layer takes the place of [`services`](#services-of-an-event), so it is built when the client subscribes and again for each event.
 
@@ -615,7 +619,7 @@ Clients that know this protocol are for example [graphql-sse](https://github.com
 A client that accepts only `text/event-stream` gets a query or a mutation in this format too, when the schema has subscriptions.
 
 - **A client that disconnects** interrupts the event that runs, and the source is released. A connection that breaks without a sign is noticed when something is sent, and `keepAlive` sees to that.
-- **A client that stays and does not read** slows down the source, as [every slow consumer](#subscriptions) does. When it takes nothing for the time of `timeout`, the source is released and the response ends. The connection itself stays until the server closes it. Node does that with `server.timeout`, which is off by default. Set it to more than `keepAlive`.
+- **A client that stays and does not read** slows down the source, as [every slow consumer](#subscriptions) does. That begins when the buffers of the connection are full, which the operating system has on both sides and which can take several megabytes. When an event then waits for the time of `timeout`, the source is released and the response ends. A client that does not read a subscription with few events fills no buffer and keeps it open, so set `maxSubscriptionDuration` if that matters. The connection itself stays until the server closes it. Node does that with `server.timeout`, which is off by default. Set it to more than `keepAlive`.
 - **A server that stops** waits for open responses, and a subscription has no end of its own. The Node server of Effect interrupts them after `gracefulShutdownTimeout`, 20 seconds by default, and their sources are released then.
 - **How many subscriptions** a client can have open is not limited. Each has a connection and what your source holds, so put a limit in front of the route.
 - **Set `maxSubscriptionDuration`** if a subscription without events may not outlive a session. A client that subscribes again can miss the events in between, so let it ask for the present state too.

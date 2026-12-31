@@ -314,6 +314,35 @@ describe("a subscription that stays open", () => {
       }).pipe(withServer(GqlHttp.route(schemaOf(source), { path: "/graphql" })))
     }))
 
+  it.effect("goes on after an event that takes longer than the timeout, whose result says so", () =>
+    Effect.gen(function*() {
+      const source = yield* makeSource
+      const runs = yield* Deferred.make<void>()
+      const schema = schemaOf(source, (tick) => tick === 1 ? Effect.andThen(Deferred.succeed(runs, undefined), Effect.never) : Effect.succeed(tick))
+      yield* Effect.gen(function*() {
+        const { event } = yield* listen({ query })
+        yield* Queue.offerAll(source.queue, [1, 2])
+        yield* Deferred.await(runs)
+        yield* TestClock.adjust("5 seconds")
+        expect(yield* event).toBe(next({ errors: [{ message: "The operation was stopped, because it took longer than 5s" }], data: null }))
+        expect(yield* event).toBe(next({ data: { ticks: 2 } }))
+      }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", timeout: "5 seconds" })))
+    }))
+
+  it.effect("does not start when its source takes longer than the timeout to be created", () =>
+    Effect.gen(function*() {
+      const source = yield* makeSource
+      const creates = yield* Deferred.make<void>()
+      const slow = { ...source, source: source.source.pipe(Effect.andThen(Deferred.succeed(creates, undefined)), Effect.andThen(Effect.never)) }
+      yield* Effect.gen(function*() {
+        const answer = yield* Effect.forkChild(send({ query }))
+        yield* Deferred.await(creates)
+        yield* TestClock.adjust("5 seconds")
+        expect(yield* Fiber.join(answer)).toMatchObject({ status: 422, body: { errors: [{ message: "The subscription did not start, because that took longer than 5s" }] } })
+        expect(source.counts).toMatchObject({ opened: 1, released: 1 })
+      }).pipe(withServer(GqlHttp.route(schemaOf(slow), { path: "/graphql", timeout: "5 seconds" })))
+    }))
+
   it.effect("ends without complete after its longest duration, and releases the source", () =>
     Effect.gen(function*() {
       const source = yield* makeSource
