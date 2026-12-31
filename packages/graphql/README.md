@@ -236,6 +236,45 @@ The last column says who decides that: the specification with a *must* or a *sho
 - **Caches** store no result: it has `Cache-Control: no-store`, because a cache cannot see that an answer depends on the viewer. It also has `Vary: Accept`. The response to `OPTIONS` has neither, and your services decide about their own responses. For answers that everyone may have, replace the header in a middleware around the route, and only when the status is 200.
 - **Limits of the server** come before the route. Node itself answers 431 when the headers and the URL together are over 16 KiB, so use `POST` for a long query.
 
+## Observe requests
+
+The library uses the spans, metrics and logs of Effect. Your application chooses the exporter, for example `OtlpTracer` and `OtlpMetrics` of `effect/observability`. Without one, nothing leaves the process.
+
+| Span | What it covers |
+|---|---|
+| `GraphQL.compile` | Compiling a schema |
+| `GraphQL.prepare` | Parsing and checking a document |
+| `GraphQL.operation` | Running an operation, with the attributes `graphql.operation.type`, `graphql.operation.outcome` and, if the client gave one, `graphql.operation.name` |
+| `GraphQL.execute` | All of `Gql.execute`, around the two before |
+
+A field has no span of its own, because a response can have thousands of them. Give your services spans with `Effect.fn`, and these show up below the operation.
+
+| Metric | Labels | What it says |
+|---|---|---|
+| `graphql_operation_duration` | `type`, `outcome` | How long operations took, in milliseconds, and how many ran |
+| `graphql_requests_refused` | `reason` | Documents and variables that the library refused before a resolver ran. `Gql.prepare` counts too, when you call it yourself |
+| `graphql_batch_size` | | How many requests a loader gave to its resolver together |
+
+- `type` is `query` or `mutation`.
+- `outcome` is `success`, `partial` (data with errors), `failed` (no data left), `stopped` (by `limits.work`), `interrupted` (by a client that left, or a deadline) or `defect`.
+- `reason` is `parse`, `validate`, `select`, `variables` or `work`. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
+
+No label has a text of the client, not even the name of an operation. A metric keeps every combination of its labels, so a client could fill the memory with those. Spans do have such text: the name of the operation, and in a `GraphQL.prepare` that failed the errors for the client, which name parts of its document.
+
+When a resolver fails with something that the client may not see, the log has its cause and the annotation `graphql.field`, such as `User.name`. A cause can have personal data in it, so protect the log as you protect the data.
+
+**Over HTTP, GET requests have the document and the variables in their URL.** The span that Effect makes for each request records that URL, and so do most proxies. Hide these parameters around the server:
+
+```ts
+import { UrlParams } from "effect/http"
+
+const Redacted = Layer.succeed(UrlParams.CurrentRedactedNames, ["query", "variables", "extensions"])
+
+HttpRouter.serve(GraphQL).pipe(Layer.provide(Redacted))
+```
+
+This replaces the default list of Effect, which has the signatures of a few cloud services. Add these names again if your URLs have them.
+
 ## Mutations
 
 ```ts

@@ -129,4 +129,4 @@ The [README of the library](../../packages/graphql/README.md#what-a-client-gets)
 
 - **Authentication.** The server believes the `X-User-Id` header.
 - **A limit on the number of requests** of each client.
-- **Metrics and traces** of GraphQL operations.
+- **An exporter** for the [spans and metrics](../../packages/graphql/README.md#observe-requests) of the library.

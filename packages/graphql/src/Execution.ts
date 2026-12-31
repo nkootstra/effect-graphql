@@ -7,6 +7,7 @@ import { parseDocument } from "./internal/language/parser.ts"
 import { makeLocator } from "./internal/language/source.ts"
 import type { Location } from "./internal/operation.ts"
 import { decodeVariables, type OperationPlan, planOperation } from "./internal/plan.ts"
+import { countRefused } from "./internal/telemetry.ts"
 import { validate, validateLiterals } from "./internal/validation.ts"
 import type { CompiledSchema } from "./Schema.ts"
 
@@ -73,10 +74,10 @@ export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
   const { limits } = schema[settings]
   const locate = makeLocator(document)
   const refuse = (phase: InvalidRequestError["phase"], problems: ReadonlyArray<{ readonly message: string; readonly offsets: ReadonlyArray<number> }>) =>
-    new InvalidRequestError({
+    Effect.andThen(countRefused(phase), new InvalidRequestError({
       phase,
       errors: problems.map(({ message, offsets }) => offsets.length === 0 ? { message } : { message, locations: offsets.map(locate) })
-    })
+    }))
 
   const parsed = parseDocument(document, limits)
   if (Result.isFailure(parsed)) {
@@ -122,6 +123,7 @@ export const admit = Effect.fnUntraced(function*<R>(
   const budget = { left: limits.inputs }
   const { problems, values } = yield* decodeVariables(plan, variables ?? {}, limits.depth, budget)
   if (problems.length > 0) {
+    yield* countRefused("variables")
     const errors = problems.slice(0, limits.errors).map(({ message, offset }) => ({
       message,
       ...(offset === undefined ? {} : { locations: [plan.locate(offset)] })
@@ -130,10 +132,11 @@ export const admit = Effect.fnUntraced(function*<R>(
   }
   // Written so that a limit that is not a number refuses everything, instead of nothing.
   if (!(plan.estimate(values, limits.listSize) <= limits.work)) {
+    yield* countRefused("work")
     const message = `The operation can need more work than the limit of ${limits.work}, if each list has ${limits.listSize} items`
     return Result.fail([{ message, locations: [plan.locate(plan.offset)] }])
   }
-  return Result.succeed(run(schema, { type: plan.type, selections: plan.bind(values, budget) }, { concurrency, inputs: budget, work: limits.work }))
+  return Result.succeed(run(schema, { type: plan.type, selections: plan.bind(values, budget) }, { concurrency, inputs: budget, name: plan.name, work: limits.work }))
 })
 
 /**
