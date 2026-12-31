@@ -1,4 +1,4 @@
-import type { Effect, Schema } from "effect"
+import type { Effect, Schema, Scope, Stream } from "effect"
 import type { ValueNode } from "./language/ast.ts"
 
 /**
@@ -166,6 +166,8 @@ export interface RootsDefinition<out R> extends Annotated {
   readonly query: ObjectDefinition<R>
   /** Absent when clients cannot write. */
   readonly mutation?: ObjectDefinition<R>
+  /** Absent when clients cannot subscribe. */
+  readonly subscription?: ObjectDefinition<R>
   /** Object types that no field refers to, because only an interface leads to them. */
   readonly types: ReadonlyArray<ObjectDefinition<R>>
   /** The directives that clients can use, and others that the schema has without using them. */
@@ -226,4 +228,16 @@ export interface FieldDefinition<in Parent, out R> extends SignatureDefinition<R
     args: Readonly<Record<string, unknown>>,
     report: Report
   ) => Effect.Effect<unknown, PublicError, R>
+  /**
+   * Creates the source of a subscription, whose events are the parents of `resolve`. Only the root fields of a
+   * subscription have it. A failure of the stream has become a public error too.
+   */
+  readonly subscribe?: (
+    args: Readonly<Record<string, unknown>>,
+    report: Report
+  ) => Effect.Effect<Stream.Stream<unknown, PublicError, R>, PublicError, R | Scope.Scope>
+}
+
+export interface SubscriptionDefinition<out R> extends FieldDefinition<never, R> {
+  readonly subscribe: NonNullable<FieldDefinition<never, R>["subscribe"]>
 }

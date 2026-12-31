@@ -82,6 +82,286 @@
     }
   },
   {
+    "id": "validation.subscription.twoFields",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription { a b }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.twoAliases",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription { x: a y: a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.twoFieldsInFragment",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription { ...F } fragment F on Subscription { a b }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.fieldBesideFragment",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription { a ... { ...F } } fragment F on Subscription { b }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.secondOperation",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription A { a } subscription B { a b }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.typename",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription { __typename }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.typenameAlias",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription { ... on Subscription { a: __typename } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.skipOnField",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription ($no: Boolean!) { a @skip(if: $no) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.includeOnField",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription { a @include(if: true) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.includeOnInlineFragment",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription { ... @include(if: true) { a } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.skipOnSpread",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription { ...F @skip(if: false) } fragment F on Subscription { a }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.skipInFragment",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "subscription { ...F } fragment F on Subscription { ... { a @skip(if: false) } }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "validation.subscription.oneKeyTwice",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "query Q { a } subscription S { a a }",
+    "operationName": "Q",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "validation.subscription.fragmentTwice",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "query Q { a } subscription S { ...F ...F ... { a } } fragment F on Subscription { a }",
+    "operationName": "Q",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "validation.subscription.conditionBelow",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "query Q { a } subscription S($no: Boolean!) { o { v @skip(if: $no) } }",
+    "operationName": "Q",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "validation.subscription.manyOperations",
+    "schema": "type Query { a: Int } type Subscription { a: Int b: Int o: O } type O { v: Int }",
+    "root": {
+      "a": 1
+    },
+    "document": "query Q { a } subscription S { a } subscription T { b }",
+    "operationName": "Q",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
     "id": "validation.fragment.cycle",
     "schema": "type Query { a: Int b: Int c: Int }",
     "root": {

@@ -3,9 +3,11 @@ import { join } from "node:path"
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest"
 import { parse } from "yaml"
 import { nightlyCases, parseSeed } from "../../scripts/nightly/cases.ts"
+import { compareCorpus } from "../../scripts/nightly/compare.ts"
 import { newestEdition } from "../../scripts/nightly/editions.ts"
 import { engineLimit, runEngine, runNative, runReference } from "../conformance/engines.ts"
 import type { Complete, EngineReport, Outcome } from "../conformance/outcome.ts"
+import { loadExceptions, loadReasons } from "../conformance/exceptions.ts"
 import { copyRepository, repositoryRoot, run, temporaryDirectory, writeFiles } from "./support.ts"
 
 const upstreamSha = "a".repeat(40)
@@ -83,18 +85,13 @@ describe("nightly report", () => {
       differing: [],
       replay: `git checkout ${nativeSha} && pnpm install --frozen-lockfile && SEED=7 UPSTREAM_SHA=${upstreamSha} pnpm run nightly`
     })
-    expect(stdout).toContain("without a feature that these cases need: validation.subscription.emptyRoot")
+    expect(stdout).toContain("without a feature that these cases need: none")
   })
 
   it.each<readonly [string, () => EngineReport, string, string]>([
     ["differs from the specification", () => withOutcome(target, { data: null }, native), target, "data: expected"],
     ["rejects a case for another reason", () => withOutcome("validation.leaf.selection", { reason: "Oops" }, native), "validation.leaf.selection", "reason: Oops"],
     ["refuses a case that it should run", () => ({ ...native, refused: { ...native.refused, [target]: "Not today" } }), target, "refused: Not today"],
-    ["runs a case that it should refuse", () => {
-      const { "validation.subscription.emptyRoot": _, ...refused } = native.refused ?? {}
-      return { ...native, refused, outcomes: { ...native.outcomes, "validation.subscription.emptyRoot": { phase: "execute", data: {}, errors: [], calls: [] } } }
-    }, "validation.subscription.emptyRoot", "expected to be refused as \"The schema needs subscriptions\""],
-    ["refuses a case for another feature", () => ({ ...native, refused: { ...native.refused, "validation.subscription.emptyRoot": "The schema needs enums" } }), "validation.subscription.emptyRoot", "expected to be refused as \"The schema needs subscriptions\", got The schema needs enums"],
     ["differs from GraphQL.js in a generated case", () => withOutcome("generated.7.0", { phase: "schema" }, native), "generated.7.0", "with pinned: phase: schema and"],
     ["refuses a generated case", () => ({ ...native, refused: { ...native.refused, "generated.7.0": "Not today" } }), "generated.7.0", "refused: Not today"]
   ])("fails when the library %s", (_name, change, id, problem) => {
@@ -103,6 +100,26 @@ describe("nightly report", () => {
     expect(written.status).toBe("different")
     expect(written.differing.map((result) => result.id)).toContain(id)
     expect(stdout).toContain(`the library differs: \`${problem}`)
+  })
+
+  // The library refuses no case today, so these say themselves which one it should refuse.
+  it.each<readonly [string, string | undefined, ReadonlyArray<string>]>([
+    ["accepts a case that is refused for the feature that it needs", "1:1 The schema needs tables", []],
+    ["rejects a case that runs and should be refused", undefined, ["expected to be refused as \"The schema needs tables\", got an outcome"]],
+    ["rejects a case that is refused for another feature", "The schema needs chairs", ["expected to be refused as \"The schema needs tables\", got The schema needs chairs"]]
+  ])("%s", (_name, refusal, problems) => {
+    const refused = refusal === undefined ? {} : { [target]: refusal }
+    const compared = compareCorpus(corpus, { native: { ...native, refused }, pinned, upstream: pinned }, {
+      exceptions: loadExceptions(),
+      reasons: { native: loadReasons("native"), reference: loadReasons() },
+      outside: [{ case: target, needs: "The schema needs tables" }]
+    })
+    expect(compared.filter((result) => result.native.length > 0).map((result) => [result.id, result.native])).toEqual(problems.length === 0 ? [] : [[target, problems]])
+  })
+
+  it("names the cases that the library refuses", () => {
+    const { stdout } = report({ "native.json": { ...native, refused: { [target]: "The schema needs tables" } } })
+    expect(stdout).toContain(`without a feature that these cases need: ${target}`)
   })
 
   it("fails when upstream changes a generated case, and blames no other engine", () => {
@@ -172,7 +189,7 @@ describe("nightly report", () => {
     ["a missing result of the library", () => ({ "native.json": undefined }), "native.json: ENOENT"],
     ["the result of another engine", () => ({ "native.json": pinned }), "native.json: engine is not effect-graphql"],
     ["a case that did not run with the library", () => ({ "native.json": { ...native, outcomes: {} } }), "did not run with the native engine"],
-    ["a case that the library neither ran nor refused", () => ({ "native.json": { ...native, refused: {} } }), "did not run with the native engine"],
+    ["a case that the library neither ran nor refused", () => ({ "native.json": { ...native, outcomes: Object.fromEntries(Object.entries(native.outcomes).filter(([id]) => id !== target)) } }), "did not run with the native engine"],
     ["a missing baseline", () => ({ "pinned.json": undefined }), "pinned.json: ENOENT"],
     ["a missing standards result", () => ({ "standards.json": undefined }), "standards.json: ENOENT"],
     ["an empty standards result", () => ({ "standards.json": [] }), "standards.json: it does not list each specification once"],

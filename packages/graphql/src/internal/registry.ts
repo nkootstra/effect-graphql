@@ -83,7 +83,7 @@ export interface SignaturePlan<out R> extends Annotated {
   readonly output: OutputDefinition<R>
 }
 
-export interface FieldPlan<out R> extends SignaturePlan<R>, Pick<FieldDefinition<never, R>, "resolve"> {}
+export interface FieldPlan<out R> extends SignaturePlan<R>, Pick<FieldDefinition<never, R>, "resolve" | "subscribe"> {}
 
 /** What the types have in common that a selection can be on. */
 interface Selectable extends Annotated {
@@ -196,7 +196,7 @@ const typeLocations: Readonly<Record<NamedDefinition<never>["kind"], string>> = 
  * problems instead of only the first. A type gets its name before its fields are
  * read, so types can refer to each other and to themselves.
  */
-export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, directives: listed, mutation, query, types: others }: RootsDefinition<R>, largestDefault: number) {
+export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, directives: listed, mutation, query, subscription, types: others }: RootsDefinition<R>, largestDefault: number) {
   const diagnostics: Array<Diagnostic> = []
   const report = (path: string, message: string) => {
     diagnostics.push({ path, message })
@@ -365,6 +365,7 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
   const types = new Map<string, NamedPlan<R>>()
   intern(query, query.name)
   if (mutation !== undefined) intern(mutation, mutation.name)
+  if (subscription !== undefined) intern(subscription, subscription.name)
   for (const [index, type] of others.entries()) {
     if (type?.kind === "Object") intern(type, `types[${index}]`)
     else report(`types[${index}]`, "is not an object type")
@@ -460,13 +461,19 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
       continue
     }
     const interfaces = readInterfaces(type)
-    const planField = (declaration: FieldDefinition<never, R>, path: string) => ({ ...planSignature(declaration, path), resolve: declaration.resolve })
+    const planField = (declaration: FieldDefinition<never, R>, path: string) => ({
+      ...planSignature(declaration, path),
+      resolve: declaration.resolve,
+      ...(declaration.subscribe === undefined ? {} : { subscribe: declaration.subscribe })
+    })
     const fields = new Map<string, FieldPlan<R>>()
     for (const [field, declaration] of yield* readFields(name, type.fields)) {
       const path = `${name}.${field}`
       checkName(path, field)
       // A record can have more entries than its type says.
       if (declaration?.resolve === undefined) report(path, "is not a field")
+      else if (type === subscription && declaration.subscribe === undefined) report(path, "is not made with `subscription`, so it has no source of events")
+      else if (type !== subscription && declaration.subscribe !== undefined) report(path, "is made with `subscription`, which is only for the fields of the subscription type")
       else fields.set(field, planField(declaration, path))
     }
     const metaFields = new Map(type === query
@@ -542,7 +549,7 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
   for (const name of findDirectiveCycles(directivePlans, types)) report(`@${name}`, "refers to itself, through a directive or the type of an argument")
   for (const place of findDefaultCycles(inputs)) report(place, "has a default that contains itself, through the defaults of the fields that it leaves out")
   for (const type of types.values()) if (type.kind === "Object" || type.kind === "Interface") checkInterfaces(type, types, report)
-  const operations = new Set<OperationType>(mutation === undefined ? ["query"] : ["query", "mutation"])
+  const operations = new Set<OperationType>(["query", ...(mutation === undefined ? [] : ["mutation"] as const), ...(subscription === undefined ? [] : ["subscription"] as const)])
   const plan: SchemaPlan<R> = { operations, types, directives: new Map([...directivePlans, ...builtInDirectives]), ...root }
   return { diagnostics, plan }
 })

@@ -38,6 +38,8 @@ export { loader } from "./Loader.ts"
 export type { LoaderOptions } from "./Loader.ts"
 export { compile, InvalidSchemaError, schema, toSDL } from "./Schema.ts"
 export type { CompiledSchema, CompileOptions, SchemaDefinition } from "./Schema.ts"
+export { subscription } from "./Subscription.ts"
+export type { SubscriptionField } from "./Subscription.ts"
 export { annotate, as, Boolean, enum, Float, ID, input, Int, interface, list, nonNull, object, oneOf, scalar, String, union, withDefault } from "./Type.ts"
 export type {
   ArgumentType,

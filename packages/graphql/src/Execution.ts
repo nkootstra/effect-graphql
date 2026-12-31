@@ -119,6 +119,10 @@ export const admit = Effect.fnUntraced(function*<R>(
   const plan = operation[definition]
   if (plan.schema !== schema) return yield* Effect.die(new Error("The operation was prepared for another schema"))
 
+  if (plan.type === "subscription") {
+    yield* countRefused("operation")
+    return Result.fail([{ message: "Subscriptions are not available here", locations: [plan.locate(plan.offset)] }])
+  }
   const { concurrency, limits } = schema[settings]
   const budget = { left: limits.inputs }
   const { problems, values } = yield* decodeVariables(plan, variables ?? {}, limits.depth, budget)

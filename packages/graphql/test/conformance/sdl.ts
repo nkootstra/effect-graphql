@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Effect, Schema, Stream } from "effect"
 import type { Json } from "../../../../test/conformance/outcome.ts"
 import type { Recorder } from "../../../../test/conformance/recorder.ts"
 import * as Gql from "../../src/index.ts"
@@ -198,8 +198,7 @@ const readTypes = (text: string): { readonly types: ReadonlyMap<string, TypeText
   }
   // Without a schema definition, a type with one of these names is the root of such operations.
   const isRoot = (operation: string) => operations?.has(operation) ?? types.has(rootNames.get(operation) ?? "")
-  if (isRoot("subscription")) throw new OutsideSubset("subscriptions")
-  const roots = new Set(["query", "mutation"].filter(isRoot).map((operation) => rootNames.get(operation) ?? ""))
+  const roots = new Set(["query", "mutation", "subscription"].filter(isRoot).map((operation) => rootNames.get(operation) ?? ""))
   refuseUnreachable(types, directives, roots)
   return { directives, roots, schema: schema ?? { applied: [] }, types }
 }
@@ -388,11 +387,26 @@ export const declareSchema = (text: string, root: Json, { onCall, whenCalled }: 
     const type = types.get(name)
     return fieldsOf(name, type?.kind === "Object" ? type.fields : new Map(), () => root)
   }
+  /** The library cannot run these yet, so they have no events. */
+  const subscriptionFields = () => {
+    const type = types.get("Subscription")
+    return Object.fromEntries([...type?.kind === "Object" ? type.fields : []].map(([name, { args, type: output, ...annotated }]) => [
+      name,
+      Gql.subscription({
+        ...annotationsOf(annotated),
+        args: argumentsOf(args) as Gql.Arguments,
+        output: typeOf(output),
+        subscribe: () => Effect.succeed(Stream.empty),
+        resolve: (event) => Effect.succeed(event)
+      })
+    ]))
+  }
   const objects = [...types].flatMap(([name, type]) => type.kind === "Object" && !roots.has(name) ? [declared.get(name) as Gql.ObjectType<never>] : [])
   return Gql.schema({
     ...annotationsOf(schema),
     query: rootFields("Query"),
     ...(roots.has("Mutation") ? { mutation: rootFields("Mutation") } : {}),
+    ...(roots.has("Subscription") ? { subscription: subscriptionFields() } : {}),
     types: objects,
     directives: [...declaredDirectives.values()]
   })

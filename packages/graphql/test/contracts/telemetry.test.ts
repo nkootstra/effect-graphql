@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Cache, Context, Deferred, Effect, Exit, Fiber, Logger, Metric, References, Request, RequestResolver, Schema, Tracer } from "effect"
+import { Cache, Context, Deferred, Effect, Exit, Fiber, Logger, Metric, References, Request, RequestResolver, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import * as Gql from "../../src/index.ts"
 import { execute as executeOperation } from "../../src/internal/execution.ts"
@@ -24,7 +24,8 @@ const query = {
   items: Gql.field({ output: Gql.list(Gql.Int), resolve: () => Effect.succeed([1, 2, 3, 4, 5, 6, 7, 8, 9]) })
 }
 const mutation = { save: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1) }) }
-const compiled = Gql.compile(Gql.schema({ query, mutation }), { limits: { work: 8, listSize: 1 } })
+const subscription = { ticks: Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.empty), resolve: () => Effect.succeed(1) }) }
+const compiled = Gql.compile(Gql.schema({ query, mutation, subscription }), { limits: { work: 8, listSize: 1 } })
 
 /** Runs a test with metrics, a log and spans of its own. */
 const observed = Effect.fnUntraced(function*<A, E, R>(effect: Effect.Effect<A, E, R>) {
@@ -70,6 +71,7 @@ describe("the metrics of an operation", () => {
     ["does not fit the schema", "{ unknown }", "graphql_requests_refused reason=validate"],
     ["is not in the document", "query A { user { __typename } } query B { user { __typename } }", "graphql_requests_refused reason=select"],
     ["has a wrong variable", "query ($text: String!) { echo(text: $text) }", "graphql_requests_refused reason=variables"],
+    ["is a subscription", "subscription { ticks }", "graphql_requests_refused reason=operation"],
     ["needs too much work", "{ a: items b: items c: items d: items e: items }", "graphql_requests_refused reason=work"]
   ])("count one that %s: %s", ([, document, series]) =>
     Effect.gen(function*() {

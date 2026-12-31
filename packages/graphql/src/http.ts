@@ -119,7 +119,7 @@ export const route = <R, Services = never, E = never, Needs = never>(
       const prepared = yield* prepare(compiled, query, operationName).pipe(
         Effect.mapError(({ errors, phase }): Refused => ({ status: phase === "parse" ? 400 : 422, errors }))
       )
-      if (method !== "POST" && prepared[definition].type !== "query") {
+      if (method !== "POST" && prepared[definition].type === "mutation") {
         return yield* refuse(405, "A mutation needs a POST request", { allow: "POST" })
       }
       const admitted = yield* admit(compiled, prepared, variables)

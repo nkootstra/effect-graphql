@@ -1,4 +1,4 @@
-"All of it" schema @note(text: "root") { query: Query }
+"All of it" schema @note(text: "root") { query: Query subscription: Subscription }
 "Says more" directive @note("What it says" text: String! "How much" level: Int = 1 @deprecated(reason: "Unused")) repeatable on SCHEMA | OBJECT | FIELD_DEFINITION | ENUM_VALUE
 directive @cached(by: By = { id: "a" }, roles: [Role!] = [ADMIN, GUEST]) on FIELD | QUERY
 directive @old @deprecated(reason: "Use cached") on FIELD
@@ -13,3 +13,4 @@ interface Named implements Node { id: ID! name(short: Boolean = false): String }
 type Team implements Node { id: ID! members: [User!]! }
 "Either" union Subject = User | Team
 type Query { "Any node" node(id: ID!): Node named: Named subject: Subject subjects: [Subject!]! filter(by: Filter, list: [[Int!]] = [[1], []]): Int old(a: Int @deprecated(reason: "Drop it")): Role @deprecated(reason: "Gone") }
+type Subscription { "Tells what changed" changed("Only of this role" role: Role = GUEST): [Subject!]! joined: User @deprecated(reason: "Use changed") }

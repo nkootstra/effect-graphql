@@ -123,6 +123,11 @@ export const validate = <R>(document: DocumentNode, { directives, operations: op
         : `The document has more than ${limits.selections} selections, with its fragments in place`, [])
       return { violations, literals, fragments }
     }
+    // The budget above has counted what this reads.
+    for (const operation of document.operations) {
+      const root = rootOf(operation)
+      if (operation.type === "subscription" && isComposite(root)) checkSubscriptionRoot(operation, root, { types, fragments }, report)
+    }
   }
 
   // Each definition is checked once, and says which variables it uses for the operations that it is a part of.
@@ -188,6 +193,25 @@ const checkOperationTypes = ({ operations }: DocumentNode, known: ReadonlySet<Op
   for (const { offset, type } of operations) {
     if (!known.has(type)) report(`The schema has no ${type} type`, [offset])
   }
+}
+
+/**
+ * A subscription has one source of events, so it selects one field. Variables
+ * cannot decide about that, because they are not known here.
+ */
+const checkSubscriptionRoot = <R>({ offset, selectionSet }: OperationNode, root: CompositePlan<R>, { fragments, types }: Pick<Scope<R>, "types" | "fragments">, report: Report) => {
+  const conditions: Array<number> = []
+  const fields = fieldsOf([{ parent: root, node: selectionSet }], fragments, (parent, condition) =>
+    condition === undefined || conditionOf(condition, types)?.possible.has(root.name) === true ? parent : undefined, ({ directives }) => {
+    for (const { name, offset: place } of directives) if (name === "skip" || name === "include") conditions.push(place)
+    return true
+  }).map(({ node }) => node)
+  if (conditions.length > 0) report(`The field of a subscription cannot have "@skip" or "@include", also not on a fragment around it`, conditions)
+  const introspected = fields.filter(({ name }) => name === "__typename")
+  if (introspected.length > 0) report(`A subscription cannot select "__typename" at its root`, introspected.map((field) => field.offset))
+  const selected = groupBy(fields, responseKeyOf)
+  if (selected.size === 0) report("A subscription has to select a field", [offset])
+  else if (selected.size > 1) report("A subscription can only select one field", [...selected.values()].map(([field]) => field.offset))
 }
 
 /** Takes what validation finds. */

@@ -159,7 +159,7 @@ const SchemaType = objectOf("__Schema", "Everything that clients can ask for: th
   types: field("All named types.", listOf(Type), ({ types }: SchemaPlan<unknown>) => typesOf(types.keys(), types)),
   queryType: field("The type that a query starts with.", nonNull(Type), ({ types }: SchemaPlan<unknown>) => namedView("Query", types)[0]),
   mutationType: field("The type that a mutation starts with.", Type, ({ operations, types }: SchemaPlan<unknown>) => operations.has("mutation") ? namedView("Mutation", types)[0] ?? null : null),
-  subscriptionType: field("The type that a subscription starts with.", Type, () => null),
+  subscriptionType: field("The type that a subscription starts with.", Type, ({ operations, types }: SchemaPlan<unknown>) => operations.has("subscription") ? namedView("Subscription", types)[0] ?? null : null),
   directives: field("All directives.", listOf(Directive), ({ directives, types }: SchemaPlan<unknown>, filter: Filter) => viewsOf(directives, types, filter), includeDeprecated)
 }))
 
