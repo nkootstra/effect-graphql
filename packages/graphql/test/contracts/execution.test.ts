@@ -531,7 +531,8 @@ describe("the response", () => {
 
   it.effect.each<readonly [string, Gql.Field<unknown>]>([
     ["a defect", Gql.field({ output: Gql.String, resolve: () => Effect.die(new Error(secret)) })],
-    ["a declared error with the mask policy", Gql.field({ output: Gql.String, resolve: () => failed(secret), errors: Gql.mask })]
+    ["a declared error with the mask policy", Gql.field({ output: Gql.String, resolve: () => failed(secret), errors: Gql.mask })],
+    ["a policy with a message that is not a text", Gql.field({ output: Gql.String, resolve: () => failed(secret), errors: () => ({ message: 42 as unknown as string }) })]
   ])("hides %s, and the log has it", ([, broken]) =>
     Effect.gen(function*() {
       const { logged, result } = yield* withLog(run(Gql.schema({ query: { broken } }), [select("broken")]))

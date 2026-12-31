@@ -36,6 +36,8 @@ describe("the errors of a field", () => {
     ["a resolver that throws", Gql.field({ output: Gql.String, resolve: throws })],
     ["a declared error with the mask policy", Gql.field({ output: Gql.String, resolve: () => failed(secret), errors: Gql.mask })],
     ["a policy that throws", Gql.field({ output: Gql.String, resolve: () => failed("no"), errors: throws })],
+    ["a policy without a message", Gql.field({ output: Gql.String, resolve: () => failed(secret), errors: () => ({}) as Gql.PublicError })],
+    ["a policy with a message that is not a text", Gql.field({ output: Gql.String, resolve: () => failed(secret), errors: () => ({ message: [secret] as unknown as string }) })],
     ["a defect next to a declared error", Gql.field({
       output: Gql.String,
       resolve: () => Effect.failCause(Cause.combine(Cause.fail(new Failed({ reason: secret })), Cause.die("a defect"))),
