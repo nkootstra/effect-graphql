@@ -6,7 +6,7 @@
     "run a prepared operation, 1,000 objects": { "p50": 50, "batches": 0, "keys": 0 },
     "1,000 objects that need 50 keys": { "p50": 200, "batches": 4, "keys": 50 },
     "100 fields that wait 20 ms": { "p50": 400, "batches": 0, "keys": 0 },
-    "interrupt 1,000 fields that wait": { "p50": 50, "batches": 0, "keys": 0 },
+    "interrupt an operation of 1,000 fields, 16 of them running": { "p50": 50, "batches": 0, "keys": 0 },
     "a request over HTTP, 10 objects": { "p50": 15, "batches": 1, "keys": 10 }
   },
   "left": { "heapGrowth": 5, "fibersLeft": 0 }

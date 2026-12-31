@@ -7,7 +7,7 @@
  * What a machine does not change is exact: reads of the backend and fibers that are left.
  */
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
-import { Cache, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Metric, Request, RequestResolver, Schema } from "effect"
+import { Cache, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Metric, Record, Request, RequestResolver, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpRouter } from "effect/http"
 import { readFileSync } from "node:fs"
 import { cpus, totalmem } from "node:os"
@@ -57,7 +57,7 @@ const waiting = Latch.makeUnsafe(false)
 let hasStarted = Deferred.makeUnsafe<void>()
 let started = 0
 let released = 0
-/** The default `concurrency`. */
+/** How many resolvers run at the same time. */
 const waiters = 16
 
 const api = Gql.schema({
@@ -80,19 +80,12 @@ const api = Gql.schema({
 const repeated = (field: string, length: number) => `{ ${Array.from({ length }, (_, index) => `f${index}: ${field}(id: "${index}")`).join(" ")} }`
 const page = "query Page($first: Int!) { posts(first: $first) { id title } }"
 const pageWithAuthors = "query Page($first: Int!) { posts(first: $first) { id title author { id } } }"
-const largeDocument = `{ ${Array.from({ length: 200 }, (_, index) => `p${index}: posts(first: ${index}) { ...Card author { id } }`).join(" ")} } fragment Card on Post { id title author { id } }`
+/** 332 times three fields, and four in the fragment. */
+const largeDocument = `{ ${Array.from({ length: 332 }, (_, index) => `p${index}: posts(first: ${index}) { ...Card author { id } }`).join(" ")} } fragment Card on Post { id title author { id } }`
 
 const expect = (holds: boolean, what: string) => holds ? Effect.void : Effect.die(new Error(what))
 const succeeds = (result: Gql.ExecutionResult) => expect(result.errors === undefined && result.data != null, JSON.stringify(result.errors))
 
-interface Measured {
-  readonly runs: number
-  readonly first: number
-  readonly p50: number
-  readonly p95: number
-  readonly batches: number
-  readonly keys: number
-}
 const round = (value: number) => Number(value.toPrecision(3))
 
 /** Runs an effect many times, one after the other. The first run is cold and is shown apart. */
@@ -108,8 +101,23 @@ const measure = Effect.fnUntraced(function*<E, R>(runs: number, effect: Effect.E
   const [first = 0, ...others] = times
   const sorted = others.toSorted((a, b) => a - b)
   const at = (part: number) => round(sorted[Math.floor(sorted.length * part)] ?? 0)
-  return { runs, first: round(first), p50: at(0.5), p95: at(0.95), batches: reads.batches / (runs + 1), keys: reads.keys / (runs + 1) } satisfies Measured
-})
+  return { runs, first: round(first), p50: at(0.5), p95: at(0.95), batches: reads.batches / (runs + 1), keys: reads.keys / (runs + 1) }
+}, Effect.orDie)
+
+/** Ends the process when a scenario hangs, for example because it cannot be interrupted. An Effect timeout would wait for it. */
+const within = <A, E, R>(name: string, effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() =>
+      setTimeout(() => {
+        console.error(`${name}: did not end within two minutes`)
+        process.exit(1)
+      }, 120_000)
+    ),
+    () => effect,
+    (timer) => Effect.sync(() => clearTimeout(timer))
+  )
+/** Runs scenarios one after the other, so they do not slow each other down. */
+const inOrder = <A, E, R>(scenarios: Readonly<Record<string, Effect.Effect<A, E, R>>>) => Effect.all(Record.map(scenarios, (scenario, name) => within(name, scenario)))
 
 const megabyte = 1024 * 1024
 const heapUsed = () => {
@@ -121,27 +129,30 @@ const heapUsed = () => {
 /** Repeats requests, and says what they leave behind. The first requests fill caches of the runtime, so these are not counted. */
 const leftBy = Effect.fnUntraced(function*<E, R>(requests: number, concurrency: number, effect: Effect.Effect<unknown, E, R>) {
   // Found by its name in all metrics, because a metric with another description would be another one.
-  // A client has its response a moment before the fiber of the server ends, so this waits first.
-  const activeFibers = Effect.map(Effect.andThen(Effect.sleep("100 millis"), Metric.snapshot), (metrics) => {
+  const activeFibers = Effect.map(Metric.snapshot, (metrics) => {
     const found = metrics.find(({ id }) => id === "child_fibers_active")
     if (found?.type !== "Gauge") throw new Error("Effect does not count its fibers")
     return Number(found.state.value)
   })
+  // A client has its response a moment before the fiber of the server ends. A fiber that is still there after five seconds is left.
+  const settled = (goal: number) =>
+    Effect.andThen(Effect.sleep("100 millis"), activeFibers).pipe(Effect.repeat({ until: (fibers) => fibers <= goal, times: 50 }))
   const work = Effect.forEach(Array.from({ length: requests }), () => effect, { concurrency, discard: true })
-  yield* work
   const fibersBefore = yield* activeFibers
+  yield* work
+  yield* settled(fibersBefore)
   const heapBefore = heapUsed()
   let peak = 0
   yield* Effect.forEach(Array.from({ length: 5 }), () =>
     Effect.andThen(work, Effect.sync(() => {
       peak = Math.max(peak, process.memoryUsage().heapUsed / megabyte)
     })))
-  const fibersAfter = yield* activeFibers
-  return { requests: requests * 5, heapGrowth: round(Math.max(0, heapUsed() - heapBefore)), peakHeap: round(peak), fibersLeft: fibersAfter - fibersBefore }
-})
+  const fibersAfter = yield* settled(fibersBefore)
+  return { requests: requests * 5, heapGrowth: round(Math.max(0, heapUsed() - heapBefore)), heapAfterRound: round(peak), fibersLeft: fibersAfter - fibersBefore }
+}, Effect.orDie)
 
 const program = Effect.gen(function*() {
-  const compiled = yield* Gql.compile(api)
+  const compiled = yield* Gql.compile(api, { concurrency: waiters })
   const small = yield* Gql.prepare(compiled, page)
   const joined = yield* Gql.prepare(compiled, pageWithAuthors)
   const slow = yield* Gql.prepare(compiled, repeated("slow", 100))
@@ -159,21 +170,21 @@ const program = Effect.gen(function*() {
   const request = HttpClientRequest.post("/graphql").pipe(HttpClientRequest.bodyJsonUnsafe({ query: pageWithAuthors, variables: { first: 10 } }))
   const overHttp = Effect.flatMap(HttpClient.execute(request), (response) => Effect.andThen(expect(response.status === 200, `status ${response.status}`), response.json))
 
-  const times: Record<string, Measured> = {
-    "compile 100 types with 1,000 fields": yield* measure(30, Effect.suspend(() => Gql.compile(large()))),
-    "parse and check a document with 1,000 fields": yield* measure(100, Gql.prepare(compiled, largeDocument)),
-    "run a prepared operation, 100 objects": yield* measure(500, authors(run(small, 100))),
-    "run a prepared operation, 1,000 objects": yield* measure(100, authors(run(small, 1_000))),
-    "1,000 objects that need 50 keys": yield* measure(100, authors(run(joined, 1_000))),
-    "100 fields that wait 20 ms": yield* measure(20, authors(run(slow))),
-    "interrupt 1,000 fields that wait": yield* measure(100, cancel),
-    "a request over HTTP, 10 objects": yield* measure(1_000, overHttp)
-  }
-  const left = {
-    "without HTTP": yield* leftBy(2_000, 10, authors(run(joined, 20))),
-    "interrupted": yield* leftBy(200, 1, cancel),
-    "over HTTP": yield* leftBy(2_000, 10, overHttp)
-  }
+  const times = yield* inOrder({
+    "compile 100 types with 1,000 fields": measure(30, Effect.suspend(() => Gql.compile(large()))),
+    "parse and check a document with 1,000 fields": measure(100, Gql.prepare(compiled, largeDocument)),
+    "run a prepared operation, 100 objects": measure(500, authors(run(small, 100))),
+    "run a prepared operation, 1,000 objects": measure(100, authors(run(small, 1_000))),
+    "1,000 objects that need 50 keys": measure(100, authors(run(joined, 1_000))),
+    "100 fields that wait 20 ms": measure(20, authors(run(slow))),
+    "interrupt an operation of 1,000 fields, 16 of them running": measure(100, cancel),
+    "a request over HTTP, 10 objects": measure(1_000, overHttp)
+  })
+  const left = yield* inOrder({
+    "without HTTP": leftBy(2_000, 10, authors(run(joined, 20))),
+    "interrupted": leftBy(200, 1, cancel),
+    "over HTTP": leftBy(2_000, 10, overHttp)
+  })
   return { times, left }
 })
 

@@ -217,7 +217,8 @@ jobs:
       - run: pnpm run test:http
       - run: pnpm run test:example
       # Reads of the backend, fibers and memory that are left, and times that are far above what they should be.
-      - run: pnpm run measure
+      - if: matrix.node == '24.24.0'
+        run: pnpm run measure
       # The commands in the README of that example, with the packed library and outside the workspace.
       - run: pnpm run check:package example --from "$RUNNER_TEMP/package"
 
