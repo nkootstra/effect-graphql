@@ -238,7 +238,7 @@ describe("an event", () => {
         resolve: (tick, { of }) => Effect.succeed(tick + (of?.length ?? 0))
       })
       const compiled = yield* Gql.compile(Gql.schema({ query, subscription: { sum } }), { limits: { inputs: 30 } })
-      const request = { document: "subscription ($of: [Int]) { sum(of: $of) }", variables: { of: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] } }
+      const request = { document: "subscription ($one: Int) { sum(of: [$one, 2, 3, 4, 5, 6, 7, 8, 9, 10]) }", variables: { one: 1 } }
       const { results } = yield* collect(yield* started(Gql.subscribe(compiled, request)))
       expect(results.map(({ data }) => data?.["sum"])).toEqual([11, 12, 13, 14, 15])
     }).pipe(Effect.scoped))

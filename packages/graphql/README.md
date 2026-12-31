@@ -555,7 +555,7 @@ Each event runs as an operation of its own, with its own limits, errors and serv
 | You take no more results, or interrupt it | It stops, and so does the event that runs | |
 | The scope closes | It is interrupted, and so is the event that runs | |
 
-In each case the source is released once, after the event that runs. The stream runs once, and only while the scope is open. Closing the scope waits for the event that runs, so a resolver or a layer of the event may not close it and wait for that. To end the subscription from there, let the layer in `services` fail. To subscribe again, call `subscribe` again.
+In each case the source is released once, after the event that runs. The stream runs once, and only while the scope is open. Closing the scope waits for the event that runs, so a resolver or a layer of the event may not close it and wait for that: the two would wait for each other forever. To end the subscription from there, let the layer in `services` fail. To subscribe again, call `subscribe` again.
 
 **A slow consumer slows down the source.** The library asks for the next event when you take the next result, and keeps none in between. Some sources cannot wait, such as a `PubSub.unbounded`, whose events then stay in memory for each slow subscriber. Bound them where you make them, with `PubSub.sliding` or `PubSub.dropping`, or on the stream, with `Stream.buffer({ capacity: 16, strategy: "sliding" })`.
 
