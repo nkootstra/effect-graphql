@@ -1,6 +1,6 @@
 import { Duration, Effect, Exit, Fiber, identity, Layer, Result, Schema, Scope, Stream } from "effect"
 import { annotationsOf, type DeprecableAnnotations } from "./Directive.ts"
-import { bind, type Checked, type ExecutionResult, readRequest, refuseType, type Request, runBound, type Variables } from "./Execution.ts"
+import { bind, type Checked, type ExecutionResult, readRequest, refuseType, type Request, runBound } from "./Execution.ts"
 import { type Arguments, type DecodedArguments, type ErrorPolicy, mask, readArguments } from "./Field.ts"
 import { definition, type SubscriptionDefinition } from "./internal/definition.ts"
 import { createSource } from "./internal/execution.ts"
@@ -104,13 +104,16 @@ export interface SubscribeOptions<Services = never, E = never, Needs = never> {
   readonly timeout?: Duration.Input | undefined
 }
 
-/** It leaves alone what is not JSON, such as an instance of a class that a codec made. */
-const copyValue = (value: unknown) => copyJson(value, identity)
+/**
+ * A copy that nobody can change. It leaves alone what is not JSON, such as an
+ * instance of a class that a codec made.
+ */
+const freeze = (value: unknown) => copyJson(value, identity, true)
 
-const copyValues = (values: VariableValues): VariableValues =>
+const freezeValues = (values: VariableValues): VariableValues =>
   new Map(Array.from(values, ([name, { decoded, size, source }]) => [
     name,
-    { decoded: copyValue(decoded), size, source: source.kind === "Variable" ? { ...source, value: copyValue(source.value) } : source }
+    { decoded: freeze(decoded), size, source: source.kind === "Variable" ? { ...source, value: freeze(source.value) } : source }
   ]))
 
 /**
@@ -155,11 +158,11 @@ export const subscribe = Effect.fn("GraphQL.subscribe")(function*<R, Services = 
   const operation = prepared.success
   if (operation[definition].type !== "subscription") return Result.mapError(yield* refuseType(operation, "Only subscriptions are available here"), (errors) => ({ errors }))
   // The variables are decoded once, so all events have the same values. A resolver that changes one may not change it for
-  // the next event, and neither may the application, so each run gets a copy. The codec of a custom scalar can return a
-  // part of a variable itself, which is why this decodes a copy too.
-  const bound = yield* bind(schema, operation, copyValue(request.variables) as Variables | null | undefined)
+  // the next event, and neither may the application. A copy for each event would cost as much as the variables are large,
+  // for each event of a request that the client sent once. So they share one that is frozen.
+  const bound = yield* bind(schema, operation, request.variables, freezeValues)
   if (Result.isFailure(bound)) return Result.fail({ errors: bound.failure })
-  const makeOperation = () => bound.success(copyValues)
+  const makeOperation = bound.success
 
   const timeout = Duration.fromInputUnsafe(options.timeout ?? Duration.infinity)
   // Without the option there are no `Services`, and this layer has none.

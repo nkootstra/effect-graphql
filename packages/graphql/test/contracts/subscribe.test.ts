@@ -293,6 +293,26 @@ describe("an event", () => {
       expect(seen).toEqual([`{"given":[1]}`, `{"given":[1]}`, `{"given":[1]}`])
     }).pipe(Effect.scoped))
 
+  it.effect("gets the variables without a new copy, so a large one costs each event nothing", () =>
+    Effect.gen(function*() {
+      const seen: Array<unknown> = []
+      const Filter = Gql.input("Filter", { ids: Gql.nonNull(Gql.list(Gql.Int)) })
+      const ticks = Gql.subscription({
+        args: { filter: Filter },
+        output: Gql.Int,
+        subscribe: () => Effect.succeed(Stream.make(1, 2, 3)),
+        resolve: (tick, { filter }) => Effect.sync(() => {
+          seen.push(filter)
+          return tick
+        })
+      })
+      const variables = { filter: { ids: [1, 2] } }
+      yield* collect(yield* started(Gql.subscribe(yield* compile(ticks), { document: "subscription ($filter: Filter) { ticks(filter: $filter) }", variables })))
+      expect(seen).toEqual([variables.filter, variables.filter, variables.filter])
+      expect(new Set(seen).size).toBe(1)
+      expect(Object.isFrozen(variables.filter)).toBe(false)
+    }).pipe(Effect.scoped))
+
   it.effect("cannot change a variable inside a literal for the next one", () =>
     Effect.gen(function*() {
       const seen: Array<string> = []
@@ -597,6 +617,19 @@ describe("the services of a subscription", () => {
       expect(trace.events).toEqual([
         "viewer 1 opens", "viewer 2 opens", "viewer 2 closes", "viewer 3 opens", "viewer 3 closes", "viewer 1 closes"
       ])
+    }).pipe(Effect.scoped))
+
+  it.effect("are there for the source while it runs, and not only when it is created", () =>
+    Effect.gen(function*() {
+      const { layer } = numbered()
+      const ticks = Gql.subscription({
+        output: Gql.Int,
+        subscribe: () => Effect.succeed(Stream.fromEffect(Viewer.use(({ number }) => Effect.succeed(number)))),
+        resolve: (tick) => Effect.succeed(tick)
+      })
+      const { exit, results } = yield* collect(yield* started(Gql.subscribe(yield* compile(ticks), { document }, { services: layer })))
+      expect(exit).toEqual(Exit.void)
+      expect(values(results)).toEqual([1])
     }).pipe(Effect.scoped))
 
   it.effect("are not those that the application made with the same layer", () =>

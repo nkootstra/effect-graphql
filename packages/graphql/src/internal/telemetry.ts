@@ -53,6 +53,8 @@ export const observeOperation = <A, E, R>(
  */
 export const observeSubscription = Effect.fnUntraced(function*(scope: Scope.Scope) {
   let isComplete = false
+  // Whoever closes the scope can have other attributes for metrics, and then the number would go down in another series.
+  const context = yield* Effect.context()
   const start = yield* Clock.currentTimeNanos
   yield* Metric.modify(open, 1)
   yield* Scope.addFinalizerExit(scope, (exit) =>
@@ -63,7 +65,7 @@ export const observeSubscription = Effect.fnUntraced(function*(scope: Scope.Scop
         Metric.modify(open, -1),
         Metric.update(Metric.withAttributes(subscriptionDuration, { outcome }), Duration.nanos(end - start))
       )
-    }))
+    }).pipe(Effect.provideContext(context)))
   return Effect.sync(() => {
     isComplete = true
   })
