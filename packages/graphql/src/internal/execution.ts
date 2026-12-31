@@ -351,17 +351,21 @@ const run = Effect.fnUntraced(function*<R>(
     return type.kind === "NonNull" ? fail(position, "The value of this field may not be null") : Effect.succeed(null)
   }
 
-  const executeField = (field: FieldPlan<R>, parent: unknown, position: Position) =>
-    decodeArguments(schema, field, position.selection, options.inputs).pipe(
+  const executeField = (field: FieldPlan<R>, parent: unknown, position: Position) => {
+    // A type only selects from values that its fields accept. The permit
+    // covers the resolver and not its children, which need permits too.
+    const resolve = (args: Readonly<Record<string, unknown>>) =>
+      permits.withPermit(field.resolve(parent as never, args, reportOf(position))).pipe(Effect.catch(() => propagate))
+    // Without declared arguments there is nothing to decode. The resolver owns its object, so none is shared.
+    const resolved = field.args.size === 0 ? resolve({}) : decodeArguments(schema, field, position.selection, options.inputs).pipe(
       Effect.catch(({ locations, message }) => fail(position, message, locations)),
-      Effect.flatMap((args) =>
-        // A type only selects from values that its fields accept. The permit
-        // covers the resolver and not its children, which need permits too.
-        permits.withPermit(field.resolve(parent as never, args, reportOf(position))).pipe(Effect.catch(() => propagate))
-      ),
+      Effect.flatMap(resolve)
+    )
+    return resolved.pipe(
       Effect.flatMap((value) => completeUncaught(field.output, value, position)),
       (completion) => catchAtNullable(field.output, completion)
     )
+  }
 
   // The fibers of nested values start inside each other, so none of them runs long enough for Effect to let others go first.
   // The work of a request is therefore counted, and what comes when a turn is full waits for a later one.
