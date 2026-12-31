@@ -1,5 +1,5 @@
 import * as Gql from "@nkootstra/effect-graphql"
-import { Cache, Context, Effect, Exit, Layer, Request, RequestResolver, Schema } from "effect"
+import { Cache, Context, Effect, Exit, Layer, Request, RequestResolver, Schema, Stream } from "effect"
 import { User, Users } from "./users.ts"
 
 /** Who sent the request. Each request has its own. */
@@ -79,6 +79,15 @@ export const schema = Gql.schema({
       errors: (error) => ({
         message: error instanceof NameTooLong ? `A name has at most ${longestName} characters` : "Users can only rename themselves"
       })
+    })
+  },
+  subscription: {
+    userRenamed: Gql.subscription({
+      args: { id: Gql.ID },
+      output: UserType,
+      subscribe: ({ id }) =>
+        Effect.map(Users.use((users) => users.renamed), Stream.filter((user) => id === undefined || id === null || user.id === id)),
+      resolve: Effect.succeed
     })
   }
 })

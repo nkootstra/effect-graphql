@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Cause, Deferred, Effect, Exit, Fiber, Latch, Queue, Ref } from "effect"
-import { Activity, json, open, send, withServer } from "./server.ts"
+import { Activity, json, open, send, subscribe, withServer } from "./server.ts"
 
 const users = "{ users { name } }"
 const everyone = { users: [{ name: "Ada" }, { name: "Grace" }] }
@@ -112,6 +112,30 @@ describe("the services of a request", () => {
         ])
       }).pipe(withServer({ onRead: Effect.andThen(Queue.offer(arrived, undefined), latch.await) }))
     }))
+})
+
+const rename = (id: string, name: string) => send({ query: `mutation { renameUser(id: ${id}, name: "${name}") { name } }` }, { ...json, "x-user-id": id })
+
+describe("a client that subscribes", () => {
+  it.effect("gets each user with a new name, as the viewer of its own request, until it disconnects", () =>
+    Effect.gen(function*() {
+      const { released, requestLayers } = yield* Activity
+      const query = "subscription { userRenamed { name email } }"
+      const asAda = yield* subscribe({ query }, { "x-user-id": "1" })
+      const onlyAda = yield* subscribe({ query: "subscription { userRenamed(id: 1) { name } }" })
+      yield* rename("2", "G")
+      yield* rename("1", "A")
+
+      const denied = [{ message: "Users can only see their own email address", path: ["userRenamed", "email"], locations: [{ line: 1, column: 35 }] }]
+      expect(yield* asAda.result).toEqual({ errors: denied, data: { userRenamed: { name: "G", email: null } } })
+      expect(yield* asAda.result).toEqual({ data: { userRenamed: { name: "A", email: "ada@example.com" } } })
+      expect(yield* onlyAda.result).toEqual({ data: { userRenamed: { name: "A" } } })
+
+      // Everything that a subscription, an event or a mutation had is released.
+      yield* asAda.disconnect
+      yield* onlyAda.disconnect
+      yield* Queue.takeN(released, yield* Ref.get(requestLayers))
+    }).pipe(withServer()))
 })
 
 describe("a client that disconnects", () => {

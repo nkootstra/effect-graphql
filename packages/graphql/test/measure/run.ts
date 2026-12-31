@@ -8,9 +8,10 @@
  * exact: reads of the backend, where fewer are wrong too, and fibers that are left.
  */
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer"
-import { Cache, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Metric, Record, Request, RequestResolver, Schema } from "effect"
-import { HttpClient, HttpClientRequest, HttpRouter } from "effect/http"
+import { Cache, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Metric, Record, Request, RequestResolver, Result, Schema, Stream } from "effect"
+import { HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/http"
 import { readFileSync } from "node:fs"
+import { connect } from "node:net"
 import { cpus, totalmem } from "node:os"
 import * as Gql from "../../src/index.ts"
 import * as GqlHttp from "../../src/http.ts"
@@ -71,7 +72,32 @@ let released = 0
 /** How many resolvers run at the same time. */
 const waiters = 16
 
+/** What the sources of all subscriptions did. */
+const sources = { opened: 0, released: 0, pulled: 0 }
+const eventText = "x".repeat(100_000)
+
 const api = Gql.schema({
+  subscription: {
+    /** Has as many events as a client takes. */
+    ticks: Gql.subscription({
+      output: Gql.nonNull(Post),
+      subscribe: () =>
+        Effect.as(
+          Effect.acquireRelease(Effect.sync(() => sources.opened++), () => Effect.sync(() => sources.released++)),
+          Stream.map(Stream.rechunk(Stream.range(0, Number.MAX_SAFE_INTEGER), 1), (index) => {
+            sources.pulled++
+            return posts[index % posts.length] as typeof posts[number]
+          })
+        ),
+      resolve: Effect.succeed
+    }),
+    quiet: Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.never), resolve: () => Effect.succeed(1) }),
+    large: Gql.subscription({
+      output: Gql.String,
+      subscribe: () => Effect.succeed(Stream.map(Stream.rechunk(Stream.range(0, Number.MAX_SAFE_INTEGER), 1), () => sources.pulled++)),
+      resolve: (index) => Effect.succeed(`${index}${eventText}`)
+    })
+  },
   query: {
     posts: Gql.field({ args: { first: Gql.nonNull(Gql.Int) }, output: Gql.nonNull(Gql.list(Gql.nonNull(Post))), resolve: (_, { first }) => Effect.succeed(posts.slice(0, first)) }),
     broken: Gql.field({ output: Gql.Int, resolve: () => Effect.fail("broken"), errors: () => ({ message: "Broken" }) }),
@@ -205,6 +231,20 @@ const program = Effect.gen(function*() {
     HttpClient.execute(HttpClientRequest.post("/graphql").pipe(HttpClientRequest.bodyJsonUnsafe({ query: "{ missing }" }))),
     (response) => Effect.andThen(expect(response.status === 422, `status ${response.status}`), response.json)
   )
+  /** Subscribes, takes some events and leaves. */
+  const subscribing = yield* Gql.prepare(compiled, "subscription { ticks { id author { id } } }")
+  const subscribe = (operation: Gql.PreparedOperation) => Effect.flatMap(
+    Gql.subscribe(compiled, { operation }, { services: Layer.effect(Authors, Gql.loader(findAuthors)) }),
+    (result) => Result.isSuccess(result) ? Effect.succeed(result.success) : Effect.die(new Error(JSON.stringify(result.failure)))
+  )
+  const takeThree = Effect.scoped(Effect.flatMap(subscribe(subscribing), (stream) => Stream.runForEach(Stream.take(stream, 3), succeeds)))
+  const overEvents = Effect.scoped(Effect.gen(function*() {
+    const response = yield* HttpClient.execute(HttpClientRequest.post("/graphql", { headers: { accept: "text/event-stream" } }).pipe(
+      HttpClientRequest.bodyJsonUnsafe({ query: "subscription { ticks { id author { id } } }" })
+    ))
+    yield* expect(response.status === 200, `status ${response.status}`)
+    yield* Stream.runDrain(Stream.take(Stream.filter(Stream.splitLines(Stream.decodeText(response.stream)), (line) => line === "event: next"), 3))
+  }))
   const unlimited = yield* Gql.compile(api, { limits: { bytes: 10_000_000, tokens: 1_000_000, selections: 1_000_000, work: 1_000_000 } })
   const long = yield* Gql.prepare(unlimited, page)
 
@@ -227,12 +267,53 @@ const program = Effect.gen(function*() {
     "interrupted in a batch": leftBy(1_000, 1, cancelBatch),
     "a resolver that fails": leftBy(2_000, 10, fails),
     "refused over HTTP": leftBy(2_000, 10, refused),
-    "over HTTP": leftBy(2_000, 10, overHttp)
+    "over HTTP": leftBy(2_000, 10, overHttp),
+    // The first round and the five that count are more than 10,000 subscriptions.
+    "a subscription that ends after three events": leftBy(2_000, 10, takeThree),
+    "a subscription over HTTP, whose client leaves after three events": leftBy(400, 10, overEvents)
   })
-  return { times, left }
+  yield* expect(sources.opened > 14_000 && sources.opened === sources.released, `${sources.opened} sources were opened, and ${sources.released} released`)
+
+  const quiet = yield* Gql.prepare(compiled, "subscription { quiet }")
+  const waitingFor = yield* Gql.prepare(compiled, "subscription { large }")
+  const subscriptions = {
+    "KB for each of 2,000 that are open": yield* Effect.scoped(Effect.gen(function*() {
+      const before = yield* heapUsed
+      yield* Effect.forEach(Array.from({ length: 2_000 }), () => Effect.flatMap(subscribe(quiet), (stream) => Effect.forkScoped(Stream.runDrain(stream))), { discard: true })
+      return round((yield* heapUsed) - before) * 1024 / 2_000
+    })),
+    "events taken early for a slow consumer": yield* Effect.scoped(Effect.gen(function*() {
+      sources.pulled = 0
+      let taken = 0
+      let early = 0
+      yield* Stream.runForEach(Stream.take(yield* subscribe(waitingFor), 20), () => Effect.andThen(Effect.sleep("5 millis"), Effect.sync(() => {
+        early = Math.max(early, sources.pulled - ++taken)
+      })))
+      return early
+    })),
+    "MB of events taken for a client that does not read": yield* Effect.scoped(Effect.gen(function*() {
+      const { address } = yield* HttpServer.HttpServer
+      const { hostname, port } = new URL(HttpServer.formatAddress(address))
+      sources.pulled = 0
+      const body = JSON.stringify({ query: "subscription { large }" })
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const socket = connect(Number(port), hostname)
+          socket.pause()
+          socket.write(`POST /graphql HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`)
+          return socket
+        }),
+        (socket) => Effect.sync(() => socket.destroy())
+      )
+      // The buffers of the connection fill up in a moment. A source that does not wait goes on for all of this time.
+      yield* Effect.sleep("2 seconds")
+      return round(sources.pulled * eventText.length / megabyte)
+    }))
+  }
+  return { times, left, subscriptions }
 })
 
-const { left, times } = await program.pipe(
+const { left, subscriptions, times } = await program.pipe(
   Effect.provide(
     HttpRouter.serve(GqlHttp.route(api, { path: "/graphql", request: Layer.effect(Authors, Gql.loader(findAuthors)) }), { disableLogger: true, disableListenLog: true }).pipe(
       Layer.provideMerge(NodeHttpServer.layerTest)
@@ -245,6 +326,7 @@ const { left, times } = await program.pipe(
 interface Budgets {
   readonly times: Readonly<Record<string, { readonly fastest: number; readonly batches: number; readonly keys: number }>>
   readonly growth: Readonly<Record<string, { readonly from: string; readonly times: number }>>
+  readonly subscriptions: Readonly<Record<string, number>>
   readonly left: { readonly heapGrowth: number; readonly fibersLeft: number }
 }
 const budgets: Budgets = JSON.parse(readFileSync(new URL("budgets.json", import.meta.url), "utf8"))
@@ -252,6 +334,7 @@ const budgets: Budgets = JSON.parse(readFileSync(new URL("budgets.json", import.
 console.log(`Node ${process.version}, ${process.platform} ${process.arch}, ${cpus()[0]?.model}, ${cpus().length} cores, ${Math.round(totalmem() / 1024 / megabyte)} GB\n`)
 console.table(times)
 console.table(left)
+console.table(subscriptions)
 
 const growth = Object.entries(budgets.growth).map(([name, { from, times: budget }]) => ({ name, from, budget, ratio: round((times[name]?.fastest ?? Infinity) / (times[from]?.fastest ?? 0)) }))
 console.table(growth)
@@ -274,5 +357,6 @@ for (const [name, { fibersLeft, heapGrowth }] of Object.entries(left)) {
   atMost(`${name}, growth of the heap in MB`, heapGrowth, budgets.left.heapGrowth)
   exactly(`${name}, fibers left`, fibersLeft, budgets.left.fibersLeft)
 }
+for (const [name, value] of Object.entries(subscriptions)) atMost(name, value, budgets.subscriptions[name])
 for (const problem of problems) console.error(problem)
 process.exit(problems.length === 0 ? 0 : 1)
