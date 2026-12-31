@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Cache, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Metric, Option, References, Request, RequestResolver, Result, Schema, Stream, Tracer } from "effect"
+import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Metric, Option, References, Request, RequestResolver, Result, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import * as Gql from "../../src/index.ts"
 import { execute as executeOperation } from "../../src/internal/execution.ts"
@@ -30,7 +30,7 @@ const compiled = Gql.compile(Gql.schema({ query, mutation, subscription }), { li
 /** Runs a test with metrics, a log and spans of its own. */
 const observed = Effect.fnUntraced(function*<A, E, R>(effect: Effect.Effect<A, E, R>) {
   const spans: Array<Tracer.NativeSpan> = []
-  const logs: Array<{ readonly message: unknown; readonly annotations: Readonly<Record<string, unknown>> }> = []
+  const logs: Array<{ readonly message: unknown; readonly annotations: Readonly<Record<string, unknown>>; readonly cause: string }> = []
   const tracer = Tracer.make({
     span: (options) => {
       const span = new Tracer.NativeSpan(options)
@@ -38,8 +38,8 @@ const observed = Effect.fnUntraced(function*<A, E, R>(effect: Effect.Effect<A, E
       return span
     }
   })
-  const logger = Logger.make<unknown, void>(({ fiber, message }) => {
-    logs.push({ message, annotations: fiber.getRef(References.CurrentLogAnnotations) })
+  const logger = Logger.make<unknown, void>(({ cause, fiber, message }) => {
+    logs.push({ message, annotations: fiber.getRef(References.CurrentLogAnnotations), cause: Cause.pretty(cause) })
   })
   const [result, metrics] = yield* Effect.all([effect, Metric.snapshot]).pipe(
     Effect.provideService(Metric.MetricRegistry, new Map()),
@@ -280,6 +280,15 @@ describe("the log", () => {
     Effect.gen(function*() {
       const { logs } = yield* observed(run({ document: `{ user { alias: ${field}${field === "unnamed" ? " { __typename }" : ""} } }` }))
       expect(logs).toMatchObject([{ message: expect.arrayContaining([message]), annotations: { "graphql.field": `User.${field}` } }])
+    }))
+
+  it.effect("has the span of the operation below a failure, and the place that called `execute`", () =>
+    Effect.gen(function*() {
+      const { logs } = yield* observed(run({ document: "{ required }" }))
+      const lines = logs[0]?.cause.split("\n").map((line) => line.trim()) ?? []
+      // The span is not at a place of the application, so it names none.
+      expect(lines).toContain("at GraphQL.operation")
+      expect(lines).toContainEqual(expect.stringMatching(/^at GraphQL\.execute \(.*telemetry\.test\.ts/))
     }))
 })
 
