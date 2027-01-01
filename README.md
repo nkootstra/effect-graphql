@@ -22,7 +22,7 @@ It is not a GraphQL client. To call an existing GraphQL API from Effect, use the
 
 ## Development
 
-To work on this repository you need Node 22.18 or later in the 22 line, or Node 24.11 or later in the 24 line, and [pnpm](https://pnpm.io). The pnpm version is pinned in `package.json`.
+To work on this repository you need Node 22.18 or later in the 22 line, 24.11 or later in the 24 line, or 26.15.1 or later in the 26 line, and [pnpm](https://pnpm.io). The pnpm version is pinned in `package.json`.
 
 ```sh
 pnpm install

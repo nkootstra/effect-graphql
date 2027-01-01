@@ -70,7 +70,7 @@ describe("the conformance workflow", () => {
   })
 
   it("tests the lowest and the newest reviewed version of each supported Node line", () => {
-    expect(workflow.jobs["quality"]?.strategy).toEqual({ "fail-fast": false, matrix: { node: ["22.18.0", "22.24.0", "24.11.0", "24.24.0"] } })
+    expect(workflow.jobs["quality"]?.strategy).toEqual({ "fail-fast": false, matrix: { node: ["22.18.0", "22.24.0", "24.11.0", "24.24.0", "26.15.1"] } })
     // This job rejects skipped contract tests, so it covers every supported line.
     expect(workflow.jobs["native-effect"]?.strategy).toMatchObject({ matrix: { node: ["22.18.0", "24.24.0", "26.15.1"] } })
     expect(workflow.jobs["effect-contracts"]?.strategy).toEqual({

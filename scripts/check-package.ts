@@ -24,7 +24,8 @@ const library = join(root, "packages/graphql")
 const typescriptVersions = ["5.9.3", "6.0.3", "7.1.2"]
 
 const run = (command: string, args: ReadonlyArray<string>, cwd = root): string => {
-  const { status, stdout, stderr, error } = spawnSync(command, args, { cwd, encoding: "utf8" })
+  // The errors of a compiler can be longer than the 1 MB that Node takes by default.
+  const { status, stdout, stderr, error } = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 100_000_000 })
   if (error !== undefined) throw error
   if (status !== 0) throw new Error(`${command} ${args.join(" ")} exited with ${status}\n${stdout}${stderr}`)
   return stdout.trim()
