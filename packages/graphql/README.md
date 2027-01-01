@@ -128,7 +128,7 @@ const operation = yield* Gql.prepare(compiled, "query ($id: ID!) { user(id: $id)
 const result = yield* Gql.execute(compiled, { operation, variables: { id: "1" } })
 ```
 
-After 0.1.0-beta.0, `operation.type` says whether it is a `"query"`, a `"mutation"` or a `"subscription"`. The first two are for `execute`, and the last one is for [`subscribe`](#subscriptions).
+After 0.1.0-beta.0, `operation.type` says whether it is a `"query"`, a `"mutation"` or a `"subscription"`. The first two are for `execute`, and the last one is for [`subscribe`](#subscriptions). `operation.name` is its name, and is absent when it has none. The client chooses that name, so it proves nothing about what the operation does or who sends it.
 
 ## Limits
 
@@ -304,7 +304,7 @@ const route = GqlHttp.route(api, {
 
 The route then also answers the question of the browser with the headers of CORS, so do not put `HttpRouter.cors` around it. Write an origin as the browser does: the scheme, the host and a port that is not the usual one, without a path or a slash at the end. The server does not start when an origin is written in another way. Use `"*"` only for data that everyone may read. Cookies are never allowed with it, whatever `allowCredentials` says.
 
-This does not say who the user is. Do that in the `request` layer, and [check in the resolver](#authorization) what the user may see. A schema that a client cannot read is not a protection either, because names can be guessed. The library therefore has no option to turn introspection off.
+This does not say who the user is. Do that in the `request` layer, and [check in the resolver](#authorization) what the user may see. A schema that a client cannot read is [not a protection](#introspection) either, because names can be guessed.
 
 ### Deadlines
 
@@ -553,7 +553,7 @@ A denied field is an ordinary error of that field: it has the message of `errors
 - **Put the check before the work.** What comes after it in the resolver does not run for a field that is denied. A write that is denied writes nothing.
 - **Make the field nullable.** Without that, one denied field makes the object that it is in null, and also what that is in, up to the first place where null is allowed.
 - **Choose what the message gives away.** An error says that there is something to see. Return null, as for something that does not exist, when that is already too much.
-- **Check each field that needs it.** A check on a root field does not hold for another field that returns the same object, and `Gql.property` has no check at all. Introspection shows all fields to everyone.
+- **Check each field that needs it.** A check on a root field does not hold for another field that returns the same object, and `Gql.property` has no check at all. Introspection shows all fields to everyone, unless you [turn it off](#introspection), and even then their names can be guessed.
 
 ### What may be in one batch
 
@@ -902,7 +902,15 @@ const user = Gql.field({
 
 ### Introspection
 
-Every client can read the schema with `__schema` and `__type`, as tools such as GraphiQL do. It has what you declare: names, types, descriptions, defaults and deprecations. It has the names of the values of an enum, but not what your code uses for them. It has no other fields of your domain, and no directives that you apply. It is not a place to hide a field: protect data in the resolver.
+By default, every client can read the schema with `__schema` and `__type`, as tools such as GraphiQL do. It has what you declare: names, types, descriptions, defaults and deprecations. It has the names of the values of an enum, but not what your code uses for them. It has no other fields of your domain, and no directives that you apply. It is not a place to hide a field: protect data in the resolver.
+
+After 0.1.0-beta.0, you can turn it off with `Gql.compile(api, { introspection: false })`, or with the same option of the HTTP `route`. A document that asks for `__schema` or `__type` is then not valid, and nothing in it runs. The specification expects a service to have introspection, and tools such as GraphiQL need it. For your own tools, `toSDL` still writes the schema.
+
+This only makes the schema harder to read. It protects no data:
+
+- **Names can be guessed.** The error for a field, an argument, a type or a directive that does not exist is another one than for one that does.
+- **Other errors still name parts of the schema,** so that the developers of your clients can find their mistakes. For example, they name the type around a field, the type of a field or a value, and an argument or a field of an input object that is required. So whoever guesses the name of a field can learn its type. Errors about fragments also show which types belong to an interface or a union, and errors about operations show whether there are mutations or subscriptions.
+- **`__typename` stays,** because clients need it. It gives the name of the type of each object that a client can read.
 
 A query can nest two lists of the schema, such as the fields of the type of each field. A short query can so ask for as many values as the square of the number of fields, and aliases and fragments multiply that. `limits.work` bounds this, as for other responses. Each `includeDeprecated` counts as one value for `inputs`, also when a query leaves it out, so a low limit can make tools fail on a large schema.
 

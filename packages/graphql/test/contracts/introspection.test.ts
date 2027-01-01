@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Context, Effect, Schema, SchemaGetter } from "effect"
+import { Context, Effect, Result, Schema, SchemaGetter, Stream } from "effect"
 import * as Gql from "../../src/index.ts"
 
 const run = <R>(schema: Gql.SchemaDefinition<R>, document: string, variables: Gql.Variables = {}) =>
@@ -250,5 +250,52 @@ describe("introspection", () => {
       expect(errors.map(({ locations = [] }) => locations.map(({ column, line }) => `${line}:${column}`).join(" "))).toEqual(places)
       for (const { message } of errors) expect(message).toMatch(/^"__(type|schema)" selects more than 2 lists inside each other/)
       expect(data === undefined).toBe(places.length > 0)
+    }))
+})
+
+describe("introspection that is turned off", () => {
+  const User = Gql.object("User", Schema.Struct({ id: Schema.String }), { id: Gql.property("id", Gql.ID) })
+  const schema = Gql.schema({
+    query: { user: Gql.field({ output: User, resolve: () => Effect.succeed({ id: "1" }) }) },
+    subscription: { users: Gql.subscription({ output: User, subscribe: () => Effect.succeed(Stream.empty), resolve: () => Effect.succeed({ id: "1" }) }) }
+  })
+
+  it.effect.each<readonly [name: string, document: string, ...places: ReadonlyArray<readonly [field: string, column: number]>]>([
+    ["a field", "{ user { id } __schema { description } }", ["__schema", 15]],
+    ["an alias", `{ user: __type(name: "User") { name } }`, ["__type", 3]],
+    ["a fragment", "{ ...F } fragment F on Query { __schema { description } }", ["__schema", 32]],
+    ["a fragment inside a fragment, which is left out", "{ ... on Query { ... @include(if: false) { __schema { description } } } }", ["__schema", 44]],
+    ["an operation that does not run", "query A { user { id } } query B { __schema { description } }", ["__schema", 35]],
+    ["a document for a subscription", "subscription A { users { id } } query B { __schema { description } }", ["__schema", 43]],
+    ["a field that has a directive", "{ user { id } __schema @include(if: true) { description } }", ["__schema", 15]],
+    ["a variable", "query A($name: String!) { __type(name: $name) { name } }", ["__type", 27]],
+    ["two fields", `{ __schema { description } __type(name: "User") { name } }`, ["__schema", 3], ["__type", 28]],
+    // The rules for one field say nothing about what is inside, or about the argument that is not there.
+    ["a field with other mistakes", "{ __type { nope fields { type { fields { type { fields { name } } } } } } }", ["__type", 3]]
+  ])("refuses a document that asks for it with %s", ([, document, ...places]) =>
+    Effect.gen(function*() {
+      const compiled = yield* Gql.compile(schema, { introspection: false })
+      const errors = places.map(([field, column]) => ({
+        message: `"${field}" is not available, because introspection is turned off`,
+        locations: [{ line: 1, column }]
+      }))
+
+      const refused = yield* Effect.flip(Gql.prepare(compiled, document, "A"))
+      expect({ phase: refused.phase, errors: refused.errors }).toEqual({ phase: "validate", errors })
+      expect(yield* Gql.execute(compiled, { document, operationName: "A", variables: { name: "User" } })).toEqual({ errors })
+      const started = yield* Effect.scoped(Gql.subscribe(compiled, { document, operationName: "A" }))
+      expect(Result.isFailure(started) && started.failure).toEqual({ errors })
+    }))
+
+  it.effect("leaves `__typename`", () =>
+    Effect.gen(function*() {
+      const compiled = yield* Gql.compile(schema, { introspection: false })
+      expect(yield* Gql.execute(compiled, { document: "{ __typename user { __typename } }" })).toEqual({ data: { __typename: "Query", user: { __typename: "User" } } })
+    }))
+
+  it.effect.each([{}, { introspection: undefined }, { introspection: true }])("is a choice, and %j leaves it on", (options) =>
+    Effect.gen(function*() {
+      const compiled = yield* Gql.compile(schema, options)
+      expect(yield* Gql.execute(compiled, { document: `{ __type(name: "User") { name } }` })).toEqual({ data: { __type: { name: "User" } } })
     }))
 })
