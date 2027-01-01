@@ -158,12 +158,19 @@ describe("a document with a subscription", () => {
     })
   })
 
-  it.effect.each([["Q", "query"], ["M", "mutation"], ["S", "subscription"]] as const)("says of the operation %s that it is a %s", ([operationName, type]) =>
+  it.effect.each([["Q", "query"], ["M", "mutation"], ["S", "subscription"]] as const)("says of the operation %s its name, and that it is a %s", ([operationName, type]) =>
     Effect.gen(function*() {
       const ticks = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.empty), resolve: () => Effect.succeed(1) })
       const compiled = yield* Gql.compile(Gql.schema({ query, mutation: { one }, subscription: { ticks } }))
       const operation = yield* Gql.prepare(compiled, "query Q { one } mutation M { one } subscription S { ticks }", operationName)
-      expect(operation.type).toBe(type)
+      expect(operation).toMatchObject({ name: operationName, type })
+    }))
+
+  it.effect("has the name that the document gives it, also when the request names none", () =>
+    Effect.gen(function*() {
+      const compiled = yield* Gql.compile(Gql.schema({ query }))
+      expect((yield* Gql.prepare(compiled, "query Only { one }")).name).toBe("Only")
+      expect("name" in (yield* Gql.prepare(compiled, "{ one }"))).toBe(false)
     }))
 
   it.effect("is not run by `execute` when a copy of its operation says that it is a query", () => {

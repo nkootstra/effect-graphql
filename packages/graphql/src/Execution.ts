@@ -23,6 +23,8 @@ export type { Location }
 export interface PreparedOperation {
   /** What `prepare` found, to choose between `execute` and `subscribe`. These do not read it, so another value in a copy changes nothing about what runs. */
   readonly type: "query" | "mutation" | "subscription"
+  /** What the document calls it. Absent when it has no name. The client chooses it, so it proves nothing about what the operation does. */
+  readonly name?: string
   readonly [definition]: OperationPlan & { readonly schema: CompiledSchema<unknown> }
 }
 
@@ -75,7 +77,7 @@ export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
   document: string,
   operationName?: string | null
 ): Effect.fn.Return<PreparedOperation, InvalidRequestError> {
-  const { limits } = schema[settings]
+  const { introspection, limits } = schema[settings]
   const locate = makeLocator(document)
   const refuse = (phase: InvalidRequestError["phase"], problems: ReadonlyArray<{ readonly message: string; readonly offsets: ReadonlyArray<number> }>) =>
     Effect.andThen(countRefused(phase), new InvalidRequestError({
@@ -88,14 +90,14 @@ export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
     const { message, offset } = parsed.failure
     return yield* refuse("parse", [{ message, offsets: offset === undefined ? [] : [offset] }])
   }
-  const found = validate(parsed.success, schema[definition], limits)
+  const found = validate(parsed.success, schema[definition], limits, introspection)
   const violations = yield* validateLiterals(found, limits.errors)
   if (violations.length > 0) return yield* refuse("validate", violations)
 
   const operation = selectOperation(parsed.success, operationName ?? undefined)
   if (Result.isFailure(operation)) return yield* refuse("select", [{ message: operation.failure, offsets: [] }])
   const plan = planOperation(operation.success, found.fragments, schema[definition], locate)
-  return { type: plan.type, [definition]: { ...plan, schema } }
+  return { type: plan.type, ...(plan.name === undefined ? {} : { name: plan.name }), [definition]: { ...plan, schema } }
 })
 
 const selectOperation = ({ operations }: DocumentNode, name: string | undefined): Result.Result<OperationNode, string> => {

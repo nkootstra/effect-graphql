@@ -325,6 +325,9 @@ describe("options", () => {
   it.effect.each<readonly [string, Gql.CompileOptions, string]>([
     ...[0, -1, 1.5, Number.NaN, Infinity].map((concurrency) =>
       [`concurrency ${concurrency}`, { concurrency }, "options.concurrency: is not a whole number of at least 1"] as const),
+    // A program without types can read it from the environment.
+    ...["false", 0, 1, null].map((value) =>
+      [`introspection ${JSON.stringify(value)}`, { introspection: value as unknown as boolean }, "options.introspection: is not true or false"] as const),
     ["bytes 0", { limits: { bytes: 0 } }, "options.limits.bytes: is not a whole number of at least 1"],
     ["tokens NaN", { limits: { tokens: Number.NaN } }, "options.limits.tokens: is not a whole number of at least 1"],
     ["errors 0", { limits: { errors: 0 } }, "options.limits.errors: is not a whole number of at least 1"],

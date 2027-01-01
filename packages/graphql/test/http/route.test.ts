@@ -86,6 +86,30 @@ describe("a response", () => {
   })
 })
 
+describe("introspection", () => {
+  it.effect("answers a request for the schema by default", () => {
+    const { server } = endpoint()
+    return Effect.gen(function*() {
+      expect(yield* send({ query: `{ __type(name: "Query") { name } }` })).toMatchObject({ status: 200, body: { data: { __type: { name: "Query" } } } })
+    }).pipe(server)
+  })
+
+  it.effect("refuses it with POST and GET when introspection is turned off", () => {
+    const { server } = endpoint({ introspection: false })
+    return Effect.gen(function*() {
+      const query = "{ __schema { description } }"
+      const refused = {
+        status: 422,
+        body: { errors: [{ message: `"__schema" is not available, because introspection is turned off`, locations: [{ line: 1, column: 3 }] }] }
+      }
+
+      expect(yield* send({ query })).toMatchObject(refused)
+      expect(yield* get({ query })).toMatchObject(refused)
+      expect(yield* send({ query: "{ __typename }" })).toMatchObject({ status: 200, body: { data: { __typename: "Query" } } })
+    }).pipe(server)
+  })
+})
+
 describe("a request that is refused", () => {
   it.effect.each<readonly [string, string | object, number, string]>([
     ["malformed JSON", `{"query":"${greeting}"`, 400, "The body is not JSON"],

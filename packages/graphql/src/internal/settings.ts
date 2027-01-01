@@ -5,6 +5,11 @@ import type { Diagnostic } from "./registry.ts"
 export interface CompileOptions {
   /** How many resolvers of one request may run at the same time. The default is 16. */
   readonly concurrency?: number | undefined
+  /**
+   * Whether a document may ask for the schema, with `__schema` and `__type`. The default is true. When it is false, such
+   * a document is not valid. Names of the schema can still be guessed, so this protects no data.
+   */
+  readonly introspection?: boolean | undefined
   /** What a document may cost before anything of it runs. */
   readonly limits?: {
     /** The size of a document in UTF-8. The default is 131,072. */
@@ -40,6 +45,7 @@ export interface CompileOptions {
 
 export interface Settings {
   readonly concurrency: number
+  readonly introspection: boolean
   readonly limits: DocumentLimits & {
     /** How many values the arguments and the defaults of one request may have, when those of each object count. */
     readonly inputs: number
@@ -48,10 +54,10 @@ export interface Settings {
   }
 }
 
-const defaults: Settings = { concurrency: 16, limits: { bytes: 131_072, tokens: 10_000, depth: 64, inputs: 1_000_000, selections: 10_000, work: 100_000, listSize: 10, errors: 100 } }
+const defaults: Settings = { concurrency: 16, introspection: true, limits: { bytes: 131_072, tokens: 10_000, depth: 64, inputs: 1_000_000, selections: 10_000, work: 100_000, listSize: 10, errors: 100 } }
 
 export const checkOptions = (
-  { concurrency = defaults.concurrency, limits = {} }: CompileOptions
+  { concurrency = defaults.concurrency, introspection = defaults.introspection, limits = {} }: CompileOptions
 ): { readonly settings: Settings; readonly diagnostics: ReadonlyArray<Diagnostic> } => {
   const {
     bytes = defaults.limits.bytes,
@@ -75,11 +81,15 @@ export const checkOptions = (
     ["limits.errors", errors]
   ]
   return {
-    settings: { concurrency, limits: { bytes, tokens, depth, inputs, selections, work, listSize, errors } },
-    diagnostics: checks.flatMap(([name, value, maximum = Number.MAX_SAFE_INTEGER]) =>
+    settings: { concurrency, introspection, limits: { bytes, tokens, depth, inputs, selections, work, listSize, errors } },
+    diagnostics: [
+      // Code without types can give the text "false", which would otherwise leave it on.
+      ...(typeof introspection === "boolean" ? [] : [{ path: "options.introspection", message: "is not true or false" }]),
+      ...checks.flatMap(([name, value, maximum = Number.MAX_SAFE_INTEGER]) =>
       Number.isSafeInteger(value) && value >= 1 && value <= maximum ? [] : [{
         path: `options.${name}`,
         message: maximum === Number.MAX_SAFE_INTEGER ? "is not a whole number of at least 1" : `is not a whole number from 1 to ${maximum}`
       }])
+    ]
   }
 }

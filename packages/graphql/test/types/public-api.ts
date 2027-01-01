@@ -857,6 +857,12 @@ accept<Gql.Request>({ operation: { type: "query" } })
 is<"query" | "mutation" | "subscription">()(prepared.type, true)
 // @ts-expect-error The type of an operation does not change.
 prepared.type = "query"
+is<string | undefined>()(prepared.name, true)
+// @ts-expect-error An operation can be without a name.
+accept<string>(prepared.name)
+accept<Gql.CompileOptions>({ introspection: false })
+// @ts-expect-error The text "false" is not false.
+accept<Gql.CompileOptions>({ introspection: "false" })
 // @ts-expect-error A schema has to be compiled first.
 Gql.execute(Gql.schema({ query: {} }), { document: "{ a }" })
 

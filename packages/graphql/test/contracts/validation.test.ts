@@ -53,7 +53,7 @@ const check = (text: string, maximum = 100, declaration = schema) =>
     const document = parseDocument(text, { bytes: 10_000_000, tokens: 10_000_000, depth: 200, selections: 1, errors: 100 })
     if (Result.isFailure(document)) throw new Error(`${document.failure.message} in ${text}`)
     const locate = makeLocator(text)
-    const { violations } = validate(document.success, types, { depth: 200, selections: 1_000_000, errors: maximum })
+    const { violations } = validate(document.success, types, { depth: 200, selections: 1_000_000, errors: maximum }, true)
     const lines = violations.map(({ message, offsets }) =>
       [...offsets.map(locate).map(({ column, line }) => `${line}:${column}`), message].join(" ")
     )

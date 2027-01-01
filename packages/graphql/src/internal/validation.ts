@@ -71,8 +71,10 @@ export const variableType = <R>(node: TypeNode, types: Registry<R>): InputDefini
  * A document that defines types, or that has an operation of a type that the
  * schema does not have, is refused for that alone. The other rules could not
  * judge the rest of it.
+ *
+ * It refuses introspection unless the caller allows that.
  */
-export const validate = <R>(document: DocumentNode, { directives, operations: operationTypes, types }: SchemaPlan<R>, limits: Pick<DocumentLimits, "depth" | "errors" | "selections">): Violations => {
+export const validate = <R>(document: DocumentNode, { directives, operations: operationTypes, types }: SchemaPlan<R>, limits: Pick<DocumentLimits, "depth" | "errors" | "selections">, introspection = false): Violations => {
   const violations: Array<Violation> = []
   const literals: Array<LiteralCheck> = []
   let isFull = false
@@ -138,7 +140,7 @@ export const validate = <R>(document: DocumentNode, { directives, operations: op
   const usages = new Map<OperationNode | FragmentNode, Groups<Usage>>()
   const checkDefinition = (definition: OperationNode | FragmentNode, parent: CompositePlan<R> | undefined) => {
     const used: Array<Usage> = []
-    const scope: Scope<R> = { types, directives, fragments, use: (usage) => used.push(usage) }
+    const scope: Scope<R> = { types, directives, fragments, introspection, use: (usage) => used.push(usage) }
     validateDirectives(definition.directives, "type" in definition ? operationLocations[definition.type] : "FRAGMENT_DEFINITION", scope, findings)
     if (parent !== undefined) validateSelections(definition.selectionSet, parent, scope, findings)
     usages.set(definition, groupBy(used, ({ hasDefault, node, type }) => `${node.name} ${typeName(type)} ${hasDefault}`))
@@ -167,7 +169,7 @@ export const validate = <R>(document: DocumentNode, { directives, operations: op
     checkDefinition(operation, isComposite(root) ? root : undefined)
     for (const part of parts ?? []) for (const same of usages.get(part)?.values() ?? []) validateUsages(same, variables, findings)
   }
-  if (isBounded) {
+  if (isBounded && introspection) {
     for (const { name, offset } of findDeepIntrospection(document, fragments)) {
       report(`${quote(name)} selects more than ${maximumLists} lists inside each other, so its result could be very large`, [offset])
     }
@@ -358,6 +360,8 @@ interface Scope<R> {
   readonly types: Registry<R>
   readonly directives: SchemaPlan<R>["directives"]
   readonly fragments: Fragments
+  /** Whether a document may ask for the schema. */
+  readonly introspection: boolean
   readonly use: (usage: Usage) => void
 }
 
@@ -405,6 +409,10 @@ const validateSelections = <R>(selectionSet: SelectionSetNode, parent: Composite
     const field = fieldOf(parent, node.name)
     if (field === undefined) {
       report(`The type ${quote(parent.name)} has no field ${quote(node.name)}`, [node.offset])
+      continue
+    }
+    if (!scope.introspection && parent.kind === "Object" && parent.metaFields.has(node.name)) {
+      report(`${quote(node.name)} is not available, because introspection is turned off`, [node.offset])
       continue
     }
     const place = quote(`${parent.name}.${node.name}`)
