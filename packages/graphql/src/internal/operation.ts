@@ -34,6 +34,13 @@ export interface PropertyPlan extends SelectedProperties {
   readonly use: () => void
 }
 
+/** Fields of an object that come after the rest of it, because of one `@defer`. */
+export interface Part {
+  readonly label?: string
+  /** The part that has to arrive before this one is announced. */
+  readonly around?: Part
+}
+
 /**
  * A selected field, after validation and with fragments, directives and
  * variables already applied.
@@ -68,6 +75,8 @@ export interface Selection {
    * error of the object. Only the first selection of an object can have it, and it then selects nothing itself.
    */
   readonly guard?: Check
+  /** The part that this field belongs to, when it comes later. Only a plan with parts has any. */
+  readonly later?: Part
 }
 
 /** An operation with its response keys merged, in the order in which they appear in the response. */

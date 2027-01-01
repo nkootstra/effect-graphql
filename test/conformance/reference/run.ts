@@ -200,7 +200,7 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
     }
     return { ...recorder.take(), paths, returned, response: readResponse(input.id, given), payloads: undefined, reason: messages(given.errors ?? []) }
   }
-  const { calls, origins, payloads, reason, response } = await execute(document)
+  const { calls, origins, payloads, reason, response } = await execute(input.acted === undefined ? document : withoutParts(document, input.acted))
   if (payloads === undefined && !("data" in response)) return { ...response, phase: "request", reason, calls }
   const outcome: Outcome = { ...response, phase: "execute", calls, origins, ...(payloads === undefined ? {} : { payloads }) }
   // A newer version may drop this experiment, so only the pinned one says what is possible.
@@ -340,9 +340,9 @@ const withFragments = (document: GraphQL.DocumentNode, operation: GraphQL.Operat
   })
 }
 
-/** The same document, whose response comes at once. */
-const withoutParts = (document: GraphQL.DocumentNode): GraphQL.DocumentNode =>
-  graphql.visit(document, { Directive: ({ name }) => name.value === "defer" || name.value === "stream" ? null : undefined })
+/** The same document, with only those of the directives that divide the response that are at these places. Without any, it comes at once. */
+const withoutParts = (document: GraphQL.DocumentNode, kept: ReadonlyArray<number> = []): GraphQL.DocumentNode =>
+  graphql.visit(document, { Directive: ({ loc, name }) => (name.value === "defer" || name.value === "stream") && !kept.includes(loc?.start ?? -1) ? null : undefined })
 
 /** The same document, in which an error leaves the fields around it as they are. */
 const withoutPropagation = (document: GraphQL.DocumentNode): GraphQL.DocumentNode => {

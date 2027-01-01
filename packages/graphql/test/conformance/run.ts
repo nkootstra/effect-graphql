@@ -1,15 +1,17 @@
 /**
- * Runs cases with this library in a process of its own, through its public API
- * only, and prints an EngineReport.
+ * Runs cases with this library in a process of its own, and prints an
+ * EngineReport. All of it goes through the public API, except for responses in
+ * parts, which that does not give yet.
  *
  * Usage: run.ts < cases.json
  */
 import { Effect, Exit, Logger, Option, Result, Stream } from "effect"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { type EngineInput, type EngineReport, type Outcome, readResponse, type ResponseStream } from "../../../../test/conformance/outcome.ts"
+import { type Divided, type EngineInput, type EngineReport, type Json, type Outcome, readResponse, type ResponseStream } from "../../../../test/conformance/outcome.ts"
 import { makeRecorder } from "../../../../test/conformance/recorder.ts"
 import * as Gql from "../../src/index.ts"
+import { executeIncrementally } from "../../src/internal/incremental-execution.ts"
 import { declareSchema, OutsideSubset } from "./sdl.ts"
 
 const messages = (errors: ReadonlyArray<{ readonly message: string }>): string => errors.map(({ message }) => message).join("\n")
@@ -58,6 +60,25 @@ const runCase = Effect.fn(function*({ coordinate, document = "", id, operationNa
   const response = readResponse(id, result)
   const ran = recorder.take()
   const { calls } = ran
+  const decided = new Map<number, Set<boolean>>()
+  const payloads = yield* Stream.runCollect(executeIncrementally(compiled, { document, operationName, variables }, {
+    onDecided: (offset, isIgnored) => decided.set(offset, (decided.get(offset) ?? new Set()).add(isIgnored))
+  }))
+  const ranInParts = recorder.take()
+  const acted = [...decided].flatMap(([offset, answers]) => answers.has(true) ? [] : [offset])
+  const isMixed = [...decided.values()].some(({ size }) => size > 1)
+  const [only, ...others] = payloads
+  // When it ignores every directive, it has to do the same as `execute`.
+  if (acted.length === 0 && !isMixed && JSON.stringify([payloads, ranInParts]) !== JSON.stringify([[result], ran])) {
+    return yield* Effect.die(new Error(`${id} gave ${JSON.stringify([result, ran])} at once, but ${JSON.stringify([payloads, ranInParts])} when it may come in parts`))
+  }
+  const divided: Divided | undefined = only === undefined || (acted.length === 0 && !isMixed) ? undefined : {
+    phase: "execute",
+    ...(others.length === 0 && !("hasNext" in only) ? readResponse(id, only) : { errors: [], payloads: payloads as unknown as ReadonlyArray<Json> }),
+    ...ranInParts,
+    acted,
+    isMixed
+  }
   if (Result.isFailure(prepared)) {
     const { errors: refused, message, phase } = prepared.failure
     if (calls.length > 0 || "data" in result || JSON.stringify(refused) !== JSON.stringify(result.errors)) {
@@ -87,7 +108,7 @@ const runCase = Effect.fn(function*({ coordinate, document = "", id, operationNa
   }
   return Result.succeed<Outcome>(
     "data" in response
-      ? { ...response, phase: "execute", ...ran }
+      ? { ...response, phase: "execute", ...ran, ...(divided === undefined ? {} : { divided }) }
       : { ...response, phase: "request", reason: messages(result.errors ?? []), calls }
   )
 })

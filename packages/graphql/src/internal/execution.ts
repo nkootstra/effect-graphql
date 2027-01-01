@@ -1,4 +1,4 @@
-import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, identity, Option, Result, type Scope, Semaphore, Stream } from "effect"
+import { Array as Arr, Cause, Deferred, Duration, Effect, Exit, Fiber, identity, Option, Result, type Scope, Semaphore, Stream } from "effect"
 import type { CompiledSchema } from "../Schema.ts"
 import { decodeDefault, type InputBudget, describeProblem } from "./coercion.ts"
 import {
@@ -10,13 +10,14 @@ import {
   type Report
 } from "./definition.ts"
 import { extensionsOf, logField, toPublicError } from "./failure.ts"
+import { deliver, divideFields, type InitialResult, type LaterObject, type PartResult, type UpdateResult } from "./delivery.ts"
 import type { Check, Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, emptyRecord } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
 import { encodedAtOnce, leafPlaceOf } from "./scalars.ts"
 import { type Group, type ItemPlace, scanGroup } from "./scan.ts"
 import { observeOperation, type Outcome } from "./telemetry.ts"
-import { workOfError, workOfField, workOfLeaf } from "./work.ts"
+import { workOfError, workOfField, workOfLeaf, workOfPart } from "./work.ts"
 
 export type ResponseValue = null | string | number | boolean | ReadonlyArray<ResponseValue> | ResponseMap
 export interface ResponseMap {
@@ -53,6 +54,16 @@ export interface ExecutionOptions {
   readonly inputs: InputBudget
   /** How much work the operation may need, as `limits.work` counts it. */
   readonly work: number
+}
+
+/** Where a response in parts goes. */
+export interface PartsOptions {
+  /** Ends when the client has taken the result. */
+  readonly send: (result: ExecutionResult | InitialResult | UpdateResult) => Effect.Effect<void>
+  /** How long the whole response may take. */
+  readonly timeout: Duration.Duration
+  /** How much of that is left when the operation starts. */
+  readonly left: Duration.Duration
 }
 
 /**
@@ -203,6 +214,12 @@ const objectOf = (selected: ReadonlyArray<Selection>, values: ReadonlyArray<Resp
   return object
 }
 
+/** The errors that are at none of these places or below them. */
+const outside = (errors: ReadonlyArray<ResponseError>, places: ReadonlyArray<Position["path"]>): ReadonlyArray<ResponseError> => {
+  const known = new Set(places.map((place) => JSON.stringify(place)))
+  return errors.filter(({ path = [] }) => !path.some((_, index) => known.has(JSON.stringify(path.slice(0, index + 1)))))
+}
+
 /** Decodes the arguments of a selected field, or fails with what to tell the client about the first one that is wrong. */
 const decodeArguments = Effect.fnUntraced(function*<R>(schema: CompiledSchema<R>, field: FieldPlan<R>, selection: Selection, inputs: InputBudget): Effect.fn.Return<Readonly<Record<string, unknown>>, RequestError> {
   const { types } = schema[definition]
@@ -277,12 +294,22 @@ export const createSource = Effect.fnUntraced(function*<R>(
 export const execute = <R>(schema: CompiledSchema<R>, operation: Operation, options: ExecutionOptions): Effect.Effect<ExecutionResult, never, R> =>
   observeOperation({ name: options.name, type: operation.type }, Effect.scopedWith((scope) => run(schema, operation, options, scope)))
 
+/**
+ * Runs an operation that can have fields in later parts. Nothing of these
+ * starts before the client has the first result, and then they share the
+ * permits, the turns and the limit of work of the request.
+ */
+export const executeInParts = <R>(schema: CompiledSchema<R>, operation: Operation, options: ExecutionOptions, parts: PartsOptions): Effect.Effect<void, never, R> =>
+  observeOperation({ name: options.name, type: operation.type }, Effect.scopedWith((scope) =>
+    Effect.map(run(schema, operation, options, scope, parts), ([outcome]) => [outcome, undefined] as const)))
+
 const run = Effect.fnUntraced(function*<R>(
   schema: CompiledSchema<R>,
   operation: Operation,
   options: ExecutionOptions,
   /** Ends with the request. */
-  scope: Scope.Scope
+  scope: Scope.Scope,
+  parts?: PartsOptions
 ): Effect.fn.Return<readonly [Outcome, ExecutionResult], never, R> {
   const { types } = schema[definition]
   // One request cannot use the permits of another.
@@ -337,6 +364,14 @@ const run = Effect.fnUntraced(function*<R>(
   /** Completes values into one result, and records its errors. All that is outside of this belongs to the request, also the work that the errors count for. */
   const makeCompletion = () => {
     const errors: Array<ResponseError> = []
+    /** The objects that have more fields in a later part. One of them can still be lost, when a null replaces a value around it. */
+    const unfinished: Array<LaterObject> = []
+    /** Where a null stops a failure, also when another failure interrupts it before that. An error at or below one of these is not why a part fails. */
+    const nulls: Array<Position["path"]> = []
+    const catchInPart = (type: OutputDefinition<R>, completion: Effect.Effect<ResponseValue, Propagated, R>, position: Position) =>
+      catchAtNullable(type, type.kind === "NonNull" ? completion : Effect.onError(completion, () => Effect.sync(() => nulls.push(position.path))))
+    // Chosen once, so that other operations do not remember this.
+    const catchNull: typeof catchInPart = parts === undefined ? catchAtNullable : catchInPart
 
     const record = ({ path, selection }: Position, places?: ReadonlyArray<Location>) => (error: PublicError) => {
       const locations = places ?? selection.locations
@@ -393,7 +428,7 @@ const run = Effect.fnUntraced(function*<R>(
                   const itemPosition = { ...position, path: [...position.path, index], counted }
                   return read(() => readItem(index), itemPosition).pipe(
                     Effect.flatMap((item) => completeUncaught(type.item, item, itemPosition)),
-                    (completion) => catchAtNullable(type.item, completion)
+                    (completion) => catchNull(type.item, completion, itemPosition)
                   )
                 }, { concurrency: "unbounded" })
               const readAnew = (index: number): unknown => list[index]
@@ -466,16 +501,18 @@ const run = Effect.fnUntraced(function*<R>(
         onFailure: ({ locations, message }) => fail(position, message, locations),
         onSuccess: resolve
       })
-      return catchAtNullable(field.output, completion)
+      return catchNull(field.output, completion, position)
     }
 
     const afterCheck = <A>(check: Check, position: Position, next: () => Effect.Effect<A, Propagated, R>): Effect.Effect<A, Propagated, R> =>
       Effect.matchEffect(check, { onFailure: ({ location, message }) => fail(position, message, [location]), onSuccess: next })
 
-    const executeSelections = (
+    /** Runs these fields of an object, and gives an object with only them. */
+    const completeFields = (
       typeName: string,
       parent: unknown,
       position: Position,
+      selected: ReadonlyArray<Selection>,
       isSerial = false
     ): Effect.Effect<ResponseMap, Propagated, R> => {
       const type = types.get(typeName)
@@ -489,22 +526,44 @@ const run = Effect.fnUntraced(function*<R>(
         const { check } = selection
         if (check === undefined) return completeField(selection)
         const output = type?.kind === "Object" ? resolvedField(type, selection.field)?.output : undefined
-        const checked = afterCheck(check, { path: [...position.path, selection.responseKey], selection, parent: typeName }, () => completeField(selection))
+        const fieldPosition = { path: [...position.path, selection.responseKey], selection, parent: typeName }
+        const checked = afterCheck(check, fieldPosition, () => completeField(selection))
         // `__typename` has no declaration, and may not be null.
-        return output === undefined ? checked : catchAtNullable(output, checked)
+        return output === undefined ? checked : catchNull(output, checked, fieldPosition)
       }
-      const completeAll = (selected: ReadonlyArray<Selection>) =>
-        // Only fields that run at the same time get a fiber each from `Effect.forEach`.
-        Effect.map(isSerial ? Effect.forEach(selected, (selection) => inOwnFiber(complete(selection)))
-          : Effect.forEach(selected, complete, { concurrency: "unbounded" }), (values) => objectOf(selected, values))
+      // Only fields that run at the same time get a fiber each from `Effect.forEach`.
+      return Effect.map(isSerial ? Effect.forEach(selected, (selection) => inOwnFiber(complete(selection)))
+        : Effect.forEach(selected, complete, { concurrency: "unbounded" }), (values) => objectOf(selected, values))
+    }
+
+    /** Leaves out the fields that come later, and remembers the object for them. */
+    const completeFirst: typeof completeFields = (typeName, parent, position, selected, isSerial) => {
+      const { later, now } = divideFields(selected)
+      const completion = completeFields(typeName, parent, position, now, isSerial)
+      if (later.size === 0) return completion
+      return Effect.map(completion, (object) => {
+        unfinished.push({ typeName, value: parent, path: position.path, later })
+        return object
+      })
+    }
+    // Chosen once, so that other operations do not look at each object for it.
+    const completeSelected = parts === undefined ? completeFields : completeFirst
+
+    const executeSelections = (
+      typeName: string,
+      parent: unknown,
+      position: Position,
+      isSerial = false
+    ): Effect.Effect<ResponseMap, Propagated, R> => {
       const work = Effect.flatMap(select(typeName, position), (selected) => {
         const guard = selected[0]?.guard
-        return guard === undefined ? completeAll(selected) : afterCheck(guard, position, () => completeAll(selected.slice(1)))
+        return guard === undefined ? completeSelected(typeName, parent, position, selected, isSerial)
+          : afterCheck(guard, position, () => completeSelected(typeName, parent, position, selected.slice(1), isSerial))
       })
       return position.selection.using?.(typeName, work) ?? work
     }
 
-    return { errors, executeSelections }
+    return { completeFields, errors, executeSelections, nulls, unfinished }
   }
 
   // The fibers of nested values start inside each other, so none of them runs long enough for Effect to let others go first.
@@ -566,16 +625,47 @@ const run = Effect.fnUntraced(function*<R>(
       return selected
     })
 
-  const { errors, executeSelections } = makeCompletion()
-  const data = yield* catchPropagated(executeSelections(
+  const { errors, executeSelections, unfinished } = makeCompletion()
+  const first = catchPropagated(executeSelections(
     rootNames[operation.type],
     operation.event,
     { path: [], parent: "", selection: { responseKey: "", field: "", selections: () => operation.selections } },
     operation.type === "mutation"
   ), Effect.succeed(null))
-  if (isStopped()) {
-    const undone = operation.type === "mutation" ? ". What it wrote before that is not undone" : ""
-    return ["stopped", { errors: [...errors, { message: `The operation was stopped, because it needs more work than the limit of ${options.work}${undone}` }], data: null }]
+  const undone = operation.type === "mutation" ? ". What it wrote before that is not undone" : ""
+  const tooMuch = () => `The operation was stopped, because it needs more work than the limit of ${options.work}${undone}`
+  const firstResult = Effect.map(first, (data): readonly [Outcome, ExecutionResult] =>
+    isStopped() ? ["stopped", { errors: [...errors, { message: tooMuch() }], data: null }]
+      : errors.length === 0 ? ["success", { data }] : [data === null ? "failed" : "partial", { errors, data }])
+  if (parts === undefined) return yield* firstResult
+
+  /** Completes the fields of one part, which arrive together or not at all. */
+  const completePart = ({ path, typeName, value }: LaterObject, selected: ReadonlyArray<Selection>): Effect.Effect<PartResult, never, R> => {
+    const completion = makeCompletion()
+    // The object counted its fields for the limit of work, but they run in this turn.
+    const fields = Effect.andThen(
+      takeTurn(path.length, selected.length),
+      completion.completeFields(typeName, value, { path, parent: "", selection: { responseKey: "", field: "" } }, selected)
+    )
+    return Effect.map(catchPropagated(fields, Effect.succeed(null)), (data) => ({
+      data,
+      errors: data === null ? outside(completion.errors, completion.nulls) : completion.errors,
+      unfinished: completion.unfinished
+    }))
   }
-  return errors.length === 0 ? ["success", { data }] : [data === null ? "failed" : "partial", { errors, data }]
+  return yield* deliver({
+    send: parts.send,
+    left: parts.left,
+    first: firstResult,
+    unfinished,
+    complete: completePart,
+    concurrency: options.concurrency,
+    scope,
+    stoppedByTime: `The operation was stopped, because it took longer than ${Duration.format(parts.timeout)}${undone}`,
+    /** Counts the work of saying that a part will come, and gives the message when the request has needed too much. */
+    findStopped: (label, path) => {
+      if (path !== undefined) left -= workOfPart(label, path)
+      return isStopped() ? tooMuch() : undefined
+    }
+  })
 })

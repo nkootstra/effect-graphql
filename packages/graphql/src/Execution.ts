@@ -1,6 +1,6 @@
 import { Effect, identity, Predicate, Result, Schema } from "effect"
 import { definition, settings } from "./internal/definition.ts"
-import { execute as run, type ExecutionResult, type RequestError } from "./internal/execution.ts"
+import { execute as run, executeInParts, type ExecutionResult, type PartsOptions, type RequestError } from "./internal/execution.ts"
 import { quote } from "./internal/fragments.ts"
 import type { DocumentNode, OperationNode } from "./internal/language/ast.ts"
 import { parseDocument } from "./internal/language/parser.ts"
@@ -9,7 +9,7 @@ import type { Location, Operation } from "./internal/operation.ts"
 import type { InputBudget } from "./internal/coercion.ts"
 import type { VariableValue, VariableValues } from "./internal/literal.ts"
 import { copyJson } from "./internal/scalars.ts"
-import { decodeVariables, type OperationPlan, planOperation } from "./internal/plan.ts"
+import { decodeVariables, type OnDecided, type OperationPlan, planOperation } from "./internal/plan.ts"
 import { countRefused } from "./internal/telemetry.ts"
 import { validate, validateLiterals } from "./internal/validation.ts"
 import type { CompiledSchema } from "./Schema.ts"
@@ -179,7 +179,7 @@ export const bind = Effect.fnUntraced(function*<R>(
   schema: CompiledSchema<R>,
   operation: PreparedOperation,
   variables: Variables | null | undefined
-): Effect.fn.Return<Checked<() => BoundOperation>> {
+): Effect.fn.Return<Checked<(inParts?: { readonly onDecided?: OnDecided | undefined }) => BoundOperation>> {
   const plan = operation[definition]
   if (plan.schema !== schema) return yield* Effect.die(new Error("The operation was prepared for another schema"))
 
@@ -206,18 +206,35 @@ export const bind = Effect.fnUntraced(function*<R>(
     return Result.fail([{ message, locations: [plan.locate(plan.offset)] }])
   }
   const shared = freezeValues(values)
-  return Result.succeed(() => {
+  return Result.succeed((inParts) => {
     // Each run has the values that decoding left.
     const inputs = { ...budget }
-    return { type: plan.type, name: plan.name, selections: plan.bind(shared, inputs), inputs }
+    const selections = inParts && plan.bindParts(shared, inputs, limits.selections, inParts.onDecided)
+    return { type: plan.type, name: plan.name, selections: selections ?? plan.bind(shared, inputs), inputs }
   })
 })
 
-/** Runs an operation that is checked, for an event when it is a subscription. */
-export const runBound = <R>(schema: CompiledSchema<R>, operation: BoundOperation): Effect.Effect<ExecutionResult, never, R> => {
+const optionsOf = <R>(schema: CompiledSchema<R>, { inputs, name }: BoundOperation) => {
   const { concurrency, limits } = schema[settings]
-  return run(schema, operation, { concurrency, inputs: operation.inputs, name: operation.name, work: limits.work })
+  return { concurrency, inputs, name, work: limits.work }
 }
+
+/** Runs an operation that is checked, for an event when it is a subscription. */
+export const runBound = <R>(schema: CompiledSchema<R>, operation: BoundOperation): Effect.Effect<ExecutionResult, never, R> =>
+  run(schema, operation, optionsOf(schema, operation))
+
+/** Checks a query or a mutation as `admit` does. What it gives runs it, and sends the parts that come later. */
+export const bindInParts = Effect.fnUntraced(function*<R>(
+  schema: CompiledSchema<unknown, R>,
+  operation: PreparedOperation,
+  variables: Variables | null | undefined,
+  onDecided: OnDecided | undefined
+): Effect.fn.Return<Checked<(parts: PartsOptions) => Effect.Effect<void, never, R>>> {
+  return Result.map(yield* bind(schema, operation, variables), (makeOperation) => (parts) => {
+    const bound = makeOperation({ onDecided })
+    return executeInParts(schema as CompiledSchema<R>, bound, optionsOf(schema, bound), parts)
+  })
+})
 
 /**
  * Checks everything about a query or a mutation. No resolver runs before the
