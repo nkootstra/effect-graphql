@@ -36,6 +36,7 @@ export type {
   ResponseValue,
   Variables
 } from "./Execution.ts"
+export { defer, stream } from "./Incremental.ts"
 export { loader } from "./Loader.ts"
 export type { LoaderOptions } from "./Loader.ts"
 export { compile, InvalidSchemaError, schema, toSDL } from "./Schema.ts"

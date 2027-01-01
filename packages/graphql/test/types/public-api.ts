@@ -779,6 +779,11 @@ Gql.signature({ ...described, ...old, output: Gql.Int })
 Gql.enum("E", { A: 1 }, { description: "Text", appliedDirectives: [Gql.apply(Cached)], values: { A: old } })
 Gql.scalar("S", { codec: Schema.String, description: "Text", specifiedBy: "https://example.com" })
 Gql.schema({ query: {}, description: "Text", directives: [Owner, Cached] })
+is<Gql.DirectiveType<"FRAGMENT_SPREAD" | "INLINE_FRAGMENT">>()(Gql.defer, true)
+is<Gql.DirectiveType<"FIELD">>()(Gql.stream, true)
+Gql.schema({ query: {}, directives: [Gql.defer, Gql.stream, Owner] })
+// @ts-expect-error The directive is for documents, and not for a part of the schema.
+Gql.object("A", User, { id: Gql.property("id", Gql.ID) }, { appliedDirectives: [Gql.apply(Gql.defer)] })
 // @ts-expect-error The directive is not for an interface.
 Gql.interface("I", { a: Gql.signature({ output: Gql.Int }) }, { appliedDirectives: [owned] })
 // @ts-expect-error The directive is not for a union.

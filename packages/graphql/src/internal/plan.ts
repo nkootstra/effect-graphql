@@ -2,6 +2,7 @@ import { Array as Arr, Effect, identity } from "effect"
 import { Bound, decodeArgument, decodeVariable, type InputBudget, describeProblem, type InputContext, trusted, Written } from "./coercion.ts"
 import type { InputDefinition } from "./definition.ts"
 import { fieldsOf, type Fragments } from "./fragments.ts"
+import { findActive, hasIncremental, isIncremental } from "./incremental.ts"
 import type { ArgumentNode, DirectiveNode, FieldNode, FragmentNode, NameNode, OperationNode, SelectionNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
 import type { Problem } from "./language/source.ts"
 import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
@@ -32,6 +33,8 @@ export interface OperationPlan extends Pick<Operation, "type"> {
   readonly offset: number
   /** Estimates the work of the operation with these variables, if each list has as many items as the schema expects. */
   readonly estimate: (values: VariableValues, listSize: number) => number
+  /** Finds a directive in a subscription that asks with these variables for a part of an event to come later. */
+  readonly findPostponed: (values: VariableValues) => DirectiveNode | undefined
 }
 
 /** Expects an operation without violations. */
@@ -60,8 +63,11 @@ export const planOperation = <R>(
     if (root?.kind !== "Object" || (isFixed && estimated !== undefined)) return estimated ?? 0
     return estimated = estimateWork(operation.selectionSet, root, { fragments, listSize, types, reads: (selection) => isRead(selection, values, () => {}) })
   }
+  const canPostpone = operation.type === "subscription" && [operation, ...fragments.values()].some(({ selectionSet }) => hasIncremental(selectionSet))
+  const findPostponed = (values: VariableValues) =>
+    canPostpone ? findActive(operation.selectionSet, fragments, (selection) => isRead(selection, values, () => {}), (name) => values.get(name)?.decoded) : undefined
   const { offset, type } = operation
-  return { name: operation.name?.text, type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget), offset, estimate }
+  return { name: operation.name?.text, type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget), offset, estimate, findPostponed }
 }
 
 /** Whether a variable decides about a selection or one below it. */
@@ -99,7 +105,7 @@ const directivesOf = (node: Directed): Directives => {
     name === "skip" || name === "include" ? args.map(({ value }) => ({ name, value })) : [])
     // What `@skip` leaves out has no other condition.
     .toSorted((one, other) => Number(one.name === "include") - Number(other.name === "include"))
-  const open = directives.filter(({ arguments: args, name }) => name !== "skip" && name !== "include" && args.some(({ value }) => hasVariable(value)))
+  const open = directives.filter((directive) => directive.name !== "skip" && directive.name !== "include" && !isIncremental(directive) && directive.arguments.some(({ value }) => hasVariable(value)))
   const read = { conditions, open }
   directed.set(node, read)
   return read

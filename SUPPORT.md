@@ -55,7 +55,8 @@ The lowest supported version of Effect only goes up in a minor version of the li
 
 ## Known gaps
 
-- Subscriptions over WebSocket are not supported, and neither is the single connection mode of server-sent events. `@defer` and `@stream` do not exist.
+- Subscriptions over WebSocket are not supported, and neither is the single connection mode of server-sent events.
+- No response comes in parts. After 0.1.0-beta.0, a schema can list the directives `@defer` and `@stream`, which are experimental and come from [a proposal](https://github.com/graphql/graphql-spec/pull/1110) that is not in the specification. The library then checks how a document uses them and gives [one complete response](packages/graphql/README.md#defer-and-stream), as the proposal allows. They can change in a minor version, and the table above does not count them.
 - There is no limit on the number of requests or open subscriptions of a client. Put one in front of the route.
 - The library has no transactions and no authentication. The README shows where yours belong.
 - The span that Effect makes for each HTTP request has the whole URL, and so the document and the variables of a `GET`, until you [hide these](packages/graphql/README.md#observe-requests).

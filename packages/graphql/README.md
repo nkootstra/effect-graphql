@@ -111,12 +111,13 @@ To answer requests of clients, [serve it over HTTP](#serve-it-over-http). The re
 
 | Supported | Not supported yet |
 |---|---|
-| Queries and mutations with names, more than one operation in a document, aliases | `@defer` and `@stream` |
+| Queries and mutations with names, more than one operation in a document, aliases | Responses in parts |
 | [Subscriptions](#subscriptions), after 0.1.0-beta.0, in your own process or as server-sent events | Subscriptions over WebSocket |
 | Arguments with literals, lists, input objects and variables, and defaults of all of these | |
 | Objects, interfaces, unions, lists, enums, the five built-in scalars and your own | |
 | Merging of fields with the same response key, fragments, and `__typename` | |
 | `@skip`, `@include`, and directives of your own | |
+| [`@defer` and `@stream`](#defer-and-stream), experimental and after 0.1.0-beta.0, which change nothing in the response yet | |
 | Introspection with `__schema` and `__type` | |
 
 The whole document is checked before anything runs.
@@ -899,6 +900,24 @@ const user = Gql.field({
   - On a subscription or its root field, the subscription does not start.
   - What `@skip` or `@include` leaves out is not checked.
 - A directive that you apply to a part of your schema is only a note for people and tools. `@owner` above stops nobody, and neither would an `@auth`. [Check in the resolver](#authorization) what a user may see.
+
+### `@defer` and `@stream`
+
+**These are experimental, and exist after 0.1.0-beta.0.** They come from [a proposal](https://github.com/graphql/graphql-spec/pull/1110) that is not in the GraphQL specification yet. They can change in a minor version when the proposal does.
+
+With them, a client says which fields of a fragment or items of a list may come later than the rest. **The library does not send anything later yet.** It accepts the directives, checks how they are used, and gives one complete response. The proposal allows that, so clients have to accept it. So for now they only let your server take documents that are written for servers that do send parts.
+
+They are off until your schema lists them, and it can list one without the other:
+
+```ts
+const api = Gql.schema({ query, directives: [Gql.defer, Gql.stream] })
+```
+
+Introspection and `toSDL` then have them too. Without that, a document that uses one is not valid. No directive of your own can have the name `defer` or `stream`.
+
+- A document is also not valid when it uses one at the root of a mutation or a subscription, `@stream` on a field that is not a list, a label twice, or a variable as a label. Neither is one that selects a field with `@stream` and another one with the same key.
+- A subscription can only have them with an argument `if` that is `false`, because each event has one response. With a variable that is something else, the subscription does not start, also when no event would reach the directive. What `@skip` or `@include` leaves out does not count.
+- The library reads the arguments `if` and `initialCount` nowhere else, so a value such as `-1` or a variable that is `null` is no error yet.
 
 ### Introspection
 

@@ -1,7 +1,7 @@
 import { Effect, Formatter, String as Text } from "effect"
 import { encodeInput, fieldsOf, limitProblems, typeName } from "./coercion.ts"
 import { findDefaultCycles, findUnbuildable } from "./input-cycles.ts"
-import { builtInDirectives, findDirectiveCycles, locations } from "./directives.ts"
+import { builtInDirectives, findDirectiveCycles, incrementalDirectives, locations } from "./directives.ts"
 import { checkInterfaces } from "./interfaces.ts"
 import {
   type Annotations,
@@ -376,10 +376,12 @@ export const makeRegistry = Effect.fnUntraced(function*<R>({ annotations, direct
     else report(`directives[${index}]`, "is not a directive")
   }
   const directivePlans = new Map<string, DirectivePlan>()
-  const readDirective = Effect.fnUntraced(function*({ name, read: readOptions }: DirectiveDefinition) {
+  const readDirective = Effect.fnUntraced(function*(directive: DirectiveDefinition) {
+    const { name, read: readOptions } = directive
     const path = `@${name}`
     checkName(path, name)
     if (builtInDirectives.has(name)) report(path, "has the name of a built-in directive")
+    if (incrementalDirectives.has(name) && incrementalDirectives.get(name) !== directive) report(path, `has the name of a directive of the GraphQL proposal for incremental delivery, which is "Gql.${name}"`)
     const read = yield* Effect.sync(readOptions).pipe(
       Effect.catchDefect((defect) => {
         report(path, `its options cannot be read: ${Formatter.format(defect)}`)
