@@ -1,19 +1,21 @@
 /*
  * Completes a group of up to 50 items of a list in one step, instead of with an effect for each item and property.
- * A client may not see which of the two was used. These rules are for that, and they are in three places:
+ * A client may not see which of the two was used. These rules are for that, and they are in four places:
  *
  * - `propertiesOf` in plan.ts, once for each selection of an object type: every selection is `__typename` or a
  *   `Gql.property` whose type is a built-in scalar. A field with a resolver of its own is not, and neither is a plan
  *   that several types share.
+ * - `leafPlaceOf` and `isBuiltIn` in scalars.ts: what a built-in scalar is. Its valid value is what was read, so the
+ *   values of an item that were complete already can be read again from there. An enum has a name for its value instead.
  * - `itemPlaceOf` in execution.ts, for each list: the items are a built-in scalar or such an object with fewer than
  *   50 selections, and neither they nor their properties start on a new stack, which happens in a later turn.
  * - `whenFree` in execution.ts, for each group of objects: a permit is free and no resolver waits for one. Reading a
  *   property needs a permit too, so a group may not go before a resolver that came first.
  *
  * Everything else is completed one by one: also what is left of a group from the first item with a value that is wrong
- * or over the limit, without reading again what was read of that item. The contract tests hold only some of these
- * rules. So after a change here, of a rule, or of the turns in execution.ts (`takeTurn`, `release`), compare with the
- * build before it: see compare-behavior in CONTRIBUTING.md.
+ * or over the limit, without reading again what was read of that item. The contract tests do not hold all of these
+ * rules, such as the one about a new stack. So after a change here, of a rule, or of the turns in execution.ts
+ * (`takeTurn`, `release`), compare with the build before it: see compare-behavior in CONTRIBUTING.md.
  */
 import type { PropertyPlan } from "./operation.ts"
 import { emptyRecord } from "./record.ts"
