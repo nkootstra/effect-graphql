@@ -172,7 +172,9 @@ Set `listSize` to what your lists usually have at most, and `work` to what your 
 
 **A query of less than 1,000 characters can start almost 100,000 resolvers.** A field with a resolver costs as much `work` as a property, so 98 aliases of one such field below a list of 1,000 objects fit in the default. Set `listSize` to what your lists really have, which refuses such a query before it runs, and read from your backend with a [loader](#batching), which asks once for each key.
 
-The limits do not cover what your resolvers do, or the size of the variables before `execute` gets them. Limit the size of a request before you read it. Resolvers that use the same variable can get the same object, so do not change it.
+The limits do not cover what your resolvers do, or the size of the variables before `execute` gets them. Limit the size of a request before you read it.
+
+**Do not change a variable: copy it first.** All fields that use the same variable get the same value, so its arrays and plain objects are frozen. A resolver that changes one fails with a `TypeError`, which the client sees as a masked error. The `literal` function of a scalar also gets frozen variables. Code that is not in strict mode gets no error when it sets a property, and nothing changes then. Use `ids.toSorted()` instead of `ids.sort()`, and `{ ...filter, ids }` instead of a new value for `filter.ids`. An instance of a class that a codec made is not frozen, so do not change it. In 0.1.0-beta.0 nothing of a variable is frozen, and a change reaches the other fields.
 
 A request gives others a turn while it runs, and stops at an interruption, so a deadline with `Effect.timeout` works. That happens between two fields: not inside a resolver that is synchronous, and not while the arguments of one field are read, with the [codecs](#enums-and-your-own-scalars) of your scalars. A large request is therefore not synchronous, also when all its resolvers are: `Effect.runSync` works for small ones only. Lists of an interface or a union cost the most, because selections for one of the types make the library plan again for each combination of types. A request keeps at most 50,000 selections of these plans, or one that is larger, drops the oldest and plans them again when it needs them. The objects that are not finished use at most as many at each depth. Others wait, so such a query can run fewer resolvers at once than `concurrency` allows.
 
@@ -623,7 +625,7 @@ const program = Effect.gen(function*() {
 - **A failure** is the response for a client whose subscription does not start: the document is not valid, a variable does not fit, or the source cannot be created.
 - **A success** is a stream with one result for each event. Nothing of the source is missed in between, because it exists before `subscribe` returns.
 
-Each event runs as an operation of its own, with its own limits, errors and services. The variables are decoded once, when the subscription starts. All events share them, so their arrays and plain objects are frozen: copy one before you change it, such as with `toSorted` instead of `sort`. An instance of a class that a codec made is not frozen, so do not change it. An error in a resolver is in the result of that event, with `data` as for a query, and the next event still comes.
+Each event runs as an operation of its own, with its own limits, errors and services. The variables are decoded once, when the subscription starts. All events share them, so [copy one before you change it](#work). An error in a resolver is in the result of that event, with `data` as for a query, and the next event still comes.
 
 | How it ends | What the stream does | What clients may learn |
 |---|---|---|
@@ -883,7 +885,7 @@ const find = Gql.field({
 - The fields of an input object work like arguments: optional without `nonNull`, and always present with a default.
 - A client gives exactly one field of a `oneOf`, and it cannot be `null`. Its fields have no `nonNull` and no default.
 - An input object can refer to itself. Pass the fields as a function and annotate the constant with `Gql.InputObjectType<Value>`. `compile` refuses types without a finite value and defaults that contain themselves.
-- A resolver should not change its arguments: equal parts of one default can be the same object.
+- A resolver should not change its arguments: equal parts of one default can be the same object, and [variables are frozen](#work).
 
 ### Descriptions, deprecation and directives
 

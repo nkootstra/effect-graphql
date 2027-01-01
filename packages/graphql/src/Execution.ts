@@ -1,4 +1,4 @@
-import { Effect, identity, Result, Schema } from "effect"
+import { Effect, identity, Predicate, Result, Schema } from "effect"
 import { definition, settings } from "./internal/definition.ts"
 import { execute as run, type ExecutionResult, type RequestError } from "./internal/execution.ts"
 import { quote } from "./internal/fragments.ts"
@@ -7,7 +7,8 @@ import { parseDocument } from "./internal/language/parser.ts"
 import { makeLocator } from "./internal/language/source.ts"
 import type { Location, Operation } from "./internal/operation.ts"
 import type { InputBudget } from "./internal/coercion.ts"
-import type { VariableValues } from "./internal/literal.ts"
+import type { VariableValue, VariableValues } from "./internal/literal.ts"
+import { copyJson } from "./internal/scalars.ts"
 import { decodeVariables, type OperationPlan, planOperation } from "./internal/plan.ts"
 import { countRefused } from "./internal/telemetry.ts"
 import { validate, validateLiterals } from "./internal/validation.ts"
@@ -133,14 +134,51 @@ export const refuseType = Effect.fnUntraced(function*(operation: PreparedOperati
 })
 
 /**
- * Decodes the variables of an operation and estimates its work. What it gives makes the operation for a run.
- * All runs share the variables, so the caller of more than one gives a `share` that makes that safe.
+ * Gives a copy that nobody can change, and makes it when something asks for it the first time. It leaves alone what is
+ * not JSON, such as an instance of a class that a codec made.
  */
+const freezer = (value: unknown): () => unknown => {
+  let copy: { readonly value: unknown } | undefined
+  return () => (copy ??= { value: Predicate.isObjectOrArray(value) ? copyJson(value, identity, true) : value }).value
+}
+
+/**
+ * The variables are decoded once, and each field and each event that uses one gets the same value. A resolver that
+ * changes it may not change it for the others. A copy for each would cost as much as the value is large, for a request
+ * that the client sent once. So they share one that is frozen.
+ */
+const freezeValue = ({ decoded, size, source }: VariableValue): VariableValue => {
+  const [readDecoded, readSource] = [freezer(decoded), freezer(source.kind === "Variable" ? source.value : undefined)]
+  return {
+    get decoded() {
+      return readDecoded()
+    },
+    size,
+    source: source.kind !== "Variable" ? source : {
+      ...source,
+      get value() {
+        return readSource()
+      }
+    }
+  }
+}
+
+const hasParts = ({ decoded, source }: VariableValue) =>
+  Predicate.isObjectOrArray(decoded) || (source.kind === "Variable" && Predicate.isObjectOrArray(source.value))
+
+/** Most requests only have texts and numbers, or nothing. Nobody can change those, so they need no copy. */
+const freezeValues = (values: VariableValues): VariableValues => {
+  for (const value of values.values()) {
+    if (hasParts(value)) return new Map(Array.from(values, ([name, each]) => [name, freezeValue(each)]))
+  }
+  return values
+}
+
+/** Decodes the variables of an operation and estimates its work. What it gives makes the operation for a run. */
 export const bind = Effect.fnUntraced(function*<R>(
   schema: CompiledSchema<R>,
   operation: PreparedOperation,
-  variables: Variables | null | undefined,
-  share: (values: VariableValues) => VariableValues = identity
+  variables: Variables | null | undefined
 ): Effect.fn.Return<Checked<() => BoundOperation>> {
   const plan = operation[definition]
   if (plan.schema !== schema) return yield* Effect.die(new Error("The operation was prepared for another schema"))
@@ -167,7 +205,7 @@ export const bind = Effect.fnUntraced(function*<R>(
     const message = `The operation can need more work than the limit of ${limits.work}, if each list has ${limits.listSize} items`
     return Result.fail([{ message, locations: [plan.locate(plan.offset)] }])
   }
-  const shared = share(values)
+  const shared = freezeValues(values)
   return Result.succeed(() => {
     // Each run has the values that decoding left.
     const inputs = { ...budget }
