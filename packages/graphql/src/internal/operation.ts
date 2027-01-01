@@ -1,6 +1,6 @@
 import type { Effect } from "effect"
 import type { InputProblem } from "./coercion.ts"
-import type { OperationType } from "./language/ast.ts"
+import type { DirectiveNode, OperationType } from "./language/ast.ts"
 import type { LeafPlace } from "./scalars.ts"
 
 /** Where a selection starts in the document, counted from 1. */
@@ -34,11 +34,21 @@ export interface PropertyPlan extends SelectedProperties {
   readonly use: () => void
 }
 
-/** Fields of an object that come after the rest of it, because of one `@defer`. */
-export interface Part {
+/** One use of `@defer` in the plan of a request. */
+export interface DeferUse {
+  /** Another one for each use in a request. */
+  readonly number: number
+  readonly directive: DirectiveNode
   readonly label?: string
-  /** The part that has to arrive before this one is announced. */
-  readonly around?: Part
+  /** How many fields are around the object that it is for. */
+  readonly depth: number
+  /** The use that has to arrive before this one is announced. */
+  readonly around?: DeferUse
+}
+
+/** Fields of an object that come after the rest of it, and that the same uses of `@defer` select. */
+export interface Part {
+  readonly uses: ReadonlyArray<DeferUse>
 }
 
 /**

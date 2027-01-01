@@ -109,8 +109,11 @@ describe("generated cases with parts", () => {
   })
 
   it("are divided by the library as by GraphQL.js, when both act on the same directives", () => {
-    const comparable = dividedByLibrary().filter(({ divided }) => !divided.isMixed)
-    expect(comparable.length).toBeGreaterThan(150)
+    const comparable = dividedByLibrary()
+    const payloads = comparable.flatMap(({ divided }) => divided.payloads === undefined ? [] : [JSON.stringify(divided.payloads)])
+    expect(payloads.length).toBeGreaterThan(150)
+    // Fields deeper than the place of their part.
+    expect(payloads.filter((one) => one.includes(`"subPath"`)).length).toBeGreaterThan(10)
     const reference = runReference(comparable.map(({ divided: { acted }, input }) => ({ ...input, acted }))).outcomes
     const found = comparable.flatMap(({ divided, input: { document, id, variables } }) => {
       const [ours, theirs] = [divided.payloads, reference[id]?.payloads]
@@ -168,7 +171,8 @@ describe("harness only: the payloads of one response", () => {
       merged: {
         data: { user: { id: "1", name: "Ada", friends: [{ name: "Bo" }, { name: "Cy", id: "3" }] } },
         errors: [],
-        parts: [{ kind: "defer", path: ["user"], label: "more" }, { kind: "stream", path: ["user", "friends"], first: 1 }, { kind: "defer", path: ["user", "friends", 1] }]
+        parts: [{ kind: "defer", path: ["user"], label: "more" }, { kind: "stream", path: ["user", "friends"], first: 1 }, { kind: "defer", path: ["user", "friends", 1] }],
+        start: { user: { id: "1", friends: [{ name: "Bo" }] } }
       },
       problems: []
     })
@@ -183,7 +187,7 @@ describe("harness only: the payloads of one response", () => {
       { completed: [{ id: "y" }], hasNext: false }
     ]
     expect(mergePayloads("one", payloads)).toEqual({
-      merged: { data: { a: { b: {}, c: [1] } }, errors: [], parts: [{ kind: "defer", path: [] }, { kind: "stream", path: ["a", "c"], first: 0 }] },
+      merged: { data: { a: { b: {}, c: [1] } }, errors: [], parts: [{ kind: "defer", path: [] }, { kind: "stream", path: ["a", "c"], first: 0 }], start: { a: { b: {} } } },
       problems: []
     })
   })
@@ -428,6 +432,28 @@ describe("harness only: two engines divide the same response", () => {
     expect(partDifferences(reference, reference)).toEqual([])
     for (const label of ["l", "d"]) expect(partDifferences(received([`"label":"${label}"`, `"label":"x"`]), reference)).toHaveLength(1)
     expect(partDifferences(received([`"list":[1,2]`, `"list":[1]`], [`"items":[3]`, `"items":[2,3]`]), reference)).toEqual([`parts: ["list"] has 1 first items instead of 2`])
+  })
+
+  it("with a part that needed nothing of its own, but not with one that brought something", () => {
+    const [first, last] = [{ data: {}, pending: [{ id: "0", path: [] }], hasNext: true }, { incremental: [{ id: "0", data: { a: 1 } }], completed: [{ id: "0" }], hasNext: false }]
+    const second = { id: "1", path: [] }
+    const one = mergePayloads("one", [first, last]).merged
+    const more = mergePayloads("one", [{ ...first, pending: [...first.pending, second] }, { ...last, completed: [...last.completed, { id: "1" }] }])
+    expect(more.problems).toEqual([])
+    expect(partDifferences(one, more.merged)).toEqual([])
+    expect(partDifferences(more.merged, one)).toEqual([])
+    const both = mergePayloads("one", [{ ...first, pending: [...first.pending, second] }, { incremental: [...last.incremental, { id: "1", data: { b: 2 } }], completed: [...last.completed, { id: "1" }], hasNext: false }]).merged
+    expect(partDifferences(one, both)).toHaveLength(1)
+    expect(partDifferences(both, one)).toHaveLength(1)
+  })
+
+  it("but not when a field comes at once in only one of them, also inside the items that both have first", () => {
+    const part = [{ kind: "defer", path: [] }] as const
+    const one: Merged = { ...merged([{ a: 1, b: { c: 2 } }], part), start: { list: [{ a: 1, b: {} }] } }
+    expect(partDifferences(one, { ...one, start: { list: [{ a: 1, b: {} }, {}] } })).toEqual([])
+    expect(partDifferences({ ...one, start: { list: [{ a: 1, b: { c: 2 } }] } }, one)).toEqual([`start: ["list",0,"b","c"] comes at once`])
+    expect(partDifferences({ ...one, start: { list: [{ b: {} }] } }, one)).toEqual([`start: ["list",0,"a"] comes later`])
+    expect(partDifferences({ ...one, start: { list: null } }, one)).toEqual([`start: ["list"] is null instead of [{"a":1,"b":{}}]`])
   })
 
   it("but not with other parts in the items of a stream that arrived", () => {

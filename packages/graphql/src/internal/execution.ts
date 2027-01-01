@@ -540,7 +540,7 @@ const run = Effect.fnUntraced(function*<R>(
     const completeFirst: typeof completeFields = (typeName, parent, position, selected, isSerial) => {
       const { later, now } = divideFields(selected)
       const completion = completeFields(typeName, parent, position, now, isSerial)
-      if (later.size === 0) return completion
+      if (later.length === 0) return completion
       return Effect.map(completion, (object) => {
         unfinished.push({ typeName, value: parent, path: position.path, later })
         return object
@@ -662,10 +662,9 @@ const run = Effect.fnUntraced(function*<R>(
     concurrency: options.concurrency,
     scope,
     stoppedByTime: `The operation was stopped, because it took longer than ${Duration.format(parts.timeout)}${undone}`,
-    /** Counts the work of saying that a part will come, and gives the message when the request has needed too much. */
-    findStopped: (label, path) => {
-      if (path !== undefined) left -= workOfPart(label, path)
-      return isStopped() ? tooMuch() : undefined
+    findStopped: () => isStopped() ? tooMuch() : undefined,
+    countPart: (label, path) => {
+      left -= workOfPart(label, path)
     }
   })
 })

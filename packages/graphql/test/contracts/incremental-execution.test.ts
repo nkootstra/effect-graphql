@@ -3,7 +3,7 @@ import { Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Metric, Request,
 import { TestClock } from "effect/testing"
 import * as Gql from "../../src/index.ts"
 import { parseDocument } from "../../src/internal/language/parser.ts"
-import { divide } from "../../src/internal/parts.ts"
+import { divide, makeDeferUses } from "../../src/internal/parts.ts"
 import { executeIncrementally, type IncrementalOptions } from "../../src/internal/incremental-execution.ts"
 
 const turns = Effect.repeat(Effect.yieldNow, { times: 200 })
@@ -32,20 +32,22 @@ const makeApi = (options: Gql.CompileOptions = {}, size = 3) => {
       })))
     ) })
   const fails = { errors: () => ({ message: "It failed" }), resolve: () => Effect.fail("broken") }
+  const Bot = Gql.object("Bot", Schema.Struct({ serial: Schema.String }), { serial: Gql.property("serial", Gql.String) })
   const User: Gql.ObjectType<{ readonly id: string; readonly name: string }, never, "User"> = Gql.object("User", Schema.Struct({ id: Schema.String, name: Schema.String }), () => ({
     id: Gql.property("id", Gql.nonNull(Gql.ID)),
     name: Gql.property("name", Gql.String),
     waits,
     friend: Gql.field({ output: User, resolve: () => Effect.as(note("friend"), { id: "2", name: "Bo" }) }),
+    member: Gql.field({ output: Gql.union("Self", [User]), resolve: (value) => Effect.succeed(Gql.as(User, value)) }),
     fails: Gql.field({ output: Gql.String, ...fails }),
     failsAll: Gql.field({ output: Gql.nonNull(Gql.String), ...fails })
   }))
-  const Bot = Gql.object("Bot", Schema.Struct({ serial: Schema.String }), { serial: Gql.property("serial", Gql.String) })
   const Member = Gql.union("Member", [User, Bot])
   const members = Gql.field({ output: Gql.list(Member), resolve: () => Effect.succeed([Gql.as(User, { id: "1", name: "Ann" }), Gql.as(Bot, { serial: "b" })]) })
   const user = Gql.field({ output: User, resolve: () => Effect.as(note("user"), { id: "1", name: "Ann" }) })
   const users = Gql.field({ output: Gql.list(User), resolve: () => Effect.succeed(Array.from({ length: size }, (_, index) => ({ id: `${index}`, name: `n${index}` }))) })
-  const schema = Gql.schema({ query: { user, users, members }, mutation: { user, last: Gql.field({ output: Gql.String, resolve: () => Effect.as(note("last"), "last") }) }, subscription: { ticks: Gql.subscription({ output: User, subscribe: () => Effect.as(note("source"), Stream.empty), resolve: Effect.succeed }) }, directives: [Gql.defer, Gql.stream] })
+  const pairs = Gql.field({ output: Gql.list(Gql.list(User)), resolve: () => Effect.succeed([["a", "b"], ["c"]].map((ids) => ids.map((id) => ({ id, name: id.toUpperCase() })))) })
+  const schema = Gql.schema({ query: { user, users, pairs, members }, mutation: { user, last: Gql.field({ output: Gql.String, resolve: () => Effect.as(note("last"), "last") }) }, subscription: { ticks: Gql.subscription({ output: User, subscribe: () => Effect.as(note("source"), Stream.empty), resolve: Effect.succeed }) }, directives: [Gql.defer, Gql.stream] })
   const stream = <Services = never, E = never, Needs = never>(document: string, more: IncrementalOptions<Services, E, Needs> & { readonly variables?: Gql.Variables } = {}) =>
     Stream.unwrap(Effect.map(Gql.compile(schema, options), (compiled) => executeIncrementally(compiled, { document, variables: more.variables }, more)))
   return { events, note, state, stream, open: Deferred.succeed(gate, undefined), run: (document: string, variables: Gql.Variables = {}) => Stream.runCollect(stream(document, { variables })) }
@@ -54,7 +56,32 @@ const makeApi = (options: Gql.CompileOptions = {}, size = 3) => {
 const error = (...path: ReadonlyArray<string>) => expect.objectContaining({ message: "It failed", path }) as unknown
 const tooMuch = (limit: number) => `The operation was stopped, because it needs more work than the limit of ${limit}`
 
+/** Two parts can use H, which has a part inside a field that they then share. */
+const nested = `fragment H on User { friend { ...G @defer(label: "g") } } fragment G on User { name }`
+
+/** Divides the fields at the root of a document, and gives how to divide what is below one of them. */
+const divideRoot = (text: string, left = 1_000_000) => {
+  const document = Result.getOrThrow(parseDocument(text, { bytes: 100_000, tokens: 10_000, depth: 64, errors: 100, selections: 10_000 }))
+  const decided: Array<boolean> = []
+  const options = {
+    fragments: new Map(document.fragments.map((fragment) => [fragment.name, fragment])),
+    applies: () => true,
+    reads: () => true,
+    isActive: () => true,
+    useOf: makeDeferUses(),
+    budget: { left },
+    onDecided: (_: unknown, isIgnored: boolean) => {
+      decided.push(isIgnored)
+    }
+  }
+  const below = (deferred: Parameters<typeof divide>[0], depth: number) => divide(deferred, { ...options, depth })
+  return { below, decided, ...below({ sources: document.operations.map(({ selectionSet }) => ({ node: selectionSet, use: undefined })), given: new Set() }, 0) }
+}
+
 const documentWith = (label: string) => `{ users { id ... @defer(label: "${label}") { name } } }`
+
+/** Twenty parts of one object. */
+const many = (make: (index: number) => string) => Array.from({ length: 20 }, (_, index) => `... @defer { ${make(index)} }`).join(" ")
 
 /** Reads a stream in a fiber of its own, and gives what has arrived. */
 const reading = Effect.fnUntraced(function*<A, E, R>(stream: Stream.Stream<A, E, R>) {
@@ -137,57 +164,238 @@ describe("a @defer", () => {
     }))
 })
 
-describe("a @defer is ignored as a whole", () => {
-  const both = { id: "1", name: "Ann", friend: { id: "2", name: "Bo" } }
-
-  it.effect("when it selects a field that another one selects too", () =>
+describe("fields that several uses of @defer select", () => {
+  it.effect("run once, and come once with the first of these that is complete", () =>
     Effect.gen(function*() {
-      const results = yield* makeApi().run("{ user { id ... @defer { name } ... @defer { name friend { id name } } } }")
-      expect(results).toEqual([{ data: { user: both } }])
+      const { events, open, stream } = makeApi()
+      const { fiber, results } = yield* reading(stream(`{ user { id ... @defer(label: "a") { friend { id } waits } ... @defer(label: "b") { friend { id } name } } }`))
+      expect(results).toEqual([
+        { data: { user: { id: "1" } }, pending: [{ id: "0", path: ["user"], label: "a" }, { id: "1", path: ["user"], label: "b" }], hasNext: true },
+        { incremental: [{ id: "1", data: { friend: { id: "2" } } }, { id: "1", data: { name: "Ann" } }], completed: [{ id: "1" }], hasNext: true }
+      ])
+      yield* open
+      yield* Fiber.join(fiber)
+      expect(results.slice(2)).toEqual([{ incremental: [{ id: "0", data: { waits: "waits" } }], completed: [{ id: "0" }], hasNext: false }])
+      expect(events.filter((event) => event === "friend")).toHaveLength(1)
     }))
 
-  it.effect("when it selects more of an object that comes earlier, and not when that has all of it", () =>
+  it.effect("wait for the whole of a part, and send nothing until then", () =>
     Effect.gen(function*() {
-      expect(yield* makeApi().run("{ user { id friend { id } ... @defer { name friend { name } } } }")).toEqual([{ data: { user: both } }])
-      expect(yield* makeApi().run("{ user { id ...F ... @defer { name ...F } } } fragment F on User { friend { id name } }")).toMatchObject([
-        { data: { user: { id: "1", friend: { id: "2", name: "Bo" } } } },
-        { incremental: [{ data: { name: "Ann" } }] }
+      const { open, stream } = makeApi()
+      const { fiber, results } = yield* reading(stream(`{ user { id ... @defer { name a: waits } ... @defer { name b: waits } } }`))
+      // The shared name is ready, but neither of its parts is.
+      expect(results).toHaveLength(1)
+      yield* open
+      yield* Fiber.join(fiber)
+      expect(results.slice(1)).toEqual([{
+        incremental: [{ id: "0", data: { name: "Ann" } }, { id: "0", data: { a: "waits" } }, { id: "1", data: { b: "waits" } }],
+        completed: [{ id: "0" }, { id: "1" }],
+        hasNext: false
+      }])
+    }))
+
+  it.effect("come with the outer one when one is inside the other", () =>
+    Effect.gen(function*() {
+      expect(yield* makeApi().run(`{ user { id ... @defer(label: "a") { name ... @defer(label: "b") { name friend { id } } } } }`)).toEqual([
+        { data: { user: { id: "1" } }, pending: [{ id: "0", path: ["user"], label: "a" }], hasNext: true },
+        { pending: [{ id: "1", path: ["user"], label: "b" }], incremental: [{ id: "0", data: { name: "Ann" } }], completed: [{ id: "0" }], hasNext: true },
+        { incremental: [{ id: "1", data: { friend: { id: "2" } } }], completed: [{ id: "1" }], hasNext: false }
       ])
     }))
 
-  it.effect("and others stay", () =>
+  it.effect("start with the first of these that is announced, and not again with one that is announced later", () =>
     Effect.gen(function*() {
-      expect(yield* makeApi().run("{ user { id friend { id } ... @defer { friend { name } } ... @defer { name } } }")).toMatchObject([
-        { data: { user: { id: "1", friend: { id: "2", name: "Bo" } } } },
-        { incremental: [{ data: { name: "Ann" } }] }
-      ])
+      const { events, open, stream } = makeApi()
+      const { fiber, results } = yield* reading(stream(`{ user { id ... @defer(label: "a") { waits } ... @defer(label: "b") { name ... @defer(label: "c") { waits } } } }`))
+      expect(results.at(-1)).toMatchObject({ pending: [{ id: "2", label: "c" }], completed: [{ id: "1" }] })
+      yield* open
+      yield* Fiber.join(fiber)
+      // The last one gets nothing of its own.
+      expect(results.slice(2)).toEqual([{ incremental: [{ id: "0", data: { waits: "waits" } }], completed: [{ id: "0" }, { id: "2" }], hasNext: false }])
+      expect(events.filter((event) => event === "waits starts")).toHaveLength(1)
     }))
 
-  it.effect("when planning the parts would read more than the limit of selections, which refuses nothing", () =>
+  it.effect("fail all of these when they fail", () =>
     Effect.gen(function*() {
-      // Each use of a fragment with a @defer is read anew, because it can be a part of its own. All of these are ignored.
-      const fields = Array.from({ length: 10 }, (_, index) => `a${index}: id`).join(" ")
-      const document = `{ one: user { ${"...F @defer ".repeat(10)} } two: user { id ... @defer { name } } } fragment F on User { ${fields} }`
-      expect(yield* makeApi().run(document)).toMatchObject([{ pending: [{ path: ["two"] }] }, { incremental: [{ data: { name: "Ann" } }] }])
-      const results = yield* makeApi({ limits: { selections: 200 } }).run(document)
-      expect(results).toEqual([{ data: { one: Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`a${index}`, "1"])), two: { id: "1", name: "Ann" } } }])
+      const [, second, ...others] = yield* makeApi().run("{ user { id ... @defer { failsAll name } ... @defer { failsAll friend { id } } } }")
+      const errors = [error("user", "failsAll")]
+      expect(second).toEqual({ completed: [{ id: "0", errors }, { id: "1", errors }], hasNext: false })
+      expect(others).toEqual([])
+    }))
+
+  it.effect("stay when another field fails one of these, and what only that one needs is interrupted", () =>
+    Effect.gen(function*() {
+      const { events, open, stream } = makeApi({ concurrency: 2 })
+      const { fiber, results } = yield* reading(stream(`{ user { id ... @defer { lost: waits(name: "lost") fails: failsAll name } ... @defer { name kept: waits(name: "kept") } } }`))
+      expect(results.slice(1)).toEqual([{ completed: [{ id: "0", errors: [error("user", "fails")] }], hasNext: true }])
+      // Its place is free for the other one.
+      expect(events).toEqual(["user", "lost starts", "lost is interrupted", "kept starts"])
+      yield* open
+      yield* Fiber.join(fiber)
+      expect(results.slice(2)).toEqual([{ incremental: [{ id: "1", data: { name: "Ann" } }, { id: "1", data: { kept: "kept" } }], completed: [{ id: "1" }], hasNext: false }])
+    }))
+
+  it.effect("bring the parts inside them for each of these, so that one that fails or waits keeps nothing from another", () =>
+    Effect.gen(function*() {
+      const { fiber, open, results } = yield* Effect.flatMap(Effect.sync(() => makeApi()), (api) =>
+        Effect.map(reading(api.stream(`{ user { id ... @defer(label: "a") { ...H waits } ... @defer(label: "b") { ...H } } } ${nested}`)), (read) => ({ ...read, open: api.open })))
+      const friend = [
+        { pending: [{ id: "2", path: ["user", "friend"], label: "g" }], incremental: [{ id: "1", data: { friend: {} } }], completed: [{ id: "1" }], hasNext: true },
+        { incremental: [{ id: "2", data: { name: "Bo" } }], completed: [{ id: "2" }], hasNext: true }
+      ]
+      expect(results.slice(1)).toEqual(friend)
+      yield* open
+      yield* Fiber.join(fiber)
+      expect(results.slice(3)).toEqual([{ incremental: [{ id: "0", data: { waits: "waits" } }], completed: [{ id: "0" }], hasNext: false }])
+
+      const failing = yield* makeApi().run(`{ user { id ... @defer(label: "a") { ...H failsAll } ... @defer(label: "b") { ...H } } } ${nested}`)
+      expect(failing.flatMap((result) => "incremental" in result ? result.incremental : [])).toEqual([{ id: "1", data: { friend: {} } }, { id: "2", data: { name: "Bo" } }])
+      expect(failing.flatMap((result) => "completed" in result ? result.completed : [])).toEqual(expect.arrayContaining([{ id: "0", errors: [error("user", "failsAll")] }, { id: "1" }, { id: "2" }]))
+    }))
+
+  it.effect("that failed before a later one is announced fail that one when it is", () =>
+    Effect.gen(function*() {
+      const { open, stream } = makeApi()
+      const { fiber, results } = yield* reading(stream(`{ user { id ... @defer(label: "a") { failsAll } ... @defer(label: "b") { waits ... @defer(label: "c") { failsAll } } } }`))
+      const errors = [error("user", "failsAll")]
+      expect(results.slice(1)).toEqual([{ completed: [{ id: "0", errors }], hasNext: true }])
+      yield* open
+      yield* Fiber.join(fiber)
+      expect(results.flatMap((result) => "completed" in result ? result.completed ?? [] : [])).toEqual([{ id: "0", errors }, { id: "1" }, { id: "2", errors }])
     }))
 })
 
-it("dividing the fields of an object reads no more of the document than it may, also when fragments with a @defer double at each level", () => {
-  const levels = Array.from({ length: 20 }, (_, index) => `fragment F${index} on User { ...F${index + 1} @defer ...F${index + 1} @defer }`)
-  const document = Result.getOrThrow(parseDocument(`{ ...F0 @defer } ${levels.join(" ")} fragment F20 on User { id }`, { bytes: 10_000, tokens: 10_000, depth: 64, errors: 100, selections: 10_000 }))
-  const fragments = new Map(document.fragments.map((fragment) => [fragment.name, fragment]))
-  let read = 0
-  const parts = divide(document.operations.map(({ selectionSet }) => selectionSet), {
-    fragments,
-    applies: () => true,
-    reads: () => ++read > 0,
-    isActive: () => true,
-    budget: { left: 1_000 }
+describe("fields of a @defer that are inside an object that comes earlier", () => {
+  it.effect("say where they belong below the place of the part", () =>
+    Effect.gen(function*() {
+      expect(yield* makeApi().run("{ user { id friend { id } ... @defer { name friend { name } } } }")).toEqual([
+        { data: { user: { id: "1", friend: { id: "2" } } }, pending: [{ id: "0", path: ["user"] }], hasNext: true },
+        { incremental: [{ id: "0", subPath: ["friend"], data: { name: "Bo" } }, { id: "0", data: { name: "Ann" } }], completed: [{ id: "0" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("say so for each item, also of lists in lists, and when the items only have properties", () =>
+    Effect.gen(function*() {
+      expect(yield* makeApi({}, 2).run("{ users { id } pairs { id } ... @defer { users { name } pairs { name } } }")).toEqual([
+        { data: { users: [{ id: "0" }, { id: "1" }], pairs: [[{ id: "a" }, { id: "b" }], [{ id: "c" }]] }, pending: [{ id: "0", path: [] }], hasNext: true },
+        {
+          incremental: [
+            { id: "0", subPath: ["users", 0], data: { name: "n0" } },
+            { id: "0", subPath: ["users", 1], data: { name: "n1" } },
+            { id: "0", subPath: ["pairs", 0, 0], data: { name: "A" } },
+            { id: "0", subPath: ["pairs", 0, 1], data: { name: "B" } },
+            { id: "0", subPath: ["pairs", 1, 0], data: { name: "C" } }
+          ],
+          completed: [{ id: "0" }],
+          hasNext: false
+        }
+      ])
+    }))
+
+  it.effect("belong to the item of a list in which their @defer starts", () =>
+    Effect.gen(function*() {
+      const [first, second] = yield* makeApi().run("{ pairs { friend { id } ... @defer { friend { name } } } }")
+      const places = [[0, 0], [0, 1], [1, 0]]
+      expect(first).toMatchObject({ pending: places.map((place, index) => ({ id: `${index}`, path: ["pairs", ...place] })) })
+      expect(second).toMatchObject({ incremental: places.map((_, index) => ({ id: `${index}`, subPath: ["friend"], data: { name: "Bo" } })), completed: [{ id: "0" }, { id: "1" }, { id: "2" }] })
+    }))
+
+  it.effect("come after the object that they are in, when a part brings that", () =>
+    Effect.gen(function*() {
+      const results = yield* makeApi().run(`{ user { id ... @defer(label: "a") { friend { id } } ... @defer(label: "b") { friend { id name } } } }`)
+      expect(results.slice(1)).toEqual([
+        { incremental: [{ id: "0", data: { friend: { id: "2" } } }], completed: [{ id: "0" }], hasNext: true },
+        { incremental: [{ id: "1", subPath: ["friend"], data: { name: "Bo" } }], completed: [{ id: "1" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("are sent with the part whose place is nearest", () =>
+    Effect.gen(function*() {
+      const results = yield* makeApi().run(`{ ... @defer(label: "far") { user { friend { friend { id } } } } user { id ... @defer(label: "near") { friend { friend { id } } } } }`)
+      expect(results.flatMap((result) => "incremental" in result ? result.incremental ?? [] : [])).toEqual([{ id: "1", data: { friend: { friend: { id: "2" } } } }])
+      expect(results[0]).toMatchObject({ pending: [{ id: "0", path: [] }, { id: "1", path: ["user"] }] })
+    }))
+
+  it.effect("are interrupted when their part fails for another object", () =>
+    Effect.gen(function*() {
+      const { events, open, stream } = makeApi()
+      const { fiber, results } = yield* reading(stream("{ user { id friend { id } ... @defer { failsAll friend { waits } } ... @defer { kept: waits(name: \"kept\") } } }"))
+      expect(results.slice(1)).toEqual([{ completed: [{ id: "0", errors: [error("user", "failsAll")] }], hasNext: true }])
+      expect(events).toContain("waits is interrupted")
+      yield* open
+      yield* Fiber.join(fiber)
+      expect(results.at(-1)).toMatchObject({ completed: [{ id: "1" }], hasNext: false })
+    }))
+
+  it.effect("are not divided again by a @defer that repeats what its part has", () =>
+    Effect.gen(function*() {
+      expect((yield* makeApi().run("{ user { id ... @defer { friend { id ... @defer { id name } } } } }")).slice(1)).toEqual([
+        { pending: [{ id: "1", path: ["user", "friend"] }], incremental: [{ id: "0", data: { friend: { id: "2" } } }], completed: [{ id: "0" }], hasNext: true },
+        { incremental: [{ id: "1", data: { name: "Bo" } }], completed: [{ id: "1" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("come later only where a @defer is around them, also when other places use the same fragments below a union", () =>
+    Effect.gen(function*() {
+      const document = "{ one: user { ...P ...Q @defer } two: user { ...P ...Q } } fragment P on User { member { ... on User { id } } } fragment Q on User { member { ... on User { name } } }"
+      expect(yield* makeApi().run(document)).toEqual([
+        { data: { one: { member: { id: "1" } }, two: { member: { id: "1", name: "Ann" } } }, pending: [{ id: "0", path: ["one"] }], hasNext: true },
+        { incremental: [{ id: "0", subPath: ["member"], data: { name: "Ann" } }], completed: [{ id: "0" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("fail their part, and leave the object as it came", () =>
+    Effect.gen(function*() {
+      const [first, second] = yield* makeApi().run("{ user { id friend { id } ... @defer { name friend { failsAll } } } }")
+      expect(first).toMatchObject({ data: { user: { id: "1", friend: { id: "2" } } } })
+      expect(second).toEqual({ completed: [{ id: "0", errors: [error("user", "friend", "failsAll")] }], hasNext: false })
+    }))
+})
+
+describe("planning a document with @defer", () => {
+  it.effect("ignores the uses that it finds after it has read more than the limit of selections, and refuses nothing", () =>
+    Effect.gen(function*() {
+      // Each of these reads the fragment again, because it can be a part of its own.
+      const fields = Array.from({ length: 10 }, (_, index) => `a${index}: id`).join(" ")
+      const document = `{ one: user { ${"...F @defer ".repeat(30)} } two: user { id ... @defer { name } } } fragment F on User { ${fields} }`
+      expect((yield* makeApi().run(document))[0]).toMatchObject({ data: { one: {}, two: { id: "1" } }, pending: Array.from({ length: 31 }, () => ({})) })
+      const [first] = yield* makeApi({ limits: { selections: 200 } }).run(document)
+      expect(first).toMatchObject({ data: { two: { id: "1", name: "Ann" } } })
+    }))
+
+  it("reads the same selections in the same part once, also when two fields bring them at each level", () => {
+    const levels = Array.from({ length: 20 }, (_, index) => `fragment F${index} on User { friend { ...F${index + 1} } friend { ...F${index + 1} } }`)
+    const { below, fields } = divideRoot(`{ ... @defer { ...F0 } } ${levels.join(" ")} fragment F20 on User { id }`)
+    let now = fields
+    for (let depth = 1; depth <= 20; depth++) {
+      const { fields: next, read } = below(now.get("friend")?.below ?? { sources: [], given: new Set() }, depth)
+      // Two fields that each spread a fragment with at most two selections.
+      expect(read).toBeLessThanOrEqual(2 + 2 * 2)
+      now = next
+    }
+    expect([...now.keys()]).toEqual(["id"])
   })
-  expect(parts.size).toBe(0)
-  expect(read).toBe(1_000)
+
+  it("reads what is left once when it has read too much, and then gives it with the object", () => {
+    const uses = Array.from({ length: 50 }, () => "... @defer { friend { ...F } }").join(" ")
+    const names = Array.from({ length: 10 }, (_, index) => `a${index}`)
+    // The root takes 100 of these.
+    const { below, decided, fields } = divideRoot(`{ ${uses} } fragment F on User { ${names.map((name) => `${name}: id`).join(" ")} }`, 120)
+    const { fields: divided, read } = below(fields.get("friend")?.below ?? { sources: [], given: new Set() }, 1)
+    expect([...divided].map(([name, { part }]) => [name, part])).toEqual(names.map((name) => [name, undefined]))
+    // Two of them with a record of their own, and then each of the others, with the fragment once.
+    expect(read).toBe(2 * 11 + 48 + 10)
+    // All have a place at the root, and 48 of them are ignored below it.
+    expect(decided).toEqual([...Array.from({ length: 50 }, () => false), ...Array.from({ length: 48 }, () => true)])
+  })
+
+  it("reads a fragment once for each @defer around it, also when these double at each level", () => {
+    const levels = Array.from({ length: 20 }, (_, index) => `fragment F${index} on User { ...F${index + 1} @defer ...F${index + 1} @defer }`)
+    const { fields, read } = divideRoot(`{ ...F0 @defer } ${levels.join(" ")} fragment F20 on User { id }`)
+    expect([...fields.keys()]).toEqual(["id"])
+    // One for the operation, two in each of the 20 fragments that are read twice, and the field twice.
+    expect(read).toBeLessThanOrEqual(1 + 20 * 2 * 2 + 2)
+  })
 })
 
 describe("an error in a part", () => {
@@ -261,6 +469,18 @@ describe("the parts of a request", () => {
       yield* Fiber.join(fiber)
       expect(events.filter((event) => event.endsWith("ends"))).toHaveLength(10)
       expect(state.most).toBe(2)
+    }))
+
+  it.effect("give their place to others when nothing needs them any more", () =>
+    Effect.gen(function*() {
+      const { events, open, state, stream } = makeApi({ concurrency: 2 })
+      // The first part fails while its field of the friend still runs, and then the second one has two tasks to run.
+      const { fiber } = yield* reading(stream("{ user { id friend { id } ... @defer { failsAll friend { lost: waits(name: \"lost\") } } ... @defer { one: waits(name: \"one\") friend { two: waits(name: \"two\") } } } }"))
+      expect(events).toContain("lost is interrupted")
+      expect(events.filter((event) => event === "one starts" || event === "two starts")).toHaveLength(2)
+      expect(state.running).toBe(2)
+      yield* open
+      yield* Fiber.join(fiber)
     }))
 
   it.effect("arrive when they are ready, and not in the order of the document", () =>
@@ -426,6 +646,29 @@ describe("the limit of work", () => {
       expect((yield* run(`{ user { id ... @defer { name ... @defer(label: "a") { waits } } ... @defer { again: name ... @defer(label: "${long}") { friend { id } } } } }`)).slice(1)).toEqual([
         { pending: [{ id: "2", path: ["user"], label: "a" }], incremental: [{ id: "0", data: { name: "Ann" } }], completed: [{ id: "0" }, { id: "1", errors }, { id: "2", errors }], hasNext: false }
       ])
+    }))
+
+  it.effect("counts what a document repeats: the parts that share a field, the places below a part, and the reading for each part", () =>
+    Effect.gen(function*() {
+      const limit = Effect.fnUntraced(function*(document: string) {
+        for (let work = 10; work < 2_000; work += 10) {
+          const results = yield* makeApi({ limits: { work, listSize: 1 } }, 20).run(document)
+          if (!JSON.stringify(results).includes("more work than the limit")) return work
+        }
+        return Number.POSITIVE_INFINITY
+      })
+      // Both have 20 parts and as many fields.
+      const apart = yield* limit(`{ user { id friend { id } ${many((index) => `a${index}: id`)} } }`)
+      const shared = yield* limit(`{ user { id friend { id } ${many((index) => `a${index}: id name`)} } }`)
+      expect(shared - apart).toBeGreaterThanOrEqual(40)
+      const near = yield* limit("{ users { id ... @defer { name } } }")
+      const below = yield* limit("{ users { id } ... @defer { users { name } } }")
+      const without = yield* limit("{ users { id name } }")
+      // A place takes as much as the notice of a part.
+      expect([near, below].map((work) => work - without > 60)).toEqual([true, true])
+      const fields = Array.from({ length: 10 }, (_, index) => `b${index}: id`).join(" ")
+      const read = yield* limit(`{ user { ${"...F @defer ".repeat(20)} } } fragment F on User { ${fields} }`)
+      expect(read).toBeGreaterThan(20 * 10 + 20 * 4)
     }))
 
   it.effect("counts the label of each part, which a client chooses", () =>

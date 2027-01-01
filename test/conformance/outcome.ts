@@ -76,10 +76,8 @@ export interface Outcome {
 
 /** What an engine does that may ignore `@defer` and `@stream`. The response still comes at once when an error leaves nothing for its parts. */
 export interface Divided extends Outcome {
-  /** Where the directives are in the document that it acted on for every object, counted in characters. */
+  /** Where the directives are in the document that it acted on, counted in characters. */
   readonly acted: ReadonlyArray<number>
-  /** Whether it ignored one of the directives for some objects only, so that no document asks another engine for the same. */
-  readonly isMixed: boolean
 }
 
 export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete" | "stream" | "payloads" | "divided"> {
