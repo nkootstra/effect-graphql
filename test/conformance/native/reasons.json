@@ -163,5 +163,22 @@
   "validation.variable.undefined": "does not define the variable \"\\$n\"",
   "validation.variable.undefinedInFragment": "not define the variable \"\\$id\"",
   "validation.variable.unused": "does not use the variable \"\\$n\"",
-  "validation.variable.wrongTypeInFragment": "\"\\$id\" of type \"Int\" cannot be used"
+  "validation.variable.wrongTypeInFragment": "\"\\$id\" of type \"Int\" cannot be used",
+  "coordinate.unresolved.typeOfMember": "no type \"Nope\"",
+  "coordinate.unresolved.typeOfArgument": "no type \"Nope\"",
+  "coordinate.unresolved.memberOfScalar": "\"Day\" has no fields or values",
+  "coordinate.unresolved.memberOfUnion": "\"Place\" has no fields or values",
+  "coordinate.unresolved.fieldOfArgument": "\"Business\" has no field \"nope\"",
+  "coordinate.unresolved.argumentOfInputField": "\"SearchCriteria\" has no fields with arguments",
+  "coordinate.unresolved.argumentOfEnumValue": "\"SearchFilter\" has no fields with arguments",
+  "coordinate.unresolved.directiveOfArgument": "no directive \"@nope\"",
+  "coordinate.syntax.empty": "is not a schema coordinate",
+  "coordinate.syntax.whitespace": "is not a schema coordinate",
+  "coordinate.syntax.lineTerminator": "is not a schema coordinate",
+  "coordinate.syntax.comment": "is not a schema coordinate",
+  "coordinate.syntax.comma": "is not a schema coordinate",
+  "coordinate.syntax.argumentWithoutColon": "is not a schema coordinate",
+  "coordinate.syntax.argumentWithoutField": "is not a schema coordinate",
+  "coordinate.syntax.memberOfDirective": "is not a schema coordinate",
+  "coordinate.syntax.nested": "is not a schema coordinate"
 }

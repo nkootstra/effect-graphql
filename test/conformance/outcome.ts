@@ -103,6 +103,12 @@ export interface EngineInput {
   readonly document?: string
   readonly variables?: { readonly [key: string]: Json }
   readonly operationName?: string
+  /**
+   * A schema coordinate to resolve, instead of a document to run. `data` is then
+   * the kind and the names of what it finds, or null. The phase is `parse` for a
+   * text that is no coordinate, and `validate` for one that the schema cannot resolve.
+   */
+  readonly coordinate?: string
 }
 
 /** A case with a stable ID, which names the test. coverage.json refers to it. */

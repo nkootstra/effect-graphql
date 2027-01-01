@@ -925,3 +925,26 @@ const text = Gql.toSDL(compiled)
 The text has what introspection has about your own types and directives, and also the directives that you apply. It leaves out what every service has. The same declaration always gives the same text, so you can commit it and see in a review what a change means for clients.
 
 When you deprecate a directive or apply one to a directive, the text has that too, as in `directive @traced @deprecated(reason: "Use span") on FIELD`. The September 2026 edition allows it, but some tools have an older parser, which stops there with a syntax error. Try your tools before you do either.
+
+### Schema coordinates
+
+A [schema coordinate](https://spec.graphql.org/September2026/#sec-Schema-Coordinates) is a short text that names one part of a schema, for tools that report about it. After 0.1.0-beta.0, `resolveCoordinate` finds the part in a compiled schema:
+
+```ts
+const compiled = yield* Gql.compile(api)
+const element = yield* Gql.resolveCoordinate(compiled, "Query.user(id:)")
+// Some({ kind: "FieldArgument", type: "Query", field: "user", argument: "id" })
+```
+
+| Coordinate | `kind` |
+|---|---|
+| `User` | `Type` |
+| `User.name` | `Field`, or `InputField` for an input object |
+| `Role.ADMIN` | `EnumValue` |
+| `Query.user(id:)` | `FieldArgument` |
+| `@owner` | `Directive` |
+| `@owner(team:)` | `DirectiveArgument` |
+
+The element also has the `description` and the reason in `deprecated`, when the schema gives them. `type` is always the type that the coordinate starts with.
+
+The result is `None` when the schema lacks only the last name, such as `User.nope`. Anything else that cannot be found is an `InvalidCoordinateError`. Its `phase` is `resolve` when something before the last name is missing or cannot have such a part, as in `Nope.name`, and `parse` when the text is not a coordinate. A coordinate has no spaces. Introspection is no part of your schema here, so `__Type` and `User.__typename` are not found.

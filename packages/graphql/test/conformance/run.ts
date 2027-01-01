@@ -4,7 +4,7 @@
  *
  * Usage: run.ts < cases.json
  */
-import { Effect, Exit, Logger, Result, Stream } from "effect"
+import { Effect, Exit, Logger, Option, Result, Stream } from "effect"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { type EngineInput, type EngineReport, type Outcome, readResponse, type ResponseStream } from "../../../../test/conformance/outcome.ts"
@@ -14,8 +14,21 @@ import { declareSchema, OutsideSubset } from "./sdl.ts"
 
 const messages = (errors: ReadonlyArray<{ readonly message: string }>): string => errors.map(({ message }) => message).join("\n")
 
+const findElement = (schema: Gql.CompiledSchema<unknown>, coordinate: string): Effect.Effect<Outcome> =>
+  Effect.match(Gql.resolveCoordinate(schema, coordinate), {
+    onFailure: ({ message, phase }) => ({ phase: phase === "resolve" ? "validate" : phase, reason: message, errors: [{}], calls: [] }),
+    onSuccess: Option.match({
+      onNone: () => ({ phase: "execute", data: null, errors: [], calls: [] }),
+      onSome: (element) => {
+        // The cases are about which element it is, and not about what the schema says of it.
+        const { deprecated: _, description: __, ...data } = element
+        return { phase: "execute", data, errors: [], calls: [] }
+      }
+    })
+  })
+
 /** The outcome, or why the library cannot run the case: what it says about a feature, or what the schema needs. */
-const runCase = Effect.fn(function*({ document = "", id, operationName, root = {}, schema, source = { events: [] }, take = Number.POSITIVE_INFINITY, variables }: EngineInput) {
+const runCase = Effect.fn(function*({ coordinate, document = "", id, operationName, root = {}, schema, source = { events: [] }, take = Number.POSITIVE_INFINITY, variables }: EngineInput) {
   const recorder = makeRecorder()
   let released = 0
   const declared = yield* Effect.result(Effect.try({
@@ -30,6 +43,7 @@ const runCase = Effect.fn(function*({ document = "", id, operationName, root = {
   const checked = yield* Effect.result(Gql.compile(declared.success))
   if (Result.isFailure(checked)) return Result.succeed<Outcome>({ phase: "schema", reason: checked.failure.message, errors: [], calls: [] })
   const compiled = checked.success
+  if (coordinate !== undefined) return Result.succeed(yield* findElement(compiled, coordinate))
   /** Takes the results of a subscription until the client has enough. */
   const readStream = Effect.fnUntraced(function*(stream: Stream.Stream<Gql.ExecutionResult, Gql.SubscriptionError>) {
     const results: Array<ResponseStream["results"][number]> = []

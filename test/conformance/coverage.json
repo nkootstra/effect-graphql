@@ -11,7 +11,7 @@
     { "id": "validation", "title": "Document validation", "milestone": "query coverage", "status": "supported" },
     { "id": "type-system", "title": "Schema definition and validation", "milestone": "query coverage", "status": "supported" },
     { "id": "introspection", "title": "Introspection and SDL printing", "milestone": "query coverage", "status": "supported" },
-    { "id": "schema-coordinates", "title": "Schema coordinates", "milestone": "not planned", "status": "unimplemented" },
+    { "id": "schema-coordinates", "title": "Schema coordinates", "milestone": "after the first beta", "status": "supported" },
     { "id": "mutations", "title": "Mutations", "milestone": "writes and batching", "status": "supported" },
     { "id": "http", "title": "GraphQL over HTTP", "milestone": "first beta", "status": "supported" },
     { "id": "subscriptions", "title": "Subscriptions", "milestone": "after the first beta", "status": "supported" }
@@ -48,7 +48,7 @@
     { "id": "core/Language.Variables", "section": "2.11", "capability": "language", "applies": true, "cases": [ "coercion.variable.absent", "coercion.variable.null", "coercion.variable.defaultValue", "coercion.variable.insideList" ] },
     { "id": "core/Type-References", "section": "2.12", "capability": "language", "applies": true, "cases": [ "language.typeReference.listAndNonNull" ] },
     { "id": "core/Language.Directives", "section": "2.13", "capability": "language", "applies": true, "cases": [ "execution.directives.own" ] },
-    { "id": "core/Schema-Coordinates", "section": "2.14", "capability": "schema-coordinates", "applies": true, "cases": [] },
+    { "id": "core/Schema-Coordinates", "section": "2.14", "capability": "schema-coordinates", "applies": true, "cases": [ "coordinate.type", "coordinate.type.builtIn", "coordinate.field", "coordinate.field.interface", "coordinate.inputField", "coordinate.enumValue", "coordinate.fieldArgument", "coordinate.fieldArgument.interface", "coordinate.directive", "coordinate.directiveArgument", "coordinate.directiveArgument.builtIn", "coordinate.absent.type", "coordinate.absent.field", "coordinate.absent.inputField", "coordinate.absent.enumValue", "coordinate.absent.fieldArgument", "coordinate.absent.directive", "coordinate.absent.directiveArgument", "coordinate.unresolved.typeOfMember", "coordinate.unresolved.typeOfArgument", "coordinate.unresolved.memberOfScalar", "coordinate.unresolved.memberOfUnion", "coordinate.unresolved.fieldOfArgument", "coordinate.unresolved.argumentOfInputField", "coordinate.unresolved.argumentOfEnumValue", "coordinate.unresolved.directiveOfArgument", "coordinate.syntax.empty", "coordinate.syntax.whitespace", "coordinate.syntax.lineTerminator", "coordinate.syntax.comment", "coordinate.syntax.comma", "coordinate.syntax.argumentWithoutColon", "coordinate.syntax.argumentWithoutField", "coordinate.syntax.memberOfDirective", "coordinate.syntax.nested" ] },
     { "id": "core/Type-System-Extensions", "section": "3.1", "capability": "type-system", "applies": false, "reason": "Only the text of a schema can have an extension. The library reads no schema text: a schema is declared in code.", "cases": [] },
     { "id": "core/Type-System-Descriptions", "section": "3.2", "capability": "type-system", "applies": true, "cases": [ "schema.description.everywhere" ] },
     { "id": "core/Schema", "section": "3.3", "capability": "type-system", "applies": true, "cases": [ "schema.types.reachable" ] },
