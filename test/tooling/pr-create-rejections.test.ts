@@ -64,6 +64,14 @@ describe("pr:create rejections", () => {
       message: "expected +0 to be 1"
     },
     {
+      // The checker has to read this output too, and not only `pr:create`.
+      name: "a failing test that prints over 1 MB",
+      files: {
+        [`${contracts}/prints.test.ts`]: `import { expect, it } from "vitest"\nit("prints", () => {\n  console.log("x".repeat(2_000_000))\n  expect(1).toBe(2)\n})\n`
+      },
+      message: "expected 1 to be 2"
+    },
+    {
       name: "a skipped contract test",
       files: {
         [`${contracts}/skipped.test.ts`]: `import { it } from "vitest"\nit.skip("is not checked", () => {})\n`
@@ -85,6 +93,23 @@ describe("pr:create rejections", () => {
     const result = fixture.createPullRequest()
 
     expect(result.stderr).toContain(message)
+    expect(result.status).toBe(1)
+    expect(fixture.clientCalls()).toEqual([])
+    expect(git(fixture.remote, "branch", "--list", "feature")).toBe("")
+  })
+
+  it("opens nothing when the check reports a failure and still exits with 0", () => {
+    const fixture = pullRequestFixture()
+    writeFiles(fixture.root, {
+      "scripts/check-native-effect.ts": `import { writeFileSync } from "node:fs"
+writeFileSync(process.argv.at(-1) ?? "", JSON.stringify({ checker: "fixture", node: process.version, status: "failed", steps: [], commands: [] }))
+`
+    })
+    fixture.commitReviewed()
+
+    const result = fixture.createPullRequest()
+
+    expect(result.stderr).toContain("does not record a pass")
     expect(result.status).toBe(1)
     expect(fixture.clientCalls()).toEqual([])
     expect(git(fixture.remote, "branch", "--list", "feature")).toBe("")

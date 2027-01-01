@@ -163,6 +163,15 @@ const pack = (change: (root: string) => void) => {
 }
 
 describe("check:package pack", () => {
+  it("shows the errors of a build, also when they are longer than 1 MB", { timeout: 120_000 }, () => {
+    const { status, stderr } = pack((root) => writeFiles(root, {
+      "packages/graphql/src/index.ts": Array.from({ length: 20_000 }, (_, index) => `export const value${index}: string = ${index}\n`).join("")
+    }))
+    expect(stderr).toContain("pnpm run build exited with")
+    expect(stderr).toContain("index.ts(1,14): error TS2322")
+    expect(status).toBe(1)
+  })
+
   it("rejects an archive with an internal file", { timeout: 120_000 }, () => {
     const { status, stderr } = pack((root) => writeFiles(root, { "packages/graphql/src/fixtures/users.ts": "export {}\n" }))
     expect(stderr).toContain("dist/fixtures/users.js is not on the list")

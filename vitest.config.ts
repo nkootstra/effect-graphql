@@ -21,7 +21,16 @@ const conformance = (name: string, file: string) => ({
 export default defineConfig({
   test: {
     projects: [
-      { test: { name: "contracts", setupFiles, include: ["packages/graphql/test/**/*.{test,spec}.ts"], exclude: ["packages/graphql/test/http/**"] } },
+      {
+        test: {
+          name: "contracts",
+          setupFiles,
+          include: ["packages/graphql/test/**/*.{test,spec}.ts"],
+          exclude: ["packages/graphql/test/http/**"],
+          // On a very busy machine, tests that take a fraction of a second have run out of the default of 5 seconds.
+          testTimeout: 30_000
+        }
+      },
       // Real connections to a server of Node, whose package needs a newer Node 22 than the library.
       { test: { name: "http", setupFiles, include: ["packages/graphql/test/http/**/*.{test,spec}.ts"] } },
       {
