@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Deferred, Effect, Schema } from "effect"
+import { Deferred, Effect, Logger, Schema, Scheduler } from "effect"
 import * as Gql from "../../src/index.ts"
 
 const Json = Gql.scalar("Json", { codec: Schema.Json })
@@ -111,6 +111,36 @@ describe("the work that a request really needs", () => {
       expect((yield* run(document, { ...limits, work }, length)).result.errors).toBeUndefined()
       expect((yield* run(document, { ...limits, work: work - 1 }, length)).result).toEqual({ errors: [stopped(work - 1)], data: null })
     }))
+
+  it.effect("counts what the document has for a type once for two lists, whenever the scheduler changes fibers", () =>
+    Effect.gen(function*() {
+      const Row = Gql.object("Row", Schema.Struct({ id: Schema.String }), { id: Gql.property("id", Gql.ID) })
+      const User = Gql.object("User", Schema.Struct({}), { rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed([{ id: "1" }]) }) })
+      const schema = Gql.schema({ query: { users: Gql.field({ output: Gql.list(User), resolve: () => Effect.succeed([{}, {}]) }) } })
+      const document = `{ users { rows { ${"id ".repeat(10)} } } }`
+      // The field and its 2 items, a field and an item for each of these, and for the rows 10 selections at first and then 1 field.
+      const work = 18
+      const [enough, tooLow] = [yield* Gql.compile(schema, { limits: { work, listSize: 1 } }), yield* Gql.compile(schema, { limits: { work: work - 1, listSize: 1 } })]
+      // A fiber gives way after this many steps, so it stops at another place in each round, and in the last one nowhere.
+      for (const steps of [...Array.from({ length: 58 }, (_, index) => index + 3), 2_048]) {
+        const execute = (compiled: typeof enough) => Effect.provideService(Gql.execute(compiled, { document }), Scheduler.MaxOpsBeforeYield, steps)
+        expect(yield* execute(enough), `with ${steps} steps`).toEqual({ data: { users: [{ rows: [{ id: "1" }] }, { rows: [{ id: "1" }] }] } })
+        expect(yield* execute(tooLow), `with ${steps} steps`).toEqual({ errors: [stopped(work - 1)], data: null })
+      }
+    }))
+
+  it.effect("counts what the document has for a type also when the first object has a value that is wrong", () =>
+    Effect.gen(function*() {
+      const Row = Gql.object("Row", Schema.Struct({ id: Schema.Int }), { id: Gql.property("id", Gql.Int) })
+      const schema = Gql.schema({ query: { rows: Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed([{ id: 1.5 }]) }) } })
+      const document = `{ rows { ${"__typename ".repeat(10)} id } }`
+      const execute = Effect.fnUntraced(function*(work: number) {
+        return yield* Gql.execute(yield* Gql.compile(schema, { limits: { work, listSize: 1 } }), { document })
+      })
+      // The field and its item, 11 selections, and an error with a path of 3 and a place.
+      expect((yield* execute(18)).data).toEqual({ rows: [{ __typename: "Row", id: null }] })
+      expect((yield* execute(17)).data).toBeNull()
+    }).pipe(Effect.provide(Logger.layer([]))))
 
   it.effect("counts an error with its path and each place of its field", () =>
     Effect.gen(function*() {

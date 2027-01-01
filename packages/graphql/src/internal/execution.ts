@@ -14,7 +14,7 @@ import type { Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, emptyRecord } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
 import { encodedAtOnce, leafPlaceOf } from "./scalars.ts"
-import { type Group, type ItemPlace, type Scanned, scanGroup } from "./scan.ts"
+import { type Group, type ItemPlace, scanGroup } from "./scan.ts"
 import { observeOperation, type Outcome } from "./telemetry.ts"
 import { workOfError, workOfField, workOfLeaf } from "./work.ts"
 
@@ -347,8 +347,10 @@ const run = Effect.fnUntraced(function*<R>(
               }, { concurrency: "unbounded" })
             const readAnew = (index: number): unknown => list[index]
             const place = itemPlaceOf(type.item, position)
-            const completeScanned = (group: Group, { hasObjects, items, readNext, work }: Scanned): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> => {
-              if (hasObjects && place?.kind === "Object") place.properties.use()
+            /** Also counts what it reads, before another fiber can run. That one would count the same selections again. */
+            const scan = (group: Group, known: ItemPlace): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> => {
+              const { hasObjects, items, readNext, work } = scanGroup(list, group, known, left)
+              if (hasObjects && known.kind === "Object") known.properties.use()
               // Nulls spend nothing, also when an error of another field has just used up what was left.
               const complete = work === 0 ? Effect.succeed(items) : Effect.as(spend(work), items)
               if (readNext === undefined) return complete
@@ -359,12 +361,9 @@ const run = Effect.fnUntraced(function*<R>(
             const completeItems = (group: Group) =>
               Effect.flatMap(takeTurn(position.path.length, group.length * counted), () => {
                 if (place === undefined) return completeEach(group, readAnew)
-                const scan = () => scanGroup(list, group, place, left)
                 // The items themselves need no permit, but properties do.
-                return place.kind === "Leaf" ? completeScanned(group, scan()) : Effect.flatMap(whenFree(scan), Option.match({
-                  onNone: () => completeEach(group, readAnew),
-                  onSome: (scanned) => completeScanned(group, scanned)
-                }))
+                return place.kind === "Leaf" ? scan(group, place)
+                  : Effect.flatMap(whenFree(() => scan(group, place)), Option.getOrElse(() => completeEach(group, readAnew)))
               })
             return Effect.flatMap(spend(length), () => {
               const groups = groupsOf(length)

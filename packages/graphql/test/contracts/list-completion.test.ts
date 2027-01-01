@@ -36,6 +36,8 @@ const makeRows = (rows: ReadonlyArray<Row | null>) => Gql.schema({
   }
 })
 
+const Role = Gql.enum("Role", { ADMIN: "admin", GUEST: 2 })
+
 /** Replaces what reading a part of the value gives. */
 const define = <A extends object>(value: A, key: PropertyKey, get: () => unknown): A => Object.defineProperty(value, key, { enumerable: true, get })
 /** What a client learns about an object that throws, at an even place, or that has no text there. */
@@ -177,6 +179,16 @@ describe("a list", () => {
       expect(reads).toBe(98)
     }).pipe(Effect.provide(quiet)))
 
+  // The value of an enum in the response is its name, and not what was read.
+  it.effect("has the name of an enum value that was read before a value that cannot be completed", () =>
+    Effect.gen(function*() {
+      const Member = Gql.object("Member", Schema.Struct({ role: Schema.Literals(["admin", 2]), age: Schema.Int }), { role: Gql.property("role", Role), age: Gql.property("age", Gql.Int) })
+      const members = Gql.field({ output: Gql.list(Member), resolve: () => Effect.succeed([{ role: "admin" as const, age: 1 }, { role: 2 as const, age: 1.5 }]) })
+      const { json, result } = yield* run(Gql.schema({ query: { members } }), "{ members { role age } }")
+      expect(json).toBe(`{"members":[{"role":"ADMIN","age":1},{"role":"GUEST","age":null}]}`)
+      expect(failures(result)).toEqual(["members.1.age: The value of this field is not a valid Int"])
+    }).pipe(Effect.provide(quiet)))
+
   it.effect.each([0, 1, 49, 50, 100])("reads item %i once, also when it is null, is missing or throws", (at) =>
     Effect.gen(function*() {
       const absent: ReadonlyArray<readonly [name: string, give: () => unknown, errors: ReadonlyArray<string>]> = [
@@ -210,6 +222,26 @@ describe("a list that is all of a request", () => {
       const compiled = yield* Gql.compile(Gql.schema({ query, mutation: query }), { concurrency: 1 })
       yield* Gql.execute(compiled, { document: "mutation { before again: before rows { id } }" })
       expect(fibers.size).toBe(1)
+    }))
+
+  it.effect("lets others go on between its objects when each has many selections", () =>
+    Effect.gen(function*() {
+      let reads = 0
+      const rows = rowsOf(50).map((row) => define(row, "id", () => {
+        reads++
+        return "0"
+      }))
+      const document = `{ rows { ${Array.from({ length: 100 }, (_, index) => `k${index}: id`).join(" ")} } }`
+      const request = yield* Effect.forkChild(run(makeRows(rows), document))
+      let most = 0
+      while (request.pollUnsafe() === undefined) {
+        const before = reads
+        yield* Effect.yieldNow
+        most = Math.max(most, reads - before)
+      }
+      expect(reads).toBe(5_000)
+      // A turn is full after about 1,000 selections, and two can come right after each other. All objects together would be one.
+      expect(most).toBeLessThan(2_500)
     }))
 
   it.effect.each([[500, "{ rows { id } }"], [1_000, "{ ids }"]] as const)("completes at once with %i items: %s", ([length, document]) =>
@@ -281,7 +313,6 @@ const Loud = Gql.scalar("Loud", {
     encode: SchemaGetter.transform((text: string) => text.toUpperCase())
   }))
 })
-const Role = Gql.enum("Role", { ADMIN: "admin", GUEST: 2 })
 const leaves = { Int: Gql.Int, Float: Gql.Float, Boolean: Gql.Boolean, String: Gql.String, ID: Gql.ID, Loud, Role }
 
 /** What the response has for a value, or nothing when the value does not fit the type. */
