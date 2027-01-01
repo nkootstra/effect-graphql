@@ -1,5 +1,5 @@
 import { Array as Arr } from "effect"
-import type { InputDefinition } from "./definition.ts"
+import type { ArgumentDefinition, DirectiveDefinition, InputDefinition, NullableInputDefinition } from "./definition.ts"
 import { type AnnotationsPlan, type ArgumentPlan, type DirectivePlan, namedType, type Registry } from "./registry.ts"
 import * as scalars from "./scalars.ts"
 
@@ -29,6 +29,31 @@ export const builtInDirectives: ReadonlyMap<string, DirectivePlan> = new Map([
   builtIn("specifiedBy", ["SCALAR"], "Says where to read what the values of a scalar are.", [["url", { type: required(scalars.String), annotations: { description: "The URL of that text.", applied: [] } }]]),
   builtIn("oneOf", ["INPUT_OBJECT"], "Marks an input object of which exactly one field is given.")
 ].map((plan) => [plan.name, plan]))
+
+const withDefault = (type: NullableInputDefinition, value: unknown, description: string): ArgumentDefinition =>
+  ({ kind: "Place", type: { kind: "NonNull", inner: type }, default: { value }, annotations: { description, applied: [] } })
+const incremental = (name: string, places: ReadonlyArray<string>, description: string, args: ReadonlyArray<readonly [string, ArgumentDefinition]>): DirectiveDefinition => ({
+  kind: "Directive",
+  name,
+  read: () => ({
+    args: new Map([
+      ["if", withDefault(scalars.Boolean, true, "When it is false, this directive does nothing.")],
+      ["label", { kind: "Place", type: scalars.String, annotations: { description: "A name for the part that comes later. It is unique in the document, and not a variable.", applied: [] } }],
+      ...args
+    ]),
+    locations: places,
+    isRepeatable: false,
+    annotations: { description, applied: [] }
+  })
+})
+
+export const defer = incremental("defer", ["FRAGMENT_SPREAD", "INLINE_FRAGMENT"], "Allows the fields of this fragment to come later than the rest of the response.", [])
+export const stream = incremental("stream", ["FIELD"], "Allows the items of this list to come later than the rest of the response.", [
+  ["initialCount", withDefault(scalars.Int, 0, "How many items come with the rest at least.")]
+])
+
+/** The directives of the proposal for incremental delivery. A schema has one when the application lists it, and no other directive may have its name. */
+export const incrementalDirectives: ReadonlyMap<string, DirectiveDefinition> = new Map([defer, stream].map((directive) => [directive.name, directive]))
 
 const appliedOf = ({ applied = [] }: Partial<AnnotationsPlan> = {}) => applied.map(({ name }) => `@${name}`)
 const inArguments = (args: ReadonlyMap<string, ArgumentPlan>) =>

@@ -157,6 +157,11 @@ export const bind = Effect.fnUntraced(function*<R>(
     }))
     return Result.fail(problems.length > errors.length ? [...errors, { message: `The request has more than ${limits.errors} errors` }] : errors)
   }
+  const postponed = plan.findPostponed(values)
+  if (postponed !== undefined) {
+    yield* countRefused("variables")
+    return Result.fail([{ message: `A subscription can only use "@${postponed.name}" when its argument "if" is false`, locations: [plan.locate(postponed.offset)] }])
+  }
   // Written so that a limit that is not a number refuses everything, instead of nothing.
   if (!(plan.estimate(values, limits.listSize) <= limits.work)) {
     yield* countRefused("work")

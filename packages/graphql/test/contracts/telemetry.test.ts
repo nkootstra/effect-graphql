@@ -79,6 +79,16 @@ describe("the metrics of an operation", () => {
       expect(counted(metrics)).toEqual({ [series]: 1 })
     }))
 
+  it.effect("count a subscription that a variable lets use @stream as one with a wrong variable", () =>
+    Effect.gen(function*() {
+      const Numbers = Gql.object("Numbers", Schema.Struct({}), { all: Gql.field({ output: Gql.list(Gql.Int), resolve: () => Effect.succeed([1]) }) })
+      const nested = Gql.subscription({ output: Numbers, subscribe: () => Effect.succeed(Stream.empty), resolve: () => Effect.succeed({}) })
+      const schema = yield* Gql.compile(Gql.schema({ query, subscription: { nested }, directives: [Gql.stream] }))
+      const document = "subscription ($on: Boolean!) { nested { all @stream(if: $on) } }"
+      const { metrics } = yield* observed(Effect.scoped(Gql.subscribe(schema, { document, variables: { on: true } })))
+      expect(counted(metrics)).toEqual({ "graphql_requests_refused reason=variables": 1 })
+    }))
+
   it.effect("count each event of a subscription, and not the subscription", () =>
     Effect.gen(function*() {
       const events = Gql.subscription({

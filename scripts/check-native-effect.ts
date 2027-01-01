@@ -67,8 +67,8 @@ const publicApi: ReadonlyMap<string, ReadonlyArray<string>> = new Map([[join(out
   "Instance", "Int", "InterfaceType", "InvalidCoordinateError", "InvalidRequestError", "InvalidSchemaError", "Literal", "LoaderOptions", "Location", "Named", "NullableArgumentType", "NullableInputOutputType",
   "NullableInputType", "NullableType", "ObjectType", "OutputType", "PreparedOperation", "PublicError", "RecordServices", "RecordSharedServices", "Request", "ResponseError", "ResponseMap",
   "ResponseValue", "ScalarOptions", "ScalarType", "SchemaDefinition", "SchemaElement", "SchemaLocation", "Signature", "String", "SubscribeOptions", "SubscriptionError", "SubscriptionField", "UnionType", "Variables", "annotate", "apply", "as",
-  "compile", "directive", "enum", "execute", "field", "input", "interface", "list", "loader", "mask", "nonNull", "object", "oneOf", "prepare", "property", "resolveCoordinate", "scalar", "schema",
-  "signature", "subscribe", "subscription", "toSDL", "union", "withDefault"
+  "compile", "defer", "directive", "enum", "execute", "field", "input", "interface", "list", "loader", "mask", "nonNull", "object", "oneOf", "prepare", "property", "resolveCoordinate", "scalar", "schema",
+  "signature", "stream", "subscribe", "subscription", "toSDL", "union", "withDefault"
 ]], [join(output, "http.d.ts"), ["RouteOptions", "route"]]])
 
 const tsc = join(root, "node_modules/.bin/tsc")

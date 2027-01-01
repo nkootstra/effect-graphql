@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import { typeName } from "./coercion.ts"
 import type { InputDefinition, LeafDefinition } from "./definition.ts"
 import { type Budget, fieldsOf, type Fragments, type On, quote, readFragments } from "./fragments.ts"
+import { checkIncremental, isStream } from "./incremental.ts"
 import { findDeepIntrospection, maximumLists } from "./introspection-depth.ts"
 import type { DirectiveNode, DocumentNode, FieldNode, FragmentNode, NameNode, OperationNode, OperationType, SelectionSetNode, TypeNode, ValueNode, VariableDefinitionNode } from "./language/ast.ts"
 import type { DocumentLimits } from "./language/source.ts"
@@ -74,7 +75,8 @@ export const variableType = <R>(node: TypeNode, types: Registry<R>): InputDefini
  *
  * It refuses introspection unless the caller allows that.
  */
-export const validate = <R>(document: DocumentNode, { directives, operations: operationTypes, types }: SchemaPlan<R>, limits: Pick<DocumentLimits, "depth" | "errors" | "selections">, introspection = false): Violations => {
+export const validate = <R>(document: DocumentNode, plan: SchemaPlan<R>, limits: Pick<DocumentLimits, "depth" | "errors" | "selections">, introspection = false): Violations => {
+  const { directives, operations: operationTypes, types } = plan
   const violations: Array<Violation> = []
   const literals: Array<LiteralCheck> = []
   let isFull = false
@@ -114,7 +116,7 @@ export const validate = <R>(document: DocumentNode, { directives, operations: op
       const pair = offsets.join(" ")
       if (!conflicts.has(pair) && conflicts.size <= limits.errors) conflicts.set(pair, { message: message(), offsets })
     }
-    const merging: Merging = { selections: { left: limits.selections }, comparisons: { left: limits.selections * comparisonsPerSelection }, idOf: makeFieldIds(), isKnown: makeKnownGroups(), refuse }
+    const merging: Merging = { selections: { left: limits.selections }, comparisons: { left: limits.selections * comparisonsPerSelection }, idOf: makeFieldIds(), isKnown: makeKnownGroups(), refuse, streamOn: directives.has("stream") ? makeFinder(isStream) : undefined }
     const isWithin = document.operations.every((operation) => {
       const root = rootOf(operation)
       return !isComposite(root) || validateMerging([{ parent: root, node: operation.selectionSet }], { types, fragments }, merging)
@@ -126,7 +128,7 @@ export const validate = <R>(document: DocumentNode, { directives, operations: op
       return { violations, literals, fragments }
     }
     // The budget above has counted the selections that this reads, and not their directives.
-    const conditions = makeConditions()
+    const conditions = makeFinder(({ name }) => name === "skip" || name === "include")
     for (const operation of document.operations) {
       const root = rootOf(operation)
       if (operation.type === "subscription" && isComposite(root)) checkSubscriptionRoot(operation, root, { types, fragments }, conditions, report)
@@ -174,6 +176,7 @@ export const validate = <R>(document: DocumentNode, { directives, operations: op
       report(`${quote(name)} selects more than ${maximumLists} lists inside each other, so its result could be very large`, [offset])
     }
   }
+  checkIncremental(document, plan, isBounded ? fragments : undefined, report)
   for (const { message, offsets } of conflicts.values()) report(message, offsets)
   return { violations, literals, fragments }
 }
@@ -199,13 +202,13 @@ const checkOperationTypes = ({ operations }: DocumentNode, known: ReadonlySet<Op
 }
 
 /**
- * Finds the first `@skip` or `@include` of a selection. It reads each list of
- * directives once for a document, because many operations can share a fragment.
+ * Finds the first directive of a selection that is wanted. It reads each list
+ * of directives once for a document, because many places can share a fragment.
  */
-const makeConditions = () => {
+const makeFinder = (isWanted: (directive: DirectiveNode) => boolean) => {
   const found = new Map<ReadonlyArray<DirectiveNode>, DirectiveNode | undefined>()
   return (directives: ReadonlyArray<DirectiveNode>): DirectiveNode | undefined => {
-    if (!found.has(directives)) found.set(directives, directives.find(({ name }) => name === "skip" || name === "include"))
+    if (!found.has(directives)) found.set(directives, directives.find(isWanted))
     return found.get(directives)
   }
 }
@@ -217,7 +220,7 @@ const makeConditions = () => {
  * Each problem names one place, or the two that do not go together. Many
  * operations can share a fragment, and each would repeat all places in it.
  */
-const checkSubscriptionRoot = <R>({ offset, selectionSet }: OperationNode, root: CompositePlan<R>, { fragments, types }: Pick<Scope<R>, "types" | "fragments">, conditionIn: ReturnType<typeof makeConditions>, report: Report) => {
+const checkSubscriptionRoot = <R>({ offset, selectionSet }: OperationNode, root: CompositePlan<R>, { fragments, types }: Pick<Scope<R>, "types" | "fragments">, conditionIn: ReturnType<typeof makeFinder>, report: Report) => {
   let conditional: number | undefined
   const fields = fieldsOf([{ parent: root, node: selectionSet }], fragments, (parent, condition) =>
     condition === undefined || conditionOf(condition, types)?.possible.has(root.name) === true ? parent : undefined, ({ directives }) => {
@@ -554,6 +557,8 @@ interface Merging {
   /** Whether these fields have been compared before, as they are again for each object type that adds nothing to them. */
   readonly isKnown: (group: ReadonlyArray<Pick<On<unknown, FieldNode>, "node">>) => boolean
   readonly refuse: Refuse
+  /** Gives the `@stream` of a field. Absent when the schema does not have it. */
+  readonly streamOn: ReturnType<typeof makeFinder> | undefined
 }
 
 /**
@@ -569,7 +574,7 @@ const validateMerging = <R>(
   rules: ReadonlyArray<Rule> = ["shape", "field"]
 ): boolean => {
   const { fragments, types } = scope
-  const { comparisons, idOf, isKnown, refuse } = merging
+  const { comparisons, idOf, isKnown, refuse, streamOn } = merging
   // The rule for shapes holds for all fields, so it reads each of them, and once.
   const budget = rules.includes("shape") ? merging.selections : comparisons
   const fields = fieldsOf(
@@ -595,6 +600,10 @@ const validateMerging = <R>(
       const conflict = findConflict(same, ({ node }) => idOf(node))
       if (conflict !== undefined) return conflicting(conflict, conflict[0].node.name === conflict[1].node.name ? "have different arguments" : "are different fields")
     }
+    // Also for fields that are never on the same object, as the proposal for incremental delivery says.
+    const streamed = streamOn !== undefined && rules.includes("shape") ? group.find(({ node }) => streamOn(node.directives) !== undefined) : undefined
+    const other = streamed && group.find((field) => field !== streamed)
+    if (streamed !== undefined && other !== undefined) return conflicting([streamed, other], `cannot be merged when one has "@stream"`)
     const conflict = rules.includes("shape") ? findConflict(group, (field) => shapeOf(field, types)) : undefined
     if (conflict !== undefined) return conflicting(conflict, "have different types")
     if (sameObject.length <= 1) return mergeBelow(group, rules)
