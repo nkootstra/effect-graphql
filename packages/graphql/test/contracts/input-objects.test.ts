@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Array as Arr, Effect, Schema, SchemaGetter } from "effect"
+import { Array as Arr, Deferred, Effect, Schema, SchemaGetter } from "effect"
 import * as Gql from "../../src/index.ts"
 import { definition } from "../../src/internal/definition.ts"
 import { findDefaultCycles, findUnbuildable } from "../../src/internal/input-cycles.ts"
@@ -885,3 +885,24 @@ describe("the limit on input values", () => {
       expect(count.started).toBe(12)
     }))
 })
+
+it.effect("arguments are decoded without a permit, so a resolver that holds the only one can wait for them", () =>
+  Effect.gen(function*() {
+    const isDecoded = yield* Deferred.make<void>()
+    let isRunning = false
+    const Slow = Gql.scalar("Slow", {
+      codec: Schema.String.pipe(Schema.decode({
+        decode: SchemaGetter.transformEffect((text: string) => Effect.as(isRunning ? Deferred.succeed(isDecoded, undefined) : Effect.void, text)),
+        encode: SchemaGetter.transform((text: string) => text)
+      }))
+    })
+    const query = {
+      waits: Gql.field({ output: Int, resolve: () => Effect.as(Deferred.await(isDecoded), 1) }),
+      f: Gql.field({ args: { value: Slow }, output: Int, resolve: () => Effect.succeed(2) })
+    }
+    const schema = yield* Gql.compile(Gql.schema({ query }), { concurrency: 1 })
+    // That decodes the value once too, to validate it.
+    const operation = yield* Gql.prepare(schema, `{ waits f(value: "a") }`)
+    isRunning = true
+    expect(yield* Gql.execute(schema, { operation })).toEqual({ data: { waits: 1, f: 2 } })
+  }))
