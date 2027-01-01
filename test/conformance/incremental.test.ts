@@ -1,0 +1,342 @@
+import { beforeAll, describe, expect, it } from "vitest"
+import { completeProblems } from "./agreement.ts"
+import { runReference } from "./engines.ts"
+import { generateCases, incremental } from "./generated.ts"
+import { incrementalProblems, type Merged, mergePayloads, partDifferences, responseProblems } from "./incremental.ts"
+import type { Complete, EngineReport, Json, Outcome } from "./outcome.ts"
+
+/** An error, as it is read from a response. */
+const at = (...path: ReadonlyArray<string | number>) => ({ path, locations: [{ line: 1, column: path.length }] })
+/** The same error, as it is in a response. */
+const thrownAt = (...path: ReadonlyArray<string | number>) => ({ message: "It failed", ...at(...path) })
+const merged = (items: ReadonlyArray<Json>, parts: Merged["parts"]): Merged => ({ data: { list: items }, errors: [], parts })
+const inside = (index: number) => ({ kind: "defer", path: ["list", index] }) as const
+
+describe("reference only: responses of GraphQL.js in parts", () => {
+  const schema = `${incremental} type Query { user: User slow: Int } type User { id: ID name: String! best: User friends: [User!] }`
+  const answer = (document: string, root: { readonly [key: string]: Json }): Outcome => {
+    const outcome = runReference([{ id: "one", schema, root, document }]).outcomes["one"]
+    if (outcome === undefined) throw new Error("GraphQL.js did not run the request")
+    return outcome
+  }
+  const failure = { $error: "It failed" }
+
+  it("give a client everything in the end", () => {
+    const friends = [{ id: "2", name: "Bo" }, { id: "3", name: "Cy" }]
+    const document = `{ user { id friends @stream(initialCount: 1, label: "friends") { id ... @defer { name } } } ... @defer(label: "more") { user { best { id } } slow } }`
+    const outcome = answer(document, { user: { id: "1", best: { id: "4" }, friends }, slow: { $after: "User.best", $value: 5 } })
+    expect(outcome.data).toBeUndefined()
+    const { merged: whole, problems } = mergePayloads("one", outcome.payloads ?? [])
+    expect(problems).toEqual([])
+    expect(whole.data).toEqual({ user: { id: "1", friends, best: { id: "4" } }, slow: 5 })
+    expect(whole.errors).toEqual([])
+    expect(whole.parts).toHaveLength(4)
+    expect(whole.parts).toEqual(expect.arrayContaining([
+      { kind: "stream", path: ["user", "friends"], label: "friends" },
+      { kind: "defer", path: ["user", "friends", 0] },
+      { kind: "defer", path: ["user", "friends", 1] },
+      { kind: "defer", path: [], label: "more" }
+    ]))
+  })
+
+  it("come with what is possible without any part", () => {
+    const { complete } = answer("{ user { id friends @stream { name } ... @defer { name } } }", { user: { id: "1", name: failure, friends: [{ name: "Bo" }] } })
+    expect(complete).toMatchObject({
+      data: { user: { id: "1", friends: [{ name: "Bo" }], name: null } },
+      errors: [{ path: ["user", "name"], nulls: ["user"] }]
+    })
+    expect(complete?.calls.map(({ call }) => call)).toEqual(["Query.user", "User.id", "User.friends", "User.name", "User.name"])
+  })
+
+  it("come at once when no directive is active", () => {
+    const outcome = answer("{ user { id ... @defer(if: false) { name } friends @stream(if: false) { id } } }", { user: { id: "1", name: "Ada", friends: [] } })
+    expect(outcome).toMatchObject({ data: { user: { id: "1", name: "Ada", friends: [] } }, errors: [] })
+    expect(outcome).not.toHaveProperty("payloads")
+  })
+})
+
+describe("generated cases with parts", () => {
+  // Fixed, so that this test gives the same answer each time.
+  const generated = generateCases(1, 3_000, { isDivided: true })
+  let outcomes: EngineReport["outcomes"] = {}
+  beforeAll(() => {
+    outcomes = runReference(generated).outcomes
+  }, 60_000)
+
+  it("follow the protocol and give what is possible with GraphQL.js", () => {
+    const found = generated.flatMap(({ document, id, variables }) => {
+      const outcome = outcomes[id]
+      if (outcome === undefined) throw new Error(`GraphQL.js did not run ${id}`)
+      if (outcome.phase !== "execute") return []
+      const problems = outcome.complete === undefined ? ["nothing says what is possible"] : [...completeProblems(outcome.complete), ...responseProblems(id, outcome, outcome.complete)]
+      return problems.length === 0 ? [] : [{ id, document, variables, problems }]
+    })
+    expect(found).toEqual([])
+  })
+
+  it("reach both kinds of parts, that arrive and that fail, inside each other and in more than two payloads", () => {
+    const divided = Object.entries(outcomes).flatMap(([id, { payloads }]) => payloads === undefined ? [] : [{ payloads, parts: mergePayloads(id, payloads).merged.parts }])
+    const count = (isWanted: (one: typeof divided[number]) => boolean) => divided.filter(isWanted).length
+    for (const kind of ["defer", "stream"]) {
+      expect(count(({ parts }) => parts.some((part) => part.kind === kind && part.errors === undefined))).toBeGreaterThan(50)
+      expect(count(({ parts }) => parts.some((part) => part.kind === kind && part.errors !== undefined))).toBeGreaterThan(4)
+    }
+    expect(count(({ parts }) => parts.some(({ label }) => label !== undefined))).toBeGreaterThan(50)
+    // A part inside another one, and fields deeper than the place of their part.
+    expect(count(({ payloads }) => JSON.stringify(payloads.slice(1)).includes(`"pending"`))).toBeGreaterThan(50)
+    expect(count(({ payloads }) => JSON.stringify(payloads).includes(`"subPath"`))).toBeGreaterThan(10)
+    expect(count(({ payloads }) => payloads.length > 2)).toBeGreaterThan(25)
+  })
+})
+
+describe("harness only: the payloads of one response", () => {
+  const first = {
+    data: { user: { id: "1", friends: [{ name: "Bo" }] } },
+    pending: [{ id: "0", path: ["user"], label: "more" }, { id: "1", path: ["user", "friends"] }],
+    hasNext: true
+  }
+  const deferred = { id: "0", data: { name: "Ada" } }
+  const streamed = { id: "1", items: [{ name: "Cy" }] }
+  const last = {
+    incremental: [deferred, streamed],
+    completed: [{ id: "0" }, { id: "1" }],
+    hasNext: false
+  }
+
+  it("are put together without changing them", () => {
+    const named = { pending: [{ id: "2", path: ["user", "friends", 1] }], incremental: [{ id: "2", data: { id: "3" } }], completed: [{ id: "2" }], hasNext: false }
+    const payloads = [first, { ...last, hasNext: true }, named]
+    const before = structuredClone(payloads)
+    expect(mergePayloads("one", payloads)).toEqual({
+      merged: {
+        data: { user: { id: "1", name: "Ada", friends: [{ name: "Bo" }, { name: "Cy", id: "3" }] } },
+        errors: [],
+        parts: [{ kind: "defer", path: ["user"], label: "more" }, { kind: "stream", path: ["user", "friends"] }, { kind: "defer", path: ["user", "friends", 1] }]
+      },
+      problems: []
+    })
+    expect(payloads).toEqual(before)
+  })
+
+  it("can announce a part in what they bring, and add fields below the place of a part", () => {
+    const payloads = [
+      { data: { a: { b: {} } }, pending: [{ id: "x", path: [] }], hasNext: true },
+      { pending: [{ id: "y", path: ["a", "c"] }], incremental: [{ id: "x", subPath: ["a"], data: { c: [] } }], completed: [{ id: "x" }], hasNext: true },
+      { incremental: [{ id: "y", items: [1] }], hasNext: true },
+      { completed: [{ id: "y" }], hasNext: false }
+    ]
+    expect(mergePayloads("one", payloads)).toEqual({
+      merged: { data: { a: { b: {}, c: [1] } }, errors: [], parts: [{ kind: "defer", path: [] }, { kind: "stream", path: ["a", "c"] }] },
+      problems: []
+    })
+  })
+
+  it("can bring no items, and can be the only one", () => {
+    const only = { ...first, incremental: [deferred, { id: "1", items: [] }], completed: last.completed, hasNext: false }
+    const { merged: whole, problems } = mergePayloads("one", [only])
+    expect(problems).toEqual([])
+    expect(whole.data).toEqual({ user: { id: "1", name: "Ada", friends: [{ name: "Bo" }] } })
+  })
+
+  it("keep the errors of values apart from those of a part that did not arrive", () => {
+    const payloads = [
+      { ...first, errors: [thrownAt("first")] },
+      { ...last, incremental: [{ ...deferred, errors: [thrownAt("user", "name")] }], completed: [{ id: "0" }, { id: "1", errors: [thrownAt("user", "friends", 1)] }] }
+    ]
+    const { merged: whole, problems } = mergePayloads("one", payloads)
+    expect(problems).toEqual([])
+    expect(whole.errors).toEqual([at("first"), at("user", "name")])
+    expect(whole.parts[1]).toEqual({ kind: "stream", path: ["user", "friends"], errors: [at("user", "friends", 1)] })
+  })
+
+  it.each<readonly [string, ReadonlyArray<Json>, ReadonlyArray<string>]>([
+    ["a payload that is no object", [first, null, last], ["payload 2: is not an object"]],
+    ["an unknown key", [{ ...first, path: [] }, last], ["payload 1: it has the key path"]],
+    ["data after the first payload", [first, { ...last, data: {} }], ["payload 2: it has the key data"]],
+    ["no data at the start", [{ ...first, data: null }, { completed: last.completed, hasNext: false }], [
+      "payload 1: has no data that parts can be added to",
+      `payload 1: "0" is for ["user"], which is not an object or a list`,
+      `payload 1: "1" is for ["user","friends"], which is not an object or a list`
+    ]],
+    ["no part at the start", [{ data: {}, hasNext: false }], ["payload 1: announces no part"]],
+    ["an end that is not the last payload", [{ ...first, hasNext: false }, last], ["payload 1: hasNext is false"]],
+    ["a last payload that is not the end", [first, { ...last, hasNext: true }], ["payload 2: hasNext is true"]],
+    ["an empty list", [first, { ...last, pending: [] }], ["payload 2: pending is not a list with entries"]],
+    ["something else than a list", [first, { ...last, pending: {} }], ["payload 2: pending is not a list with entries"]],
+    ["an entry without an identifier", [first, { ...last, completed: [...last.completed, {}] }], ["payload 2: completed has an entry without an id"]],
+    ["a part that nothing announced", [first, { ...last, incremental: [deferred, streamed, { id: "2", data: {} }] }], [`payload 2: nothing has announced "2"`]],
+    ["a part that is announced twice", [first, { ...last, pending: [{ id: "0", path: ["user"] }] }], [`payload 2: "0" is announced twice`]],
+    ["a part without a place", [{ ...first, pending: [...first.pending, { id: "2" }] }, last], [`payload 1: "2" has no valid path and label`]],
+    ["a label that is null", [{ ...first, pending: [...first.pending, { id: "2", path: [], label: null }] }, last], [`payload 1: "2" has no valid path and label`]],
+    ["a part for a value without fields", [{ ...first, pending: [...first.pending, { id: "2", path: ["user", "id"] }] }, { ...last, completed: [...last.completed, { id: "2" }] }], [`payload 1: "2" is for ["user","id"], which is not an object or a list`]],
+    ["a part that is completed twice", [first, { ...last, completed: [...last.completed, { id: "0" }] }], [`payload 2: "0" was completed before`]],
+    ["a part that is never completed", [first, { ...last, completed: [{ id: "0" }] }], [`nothing has completed "1"`]],
+    ["more of a part after its end", [first, { ...last, hasNext: true }, { incremental: [{ id: "1", items: [1] }], hasNext: false }], [`payload 3: "1" was completed before`]],
+    ["fields that come twice", [first, { ...last, incremental: [deferred, streamed, { id: "0", data: { name: "Ada" } }] }], [`payload 2: ["user","name"] comes twice`]],
+    ["fields for a place that is not there", [first, { ...last, incremental: [{ ...deferred, subPath: ["best"] }] }], [`payload 2: "0" has no fields, or ["user","best"] is not an object that they can be added to`]],
+    ["an entry with no fields", [first, { ...last, incremental: [{ id: "0" }] }], [`payload 2: "0" has no fields, or ["user"] is not an object that they can be added to`]],
+    ["a subPath that is no path", [first, { ...last, incremental: [{ ...deferred, subPath: "best" }] }], [`payload 2: "0" has a subPath that is no path`]],
+    ["items for an object", [first, { ...last, incremental: [{ id: "0", items: [1] }] }], [`payload 2: "0" has items, and ["user"] is not a list that they can be added to`]],
+    ["items that are no list", [first, { ...last, incremental: [{ id: "1", items: null }] }], [`payload 2: "1" has items, and ["user","friends"] is not a list that they can be added to`]],
+    ["fields for an item of a stream", [first, { ...last, incremental: [{ id: "1", subPath: [0], data: { id: "2" } }] }], [`payload 2: "1" has fields, and is for a list`]],
+    ["extensions in an entry", [first, { ...last, incremental: [{ ...deferred, extensions: {} }] }], ["payload 2: incremental has the key extensions"]],
+    ["nothing at all", [], ["there are no payloads"]],
+    ["a label where a part gets its value", [first, { ...last, incremental: [{ ...deferred, label: "more" }] }], ["payload 2: incremental has the key label"]],
+    ["both items and fields", [first, { ...last, incremental: [{ ...streamed, data: {} }] }], ["payload 2: incremental has the key data"]]
+  ])("are refused with %s", (_name, payloads, expected) => {
+    expect(mergePayloads("one", payloads).problems).toEqual(expected)
+  })
+})
+
+describe("harness only: a response in parts is compared with what is possible", () => {
+  const user = ["user"]
+  const friends = ["user", "friends"]
+  const [name, friend, key] = [at("user", "name"), at("user", "friends", 1, "name"), at("user", "best", "key")]
+  /** `name` can be null. The friends and their names cannot, and neither can `key`. */
+  const complete: Complete = {
+    data: { user: { id: "1", name: null, friends: [{ name: "Bo" }, { name: null }, { name: "Cy" }], best: { key: null } } },
+    needsError: [],
+    calls: [{ call: "Query.user", path: user }],
+    errors: [{ ...name, nulls: ["user", "name"] }, { ...friend, nulls: friends }, { ...key, nulls: ["user", "best"] }]
+  }
+  const outcome: Outcome = { phase: "execute", errors: [], calls: ["Query.user"], origins: [[]] }
+  const stream = { kind: "stream", path: friends, errors: [friend] } as const
+  const best = { kind: "defer", path: ["user", "best"], errors: [key] } as const
+  /** The stream fails at its second item, and the part of `best` at its key. */
+  const right = {
+    data: { user: { id: "1", name: null, friends: [{ name: "Bo" }], best: {} } },
+    errors: [name],
+    parts: [stream, best]
+  } satisfies Merged
+  const withUser = (fields: { readonly [key: string]: Json }): Merged => ({ ...right, data: { user: { ...right.data.user, ...fields } } })
+
+  it("allows a part that fails, and a null that an error makes", () => {
+    expect(incrementalProblems(right, outcome, complete)).toEqual([])
+    expect(incrementalProblems({ data: { user: { ...right.data.user, friends: null, best: null } }, errors: [name, friend, key], parts: [] }, outcome, complete)).toEqual([])
+  })
+
+  it("allows an error for a null inside one that another error makes", () => {
+    const pet = at("user", "best", "pet")
+    const possible: Complete = { ...complete, data: { user: { best: { key: null, pet: null } } }, errors: [{ ...key, nulls: ["user", "best"] }, { ...pet, nulls: pet.path }] }
+    expect(incrementalProblems({ data: { user: { best: null } }, errors: [pet, key], parts: [] }, outcome, possible)).toEqual([])
+  })
+
+  it("allows a stream that loses the items that came together with the one that failed", () => {
+    expect(incrementalProblems(withUser({ friends: [] }), outcome, complete)).toEqual([])
+  })
+
+  it("allows a location that comes twice, for a fragment that is used twice", () => {
+    const twice = { ...name, locations: [...name.locations, ...name.locations] }
+    expect(incrementalProblems({ ...right, errors: [twice] }, outcome, complete)).toEqual([])
+    const data = { user: { id: "1", name: null } }
+    const atOnce: Complete = { ...complete, data, needsError: [["user", "name"]], errors: [{ ...name, nulls: ["user", "name"] }] }
+    expect(responseProblems("one", { ...outcome, data, errors: [twice] }, atOnce)).toEqual([])
+    expect(responseProblems("one", { ...outcome, data, errors: [] }, atOnce)).toEqual([`errors: none of them makes ["user","name"] null`, `errors: ["user","name"] is missing`])
+  })
+
+  const { best: _best, ...withoutBest } = right.data.user
+  const { id: _id, ...withoutId } = right.data.user
+  it.each<readonly [string, Merged, ReadonlyArray<string>]>([
+    ["an error that is not possible", { ...right, errors: [name, at("user", "id")] }, [`errors: ${JSON.stringify(at("user", "id"))} is not possible`]],
+    ["an error at another location", { ...right, errors: [{ ...name, locations: [{ line: 9, column: 9 }] }] }, [
+      `errors: {"path":["user","name"],"locations":[{"line":9,"column":9}]} is not possible`,
+      `errors: ["user","name"] is missing`
+    ]],
+    ["two errors at one place", { ...right, errors: [name, name] }, [`errors: one place has two in ${JSON.stringify([name, name])}`]],
+    ["a null without its error", { ...right, errors: [] }, [`errors: ["user","name"] is missing`]],
+    ["a null that no error makes", withUser({ id: null }), [`data: no error makes ["user","id"] null`]],
+    ["another value", withUser({ id: "2" }), [`data: ["user","id"] is "2" instead of "1"`]],
+    ["a field that is not selected", withUser({ age: 3 }), [`data: ["user","age"] is not selected`]],
+    ["a field that is missing", { ...right, data: { user: withoutBest }, parts: [stream] }, [`data: ["user","best"] is missing`]],
+    ["a field that is missing outside the part that failed", { ...right, data: { user: withoutId } }, [`data: ["user","id"] is missing`]],
+    ["a field that is missing in an item of a stream that failed", withUser({ friends: [{}] }), [`data: ["user","friends",0,"name"] is missing`]],
+    ["items that are missing", { ...right, parts: [best] }, [`data: ["user","friends"] has 1 items of 3`]],
+    ["too many items", { ...withUser({ friends: [{ name: "Bo" }, { name: null }, { name: "Cy" }, {}] }), errors: [name], parts: [best] }, [
+      `data: ["user","friends"] has 4 items instead of 3`,
+      `errors: ["user","friends",1,"name"] is missing`
+    ]],
+    ["an error that leaves its null out", { ...right, errors: [name, friend] }, [`errors: ["user","friends",1,"name"] does not make ["user","friends"] null`]],
+    ["a part that failed without a loss", { ...right, parts: [...right.parts, { kind: "stream", path: ["user", "id"], errors: [] }] }, [`parts: ["user","id"] failed, and nothing of it is missing`]],
+    ["a stream that failed while only fields of its items are missing", {
+      data: { user: { ...right.data.user, friends: [{}, { name: null }, { name: "Cy" }] } },
+      errors: [name],
+      parts: [{ ...stream, errors: [] }, { kind: "defer", path: [...friends, 0], errors: [] }, best]
+    }, [
+      `errors: ["user","friends",1,"name"] is missing`,
+      `parts: ["user","friends"] failed, and nothing of it is missing`
+    ]],
+    ["a part that fails for an error that is not inside it", { ...right, parts: [{ kind: "stream", path: friends, errors: [key] }, best] }, [`parts: ["user","best","key"] cannot make ["user","friends"] fail`]],
+    ["a part that fails for an error that a null in it stops", { ...right, data: { user: withoutBest }, parts: [stream, { kind: "defer", path: user, errors: [key] }] }, [`parts: ["user","best","key"] cannot make ["user"] fail`]]
+  ])("finds %s", (_name, response, expected) => {
+    expect(incrementalProblems(response, outcome, complete)).toEqual(expected)
+  })
+
+  it("finds a resolver that did not run, or ran too often", () => {
+    for (const calls of [[], ["Query.user", "Query.user"]]) {
+      const ran = { ...outcome, calls, origins: calls.map(() => []) }
+      expect(incrementalProblems(right, ran, complete)).toEqual([expect.stringMatching(/^calls: .* is not possible$/)])
+    }
+  })
+
+  it("finds root fields of a mutation that start in another order, and allows that a part of one runs after the next", () => {
+    const possible: Complete = {
+      data: { a: { id: "1" }, b: { id: "2" } },
+      needsError: [],
+      calls: [{ call: "Mutation.a", path: ["a"] }, { call: "User.id", path: ["a", "id"] }, { call: "Mutation.b", path: ["b"] }, { call: "User.id", path: ["b", "id"] }],
+      errors: []
+    }
+    const whole: Merged = { data: possible.data, errors: [], parts: [{ kind: "defer", path: ["a"] }] }
+    const ran = { ...outcome, calls: ["Mutation.a", "Mutation.b", "User.id", "User.id"], origins: [[], [], [1], [0]] }
+    expect(incrementalProblems(whole, ran, possible)).toEqual([])
+    expect(incrementalProblems(whole, { ...ran, calls: ["Mutation.b", "Mutation.a", "User.id", "User.id"] }, possible)).toEqual([
+      `calls: ["Mutation.b","Mutation.a"] do not start in the order ["Mutation.a","Mutation.b"]`
+    ])
+    // The part is below the second one, so nothing below the first can wait.
+    expect(incrementalProblems({ ...whole, parts: [{ kind: "defer", path: ["b"] }] }, ran, possible)).toEqual([
+      expect.stringContaining("has a root field that starts before the one before it has ended")
+    ])
+  })
+
+  it("finds a resolver that ran and failed without an error for it, unless it belongs to a part that did not arrive", () => {
+    const lock = at("user", "best", "lock")
+    const possible: Complete = {
+      ...complete,
+      data: { user: { best: { key: null, lock: null } } },
+      calls: [{ call: "Query.user", path: user }, { call: "User.best", path: best.path }, { call: "Best.key", path: key.path }, { call: "Best.lock", path: lock.path }],
+      errors: [key, lock].map((error) => ({ ...error, nulls: ["user", "best"] }))
+    }
+    const ran = { ...outcome, calls: ["Query.user", "User.best", "Best.key", "Best.lock"], origins: [[], [0], [1], [1]] }
+    expect(incrementalProblems({ data: { user: { best: {} } }, errors: [], parts: [best] }, ran, possible)).toEqual([])
+    const nulled: Merged = { data: { user: { best: null } }, errors: [key], parts: [] }
+    expect(incrementalProblems(nulled, { ...ran, calls: ["Query.user", "User.best", "Best.key"], origins: [[], [0], [1]] }, possible)).toEqual([])
+    expect(incrementalProblems(nulled, ran, possible)).toEqual([expect.stringMatching(/^calls: .* is not possible$/)])
+  })
+})
+
+describe("harness only: two engines divide the same response", () => {
+  const stream = { kind: "stream", path: ["list"], label: "l", errors: [at("list", 1)] } as const
+
+  it("in any order, with the items that came before a failure, and with any reason for it", () => {
+    const left = merged([{}], [stream, inside(0)])
+    expect(partDifferences(left, merged([{}, {}], [inside(1), inside(0), { ...stream, errors: [at("list", 2)] }]))).toEqual([])
+    expect(partDifferences(merged([{}, {}], [stream, inside(0), inside(1)]), left)).toEqual([])
+  })
+
+  it.each<readonly [string, Merged["parts"]]>([
+    ["a part that only one of them has", [stream]],
+    ["another label", [{ ...stream, label: "m" }, inside(0)]],
+    ["another place", [stream, { kind: "defer", path: [] }]],
+    ["another kind", [stream, { ...inside(0), kind: "stream" }]],
+    ["a part that failed in only one of them", [{ kind: "stream", path: ["list"], label: "l" }, inside(0)]]
+  ])("but not with %s", (_name, parts) => {
+    const [left, right] = [merged([{}], [stream, inside(0)]), merged([{}], parts)]
+    expect(partDifferences(left, right)).toHaveLength(1)
+    expect(partDifferences(right, left)).toHaveLength(1)
+  })
+
+  it("but not with other parts in the items of a stream that arrived", () => {
+    const whole = { kind: "stream", path: ["list"] } as const
+    expect(partDifferences(merged([{}], [whole]), merged([{}, {}], [whole, inside(1)]))).toHaveLength(1)
+    expect(partDifferences(merged([{}, {}], [whole, inside(1)]), merged([{}, {}], [whole]))).toHaveLength(1)
+  })
+})

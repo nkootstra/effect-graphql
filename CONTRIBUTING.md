@@ -119,6 +119,8 @@ GraphQL.js is pinned as a second opinion. If it disagrees with a case, the speci
 
 `test/conformance/generated.ts` makes requests from a seed. They have no expected result, so the library and GraphQL.js have to agree about them, apart from what `agreement.ts` says that the specification leaves open. All locations of an execution error, the place of a syntax error and the wrong variables have to be the same too. That is stricter than the specification, so a new difference in them can also be a valid change upstream. The tests use a fixed seed and the nightly comparison a new one. When it finds a difference, decide from the specification who is right, and add a case to the corpus. The report has the command that repeats the comparison.
 
+`test/conformance/incremental.ts` reads responses in parts, for the [proposal](https://github.com/graphql/graphql-spec/pull/1110) for `@defer` and `@stream`. It checks that the payloads follow the protocol, puts them together, and compares the result with what is possible. Engines may divide the same response differently, so it never compares payloads. Its tests run with GraphQL.js only. The library gives one complete result, and `sdl.ts` cannot declare the two directives for it yet.
+
 Every night a workflow builds the newest GraphQL.js commit and runs the same cases with it. It does not block pull requests. To repeat a run, use the command in its report. It checks out the same commit of this repository and sets `UPSTREAM_SHA`. A difference is a reason to read the upstream change, not to change an expected result. When the run warns that a specification published a new edition, a maintainer opens an issue to review its changed rules, the cases, the migration and the compatibility.
 
 ## Changesets and releases
