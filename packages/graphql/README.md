@@ -170,9 +170,11 @@ A mutation that is stopped has done the writes that ended before that, and nothi
 
 Set `listSize` to what your lists usually have at most, and `work` to what your largest real query needs. The query that tools such as GraphiQL send to read the schema has an estimate of about 56,000, and really needs about 12 for each field of your schema, 10 more for each argument, and up to 5 more for each list or `nonNull` around a type. Raise `work` for a schema with more than a few thousand fields. To turn the limit off for clients that you trust, use `Number.MAX_SAFE_INTEGER`.
 
+**A query of less than 1,000 characters can start almost 100,000 resolvers.** A field with a resolver costs as much `work` as a property, so 98 aliases of one such field below a list of 1,000 objects fit in the default. Set `listSize` to what your lists really have, which refuses such a query before it runs, and read from your backend with a [loader](#batching), which asks once for each key.
+
 The limits do not cover what your resolvers do, or the size of the variables before `execute` gets them. Limit the size of a request before you read it. Resolvers that use the same variable can get the same object, so do not change it.
 
-A request gives others a turn while it runs, and stops at an interruption, so a deadline with `Effect.timeout` works. A large request is therefore not synchronous, also when all its resolvers are: `Effect.runSync` works for small ones only. Lists of an interface or a union cost the most, because selections for one of the types make the library plan again for each combination of types. A request keeps at most 50,000 selections of these plans, or one that is larger, drops the oldest and plans them again when it needs them. The objects that are not finished use at most as many at each depth. Others wait, so such a query can run fewer resolvers at once than `concurrency` allows.
+A request gives others a turn while it runs, and stops at an interruption, so a deadline with `Effect.timeout` works. That happens between two fields: not inside a resolver that is synchronous, and not while the arguments of one field are read, with the [codecs](#enums-and-your-own-scalars) of your scalars. A large request is therefore not synchronous, also when all its resolvers are: `Effect.runSync` works for small ones only. Lists of an interface or a union cost the most, because selections for one of the types make the library plan again for each combination of types. A request keeps at most 50,000 selections of these plans, or one that is larger, drops the oldest and plans them again when it needs them. The objects that are not finished use at most as many at each depth. Others wait, so such a query can run fewer resolvers at once than `concurrency` allows.
 
 ## Serve it over HTTP
 
@@ -394,7 +396,7 @@ A field has no span of its own, because a response can have thousands of them. G
 
 No label has a text of the client, not even the name of an operation. A metric keeps every combination of its labels, so a client could fill the memory with those. Spans do have such text: the name of the operation, and in a `GraphQL.prepare` that failed the errors for the client, which name parts of its document.
 
-When a resolver fails with something that the client may not see, the log has its cause and the annotation `graphql.field`, such as `User.name`. A cause can have personal data in it, so protect the log as you protect the data.
+When a resolver fails with something that the client may not see, the log has its cause and the annotation `graphql.field`, such as `User.name`. A cause can have personal data in it, so protect the log as you protect the data. Each field that fails has its own entry, so when a service is away, one short query on a long list can write megabytes. Limit that in your logger, or where the log goes.
 
 **Over HTTP, GET requests have the document and the variables in their URL.** The span that Effect makes for each request records that URL, and so do most proxies. Hide these parameters around the server:
 
@@ -499,7 +501,7 @@ Fields that run at the same time and ask for a key before the resolver starts ar
 - **A key is read once.** Fields that ask for a key that the loader has, or is reading, get the same result. That holds for a failure too.
 - **A resolver can ask for more than one key,** for example with `Effect.forEach` and its option `concurrency: "unbounded"`. All of them are in the batch, whatever the `concurrency` of the schema is.
 - **A resolver that does something else first comes later,** and is then in another batch.
-- **Large requests take turns.** After about 1,000 objects and selections a request lets others run, and what comes after that is in another batch. With one field below each item of a list and a very high `concurrency`, a batch has at most 500 keys.
+- **Large requests take turns.** After about 1,000 objects and selections a request lets others run, and what comes after that is in another batch. With one field below each item of a list and a very high `concurrency`, a batch has at most 500 keys. The values in the arguments of a field also count, except for the first 10, so long lists in them make the batches below smaller. Those 10 may not be free after a value for a scalar whose codec waits for something. With two lists of 3 numbers after such a value, or as defaults, 150 keys came in two batches instead of one. Send the whole argument as a variable to avoid this, because a variable is decoded once.
 
 None of these is a maximum that a backend can rely on. `RequestResolver.batchN` sets one. `RequestResolver.makeGrouped` splits them by a key.
 
@@ -820,7 +822,17 @@ const joined = Gql.field({
 
 - Clients see the names of an enum, such as `ADMIN`. Resolvers return and receive the values, such as `"admin"`. TypeScript widens a literal inside `Effect.succeed` to `string`, so write `Effect.succeed("admin" as const)` there.
 - The codec of a scalar decodes what a client sends and encodes what a resolver returns. It cannot need services. A value that it refuses is an error of the request when it comes from the client, and a masked error of the field when it comes from a resolver. A literal with a variable inside, such as `{ from: $day }`, is only complete when the operation runs, so refusing that is an error of the field. Without a `literal` function, it is still an error of the request when it has a part that no JSON looks like, such as an enum value.
-- A value that is written in the document reaches the codec as the JSON that it looks like. For another reading, such as an integer that is too large for a JavaScript number, pass `literal`: `Gql.scalar("Big", { codec: Schema.BigIntFromString, literal: (value) => value.kind === "Int" ? value.text : undefined })`. Introspection writes a default as a literal that this function reads as the same value, and `compile` refuses a default for which it finds none.
+- A value that is written in the document reaches the codec as the JSON that it looks like. For another reading, such as an integer that is too large for a JavaScript number, pass `literal`, as `Big` does below. Introspection writes a default as a literal that this function reads as the same value, and `compile` refuses a default for which it finds none.
+- **A codec has to limit its own work.** It runs for each object that a field is read from, and nothing can interrupt it while it does. So give a text or a number a maximum length before you do something with it that takes long. Reading an integer of 125,000 digits takes milliseconds, and a query can ask for that 1,000 times:
+
+```ts
+const Digits = Schema.String.check(Schema.isMaxLength(1_000))
+
+const Big = Gql.scalar("Big", {
+  codec: Digits.pipe(Schema.decodeTo(Schema.BigIntFromString)),
+  literal: (value) => value.kind === "Int" ? value.text : undefined
+})
+```
 
 ### Interfaces and unions
 

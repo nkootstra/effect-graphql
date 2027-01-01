@@ -88,8 +88,13 @@ const catchPropagated = <A, E, R>(completion: Effect.Effect<A, Propagated, R>, n
     return Effect.andThen(Cause.hasDies(others) ? Effect.logError("A cancelled GraphQL field failed to clean up", others) : Effect.void, next)
   })
 
-/** After how much work of one request other requests, deadlines and interruptions get a turn, counted in selections, objects and items of lists. */
+/**
+ * After how much work of one request other requests, deadlines and interruptions get a turn, counted in selections,
+ * objects and items of lists. The values in arguments have the same number of their own.
+ */
 const workPerTurn = 1_000
+/** As many values of a field are free. So fields with a few small arguments take no more turns than those without. */
+const freeValues = 10
 /** Items of a list start in groups of this size. Less work than this waits only when the turn is full, because waiting costs more. */
 const workTogether = 50
 
@@ -120,6 +125,32 @@ const makeWaiting = () => {
   }
   return { add, take }
 }
+
+/** What a request did since its turn started. */
+interface Turn {
+  /** Selections, objects and items of lists. */
+  work: number
+  readonly inputs: InputBudget
+  /** When fewer values than this are left for arguments, those of this turn were enough. Nothing has to count them, because decoding takes them from `inputs`. */
+  inputsAfter: number
+  /** What was left when the last field with arguments started to decode them. */
+  inputsAtField: number
+}
+
+// These are not inside `run`, where each request would make them again, also without arguments.
+const isFull = ({ inputs, inputsAfter, work }: Turn) => work >= workPerTurn || inputs.left < inputsAfter
+
+/** Decodes the arguments of a field in a turn that did not decode too much yet. What they cost is only known after that. */
+const whenInputsFit = <A, E>(turn: Turn, takeTurn: (depth: number, work: number) => Effect.Effect<void>, depth: number, decode: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+  Effect.suspend(() => {
+    const { left } = turn.inputs
+    // What the field before this one took is known now. It only gets as many free values as it used, so that fields
+    // without values do not make a large one beside them free.
+    turn.inputsAfter -= Math.min(freeValues, turn.inputsAtField - left)
+    turn.inputsAtField = left
+    // The turn is then full, so `takeTurn` waits, and a new turn has room for at least this field.
+    return left < turn.inputsAfter ? Effect.andThen(takeTurn(depth, 0), whenInputsFit(turn, takeTurn, depth, decode)) : decode
+  })
 
 const groupsOf = (length: number): ReadonlyArray<Group> =>
   Array.from({ length: Math.ceil(length / workTogether) }, (_, index) => {
@@ -431,7 +462,7 @@ const run = Effect.fnUntraced(function*<R>(
           onSuccess: (value) => completeUncaught(field.output, value, position)
         })
       // Without declared arguments there is nothing to decode. The resolver owns its object, so none is shared.
-      const completion = field.args.size === 0 ? resolve({}) : Effect.matchEffect(decodeArguments(schema, field, position.selection, options.inputs), {
+      const completion = field.args.size === 0 ? resolve({}) : Effect.matchEffect(whenInputsFit(turn, takeTurn, position.path.length, decodeArguments(schema, field, position.selection, options.inputs)), {
         onFailure: ({ locations, message }) => fail(position, message, locations),
         onSuccess: resolve
       })
@@ -478,20 +509,21 @@ const run = Effect.fnUntraced(function*<R>(
 
   // The fibers of nested values start inside each other, so none of them runs long enough for Effect to let others go first.
   // The work of a request is therefore counted, and what comes when a turn is full waits for a later one.
-  let inTurn = 0
+  const turn: Turn = { work: 0, inputs: options.inputs, inputsAfter: options.inputs.left - workPerTurn, inputsAtField: options.inputs.left }
   const waiting = makeWaiting()
   let isReleasing = false
   const release = Effect.gen(function*() {
     for (;;) {
-      inTurn = 0
+      turn.work = 0
+      turn.inputsAfter = options.inputs.left - workPerTurn
       // Each of them can start more work before the next one gets here.
-      while (inTurn < workPerTurn) {
+      while (!isFull(turn)) {
         const next = waiting.take()
         if (next === undefined) {
           isReleasing = false
           return
         }
-        inTurn += next.work
+        turn.work += next.work
         next.resume()
       }
       yield* Effect.yieldNow
@@ -506,15 +538,15 @@ const run = Effect.fnUntraced(function*<R>(
   }))
   const takeTurn = (depth: number, work: number) =>
     Effect.suspend(() => {
-      if (inTurn < workPerTurn) {
-        inTurn += work
+      if (!isFull(turn)) {
+        turn.work += work
         return Effect.void
       }
       // It waits before anything else can run, so that `release` cannot end without it.
       // One that is interrupted stays, and continues nothing when its turn comes.
-      const turn = Deferred.makeUnsafe<void>()
-      waiting.add(depth, { work, resume: () => Deferred.doneUnsafe(turn, Effect.void) })
-      return isReleasing ? Deferred.await(turn) : Effect.andThen(startRelease, Deferred.await(turn))
+      const released = Deferred.makeUnsafe<void>()
+      waiting.add(depth, { work, resume: () => Deferred.doneUnsafe(released, Effect.void) })
+      return isReleasing ? Deferred.await(released) : Effect.andThen(startRelease, Deferred.await(released))
     })
   const select = (typeName: string, { counted = 0, path, selection: { selections = () => [], unread = () => 0 } }: Position) =>
     Effect.suspend(() => {
@@ -529,8 +561,8 @@ const run = Effect.fnUntraced(function*<R>(
         // `scanGroup` in scan.ts has to count the same for an object.
         return Effect.as(spend(Math.max(planned, all.reduce((sum, { guard, responseKey }) => guard === undefined ? sum + workOfField(responseKey) : sum, 0))), all)
       })
-      if (work > workTogether || (work > 0 && inTurn >= workPerTurn)) return Effect.andThen(takeTurn(path.length, work), selected)
-      inTurn += Math.max(work, 0)
+      if (work > workTogether || (work > 0 && isFull(turn))) return Effect.andThen(takeTurn(path.length, work), selected)
+      turn.work += Math.max(work, 0)
       return selected
     })
 

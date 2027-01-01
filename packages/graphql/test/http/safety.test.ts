@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Request, RequestResolver } from "effect"
+import { Cache, Cause, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Request, RequestResolver, Schema } from "effect"
 import { HttpRouter } from "effect/http"
 import { TestClock } from "effect/testing"
 import * as GqlHttp from "../../src/http.ts"
@@ -112,6 +112,33 @@ describe("a deadline", () => {
 
         expect(yield* Fiber.join(reply)).toMatchObject({ status: 294, body: { data: null } })
         expect(writes).toEqual(["slow"])
+      }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", timeout: "1 second" })))
+    }))
+
+  it.effect.each<readonly [name: string, args: string]>([
+    ["long numbers", `numbers: [${Array.from({ length: 7 }, () => `0.${"1".repeat(17_000)}`).join(" ")}]`],
+    ["input objects with defaults", `pages: [${"{} ".repeat(200)}]`],
+    ["a long list", `numbers: [${"1 ".repeat(990)}]`]
+  ])("ends a request that reads %s again for each object", ([, args]) =>
+    Effect.gen(function*() {
+      const started = yield* Deferred.make<void>()
+      let calls = 0
+      const Page = Gql.input("Page", { sizes: Gql.withDefault(Gql.list(Gql.Int), [1, 2, 3, 4, 5, 6, 7, 8]) })
+      const Item = Gql.object("Item", Schema.Struct({}), {
+        match: Gql.field({
+          args: { numbers: Gql.list(Gql.Float), pages: Gql.list(Page) },
+          output: Gql.Int,
+          resolve: () => Effect.suspend(() => Effect.as(Deferred.succeed(started, undefined), ++calls))
+        })
+      })
+      const schema = Gql.schema({ query: { items: Gql.field({ output: Gql.list(Item), resolve: () => Effect.succeed(Array.from({ length: 1_000 }, () => ({}))) }) } })
+      yield* Effect.gen(function*() {
+        const reply = yield* Effect.forkChild(send({ query: `{ items { match(${args}) } }` }))
+        yield* Deferred.await(started)
+        yield* TestClock.adjust("1 second")
+
+        expect(yield* Fiber.join(reply)).toMatchObject({ status: 294, body: { data: null, errors: [{ message: "The operation was stopped, because it took longer than 1s" }] } })
+        expect(calls).toBeLessThanOrEqual(50)
       }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", timeout: "1 second" })))
     }))
 
