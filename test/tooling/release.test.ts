@@ -178,6 +178,11 @@ describe("the publish workflow", () => {
   })
 })
 
+const libraryManifest = (fields: Readonly<Record<string, unknown>> = {}) => ({
+  "packages/graphql/package.json": JSON.stringify({ ...manifest, version: "0.0.0", ...fields }, null, 2)
+})
+const newerDevDependencies = { effect: "9.0.0", vitest: "9.0.0" }
+
 /** A repository with only the library's manifest and the real Changesets setup. */
 const changesetFixture = () => {
   const root = temporaryDirectory()
@@ -188,7 +193,7 @@ const changesetFixture = () => {
     ".gitignore": "node_modules\n",
     "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
     // A fixed version, so that a real release does not change what this fixture calculates.
-    "packages/graphql/package.json": JSON.stringify({ ...manifest, version: "0.0.0" }, null, 2),
+    ...libraryManifest(),
     "packages/other/package.json": JSON.stringify({ name: "other", version: "0.0.0", private: true }),
     "tsconfig.base.json": "{}\n",
     "packages/graphql/src/index.ts": "export {}\n"
@@ -236,6 +241,40 @@ describe("changesets", () => {
     expect(check().stderr).toContain(path)
   })
 
+  it("requires none when only development dependencies change", () => {
+    const { root, check } = changesetFixture()
+    writeFiles(root, libraryManifest({ devDependencies: newerDevDependencies }))
+    commit(root)
+    expect(check()).toMatchObject({ stdout: "No change that users receive\n", stderr: "", status: 0 })
+  })
+
+  it.each([
+    ["the peer range", { peerDependencies: { effect: "^9.0.0" } }],
+    ["a dependency", { dependencies: { effect: "9.0.0" } }],
+    ["the exports", { exports: { ".": "./dist/other.js" } }],
+    ["the supported Node versions", { engines: { node: "^26.0.0" } }],
+    ["the list of published files", { files: ["dist", "src"] }],
+    ["the order of the exports", { exports: Object.fromEntries(Object.entries(manifest["exports"] as object).toReversed()) }]
+  ])("requires one when %s changes together with a development dependency", (_name, fields) => {
+    const { root, check } = changesetFixture()
+    writeFiles(root, libraryManifest({ ...fields, devDependencies: newerDevDependencies }))
+    commit(root)
+
+    const { stderr, status } = check()
+    expect(stderr).toContain("These files reach users:\npackages/graphql/package.json\n")
+    expect(status).toBe(1)
+  })
+
+  it("requires one when the source changes together with a development dependency", () => {
+    const { root, check } = changesetFixture()
+    writeFiles(root, { ...libraryChange, ...libraryManifest({ devDependencies: newerDevDependencies }) })
+    commit(root)
+
+    const { stderr, status } = check()
+    expect(stderr).toContain("These files reach users:\npackages/graphql/src/index.ts\n")
+    expect(status).toBe(1)
+  })
+
   it.each(["tsconfig.base.json", "LICENSE"])("requires one for a change to the shared file %s", (file) => {
     const { root, check } = changesetFixture()
     writeFiles(root, { [file]: `{ "changed": true }\n` })
@@ -255,6 +294,13 @@ describe("changesets", () => {
     writeFiles(root, { ...libraryChange, ".changeset/brave-cats-run.md": minorChangeset.replace("@nkootstra/effect-graphql", "other") })
     commit(root)
     expect(check().stderr).toContain("These changesets need a text")
+  })
+
+  it("does not count a file that Changesets does not read", () => {
+    const { root, check } = changesetFixture()
+    writeFiles(root, { ...libraryChange, ".changeset/README.md": minorChangeset })
+    commit(root)
+    expect(check()).toMatchObject({ stdout: "", status: 1 })
   })
 
   it("rejects the removal of a changeset outside a release", () => {

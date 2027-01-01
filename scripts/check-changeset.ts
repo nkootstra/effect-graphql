@@ -27,6 +27,8 @@ const run = (command: string, args: ReadonlyArray<string>, cwd = root): string =
 const changeset = (cwd: string, ...args: ReadonlyArray<string>) => run(join(root, "node_modules/.bin/changeset"), args, cwd)
 const lines = (text: string): ReadonlyArray<string> => text === "" ? [] : text.split("\n")
 const versionIn = (manifest: string): string => (JSON.parse(manifest) as { readonly version: string }).version
+/** Everything but the development dependencies, which users do not install. The order stays, because it matters in `exports`. */
+const forUsers = (manifest: string): string => JSON.stringify({ ...(JSON.parse(manifest) as object), devDependencies: undefined })
 
 const check = (): string => {
   const given = env["BASE_SHA"] ?? ""
@@ -34,8 +36,10 @@ const check = (): string => {
   if (/^0+$/.test(given)) return "A new branch has no base to compare with"
   const base = run("git", ["merge-base", given, "HEAD"])
 
-  const version = versionIn(readFileSync(releaseFiles[0] ?? "", "utf8"))
-  if (version !== versionIn(run("git", ["show", `${base}:${releaseFiles[0]}`]))) return checkRelease(base, version)
+  const manifestFile = `${library}/package.json`
+  const [manifestBefore, manifest] = [run("git", ["show", `${base}:${manifestFile}`]), readFileSync(manifestFile, "utf8")]
+  const version = versionIn(manifest)
+  if (version !== versionIn(manifestBefore)) return checkRelease(base, version)
 
   const { changedFilePatterns } = JSON.parse(readFileSync(".changeset/config.json", "utf8")) as {
     readonly changedFilePatterns: ReadonlyArray<string>
@@ -52,7 +56,9 @@ const check = (): string => {
     throw new Error("Only a release enters or leaves the prerelease mode")
   }
   const patterns = [...changedFilePatterns.map((item) => `${library}/${item}`), ...sharedFiles]
-  const changed = run("git", ["diff", "--name-only", base, "--", ...patterns.map((item) => `:(glob)${item}`)])
+  const sameForUsers = forUsers(manifest) === forUsers(manifestBefore)
+  const changed = lines(run("git", ["diff", "--name-only", base, "--", ...patterns.map((item) => `:(glob)${item}`)]))
+    .filter((file) => file !== manifestFile || !sameForUsers)
   // An edited changeset describes an earlier change, so only a new one counts.
   const added = lines(run("git", ["diff", "--name-only", "--diff-filter=A", "--no-renames", base, "--", ...changesetFiles]))
   const incomplete = added.filter((file) => !describesChange(readFileSync(file, "utf8")))
@@ -62,15 +68,16 @@ const check = (): string => {
   // A release in prerelease mode moves its changesets there, and would overwrite one with the same name.
   const reused = added.filter((file) => existsSync(join(".changeset/pre", basename(file))))
   if (reused.length > 0) throw new Error(`An earlier prerelease has a changeset with this name:\n${reused.join("\n")}`)
-  if (changed !== "" && added.length === 0) {
+  if (changed.length > 0 && added.length === 0) {
     throw new Error(
-      `These files reach users:\n${changed}\nRun \`pnpm exec changeset\` and commit the file it writes. ` +
+      `These files reach users:\n${changed.join("\n")}\nRun \`pnpm exec changeset\` and commit the file it writes. ` +
         "If users notice nothing, run `pnpm exec changeset --empty` and write the reason in that file."
     )
   }
-  // Rejects a changeset that names an unknown package or cannot be read.
-  changeset(root, "status", `--since=${base}`)
-  return changed === "" ? "No change that users receive" : "Every change that users receive has a changeset"
+  // Rejects a changeset that names an unknown package or cannot be read, and a change with only files that are
+  // no changeset, such as a README. It would also ask for one when only development dependencies changed.
+  changeset(root, "status", `--since=${base}`, ...(changed.length === 0 ? ["--allow-no-changes"] : []))
+  return changed.length === 0 ? "No change that users receive" : "Every change that users receive has a changeset"
 }
 
 /** `none` does not count as a bump: an empty changeset says that more clearly. */
