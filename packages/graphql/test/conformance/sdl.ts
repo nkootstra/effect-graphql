@@ -1,4 +1,6 @@
 import { Effect, Schema, Stream } from "effect"
+import { isDeepStrictEqual } from "node:util"
+import { incremental } from "../../../../test/conformance/generated.ts"
 import type { EngineInput, Json } from "../../../../test/conformance/outcome.ts"
 import type { Recorder } from "../../../../test/conformance/recorder.ts"
 import * as Gql from "../../src/index.ts"
@@ -238,6 +240,11 @@ const refuseUnreachable = (types: ReadonlyMap<string, TypeText>, directives: Rea
   for (const name of types.keys()) if (!reached.has(name)) throw new OutsideSubset(`the type ${name}, which nothing refers to`)
 }
 
+/** The directives that the library declares itself, and the text that means each of them. */
+const ownDirectives: ReadonlyMap<string, { readonly text: DirectiveText | undefined; readonly declared: AnyDirective }> = new Map(
+  Object.entries({ defer: Gql.defer, stream: Gql.stream }).map(([name, declared]) => [name, { text: readTypes(incremental).directives.get(name), declared: declared as unknown as AnyDirective }])
+)
+
 export const isRecord = (value: unknown): value is Readonly<Record<string, Json>> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
@@ -379,7 +386,14 @@ export const declareSchema = (text: string, root: Json, { onCall, whenCalled }: 
     declared.set(name, Gql.object(name, Schema.Unknown, () => fieldsOf(name, type.fields, (parent) => parent), optionsOf(type)) as unknown as Gql.ObjectType<never>)
 
   // The options are read when the schema is compiled, so a directive can use every type and directive.
-  for (const [name, { args, isRepeatable, locations, ...annotated }] of directives) {
+  for (const [name, directive] of directives) {
+    const own = ownDirectives.get(name)
+    // The library refuses another declaration with the name of one of these.
+    if (own !== undefined && isDeepStrictEqual(directive, own.text)) {
+      declaredDirectives.set(name, own.declared)
+      continue
+    }
+    const { args, isRepeatable, locations, ...annotated } = directive
     declaredDirectives.set(name, Gql.directive(name, () => ({
       ...annotationsOf(annotated),
       args: argumentsOf(args) as Gql.Arguments,

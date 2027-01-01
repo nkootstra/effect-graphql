@@ -18,6 +18,8 @@ export interface Part {
   readonly kind: "stream" | "defer"
   readonly path: Path
   readonly label?: string
+  /** How many items the list had before the first ones that came for a stream. */
+  readonly first?: number
   /** Why it did not arrive. A stream can have given items before that. Absent when all of it arrived. */
   readonly errors?: ReadonlyArray<ErrorPosition>
 }
@@ -115,8 +117,10 @@ export const mergePayloads = (id: string, payloads: ReadonlyArray<Json>): { read
       const path = [...known.part.path, ...subPath]
       const target = valueAt(data, path)
       if (items !== undefined) {
-        if (isList(items) && isList(target)) target.push(...structuredClone(items))
-        else report(`${text(entry.id)} has items, and ${text(path)} is not a list that they can be added to`)
+        if (isList(items) && isList(target)) {
+          known.part = { first: target.length, ...known.part }
+          target.push(...structuredClone(items))
+        } else report(`${text(entry.id)} has items, and ${text(path)} is not a list that they can be added to`)
       } else if (isList(valueAt(data, known.part.path))) report(`${text(entry.id)} has fields, and is for a list`)
       else if (!isObject(fields) || !isObject(target)) report(`${text(entry.id)} has no fields, or ${text(path)} is not an object that they can be added to`)
       else {
@@ -129,7 +133,7 @@ export const mergePayloads = (id: string, payloads: ReadonlyArray<Json>): { read
       const known = parts.get(key)
       if (known === undefined) continue
       const target = valueAt(data, known.part.path)
-      if (isList(target)) known.part = { ...known.part, kind: "stream" }
+      if (isList(target)) known.part = { first: target.length, ...known.part, kind: "stream" }
       else if (!isObject(target)) report(`${text(key)} is for ${text(known.part.path)}, which is not an object or a list`)
     }
     for (const notice of entriesOf("completed")) {
@@ -163,9 +167,10 @@ const same = (error: ErrorPosition) => text([error.path, [...new Set(locationsOf
  *   below the one before, unless a part was announced there.
  *
  * It does not know the document. So it cannot say that a label, the place of a
- * part or the number of first items is not what the document asks for, and when
- * a part with fields failed, any field below its place may be missing. At the
- * root that is all of the data.
+ * part or the number of first items is not what the document asks for.
+ * `partDifferences` finds that by comparing with another engine. And when a part with fields
+ * failed, any field below its place may be missing. At the root that is all of
+ * the data.
  */
 export const incrementalProblems = ({ data, errors, parts }: Merged, outcome: Outcome, complete: Complete): ReadonlyArray<string> => {
   const found: Array<string> = []
@@ -244,23 +249,29 @@ export const responseProblems = (id: string, outcome: Outcome, complete: Complet
 }
 
 /**
- * Describes how two engines divide the same response differently, when they
- * act on the same directives. Each is right by itself when `incrementalProblems`
- * finds nothing. Two differences are allowed: a stream that fails may have given
- * any number of items before that, and a part that fails may have reported other
- * errors than the first one. What is inside items that only one of them has is
- * not compared.
+ * Describes how an engine divides a response differently than the reference,
+ * when both act on the same directives. Each is right by itself when
+ * `incrementalProblems` finds nothing. Three differences are allowed: a stream
+ * that fails may have given any number of items before that, a part that fails
+ * may have reported other errors than the first one, and more items of a list
+ * may come first. The reference gives exactly as many first items as the
+ * document asks for. What is inside items that only one of them has is not
+ * compared.
  */
-export const partDifferences = (left: Merged, right: Merged): ReadonlyArray<string> => {
-  const failedStreams = left.parts.filter((part) => part.kind === "stream" && part.errors !== undefined)
+export const partDifferences = (ours: Merged, reference: Merged): ReadonlyArray<string> => {
+  const failedStreams = ours.parts.filter((part) => part.kind === "stream" && part.errors !== undefined)
   const isShared = (path: Path): boolean =>
     failedStreams.every((stream) => {
       const index = path[stream.path.length]
-      const lengths = [left, right].map(({ data }) => valueAt(data, stream.path)).map((list) => isList(list) ? list.length : 0)
+      const lengths = [ours, reference].map(({ data }) => valueAt(data, stream.path)).map((list) => isList(list) ? list.length : 0)
       return !startsWith(path, stream.path) || typeof index !== "number" || index < Math.min(...lengths)
     })
   const describe = ({ parts }: Merged) =>
     parts.filter(({ path }) => isShared(path)).map(({ errors, kind, label, path }) => text([kind, path, label ?? null, errors === undefined ? "arrived" : "failed"])).toSorted()
-  const [ours, theirs] = [describe(left), describe(right)]
-  return text(ours) === text(theirs) ? [] : [`parts: ${ours.join(" ")} and ${theirs.join(" ")}`]
+  const [left, right] = [describe(ours), describe(reference)]
+  if (text(left) !== text(right)) return [`parts: ${left.join(" ")} and ${right.join(" ")}`]
+  return ours.parts.flatMap(({ first = 0, path }) => {
+    const { first: least = 0 } = reference.parts.find((part) => part.kind === "stream" && text(part.path) === text(path)) ?? {}
+    return first < least ? [`parts: ${text(path)} has ${first} first items instead of ${least}`] : []
+  })
 }

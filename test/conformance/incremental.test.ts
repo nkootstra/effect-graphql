@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest"
-import { completeProblems } from "./agreement.ts"
-import { runReference } from "./engines.ts"
+import { completeProblems, disagreements } from "./agreement.ts"
+import { runNative, runReference } from "./engines.ts"
 import { generateCases, incremental } from "./generated.ts"
 import { incrementalProblems, type Merged, mergePayloads, partDifferences, responseProblems } from "./incremental.ts"
 import type { Complete, EngineReport, Json, Outcome } from "./outcome.ts"
@@ -32,7 +32,7 @@ describe("reference only: responses of GraphQL.js in parts", () => {
     expect(whole.errors).toEqual([])
     expect(whole.parts).toHaveLength(4)
     expect(whole.parts).toEqual(expect.arrayContaining([
-      { kind: "stream", path: ["user", "friends"], label: "friends" },
+      { kind: "stream", path: ["user", "friends"], label: "friends", first: 1 },
       { kind: "defer", path: ["user", "friends", 0] },
       { kind: "defer", path: ["user", "friends", 1] },
       { kind: "defer", path: [], label: "more" }
@@ -59,9 +59,11 @@ describe("generated cases with parts", () => {
   // Fixed, so that this test gives the same answer each time.
   const generated = generateCases(1, 3_000, { isDivided: true })
   let outcomes: EngineReport["outcomes"] = {}
+  let library: Pick<EngineReport, "outcomes" | "refused"> = { outcomes: {}, refused: {} }
   beforeAll(() => {
     outcomes = runReference(generated).outcomes
-  }, 60_000)
+    library = runNative(generated)
+  }, 120_000)
 
   it("follow the protocol and give what is possible with GraphQL.js", () => {
     const found = generated.flatMap(({ document, id, variables }) => {
@@ -72,6 +74,31 @@ describe("generated cases with parts", () => {
       return problems.length === 0 ? [] : [{ id, document, variables, problems }]
     })
     expect(found).toEqual([])
+  })
+
+  it("give what is possible with the library, which sends one complete result", () => {
+    expect(library.refused).toEqual({})
+    const found = generated.flatMap(({ document, id, variables }) => {
+      const [ours, theirs] = [library.outcomes[id], outcomes[id]]
+      if (ours === undefined || theirs === undefined) throw new Error(`An engine did not run ${id}`)
+      const problems = [...disagreements(theirs, ours), ...ours.phase === "execute" && theirs.complete !== undefined ? responseProblems(id, ours, theirs.complete) : []]
+      return problems.length === 0 ? [] : [{ id, document, variables, problems }]
+    })
+    expect(found).toEqual([])
+    // These use the directives. Without them this test says nothing that the one without parts does not say.
+    const divided = Object.entries(outcomes).filter(([, { payloads }]) => payloads !== undefined)
+    expect(divided.length).toBeGreaterThan(200)
+    for (const [id] of divided) expect(library.outcomes[id]).toMatchObject({ phase: "execute" })
+  })
+
+  it("run with the directives of the library only when their declaration is the one of the proposal", () => {
+    const { outcomes: found } = runNative(["on FRAGMENT_SPREAD | INLINE_FRAGMENT", "on INLINE_FRAGMENT"].map((places) => ({
+      id: places,
+      schema: `directive @defer(if: Boolean! = true, label: String) ${places} type Query { one: Int }`,
+      root: { one: 1 },
+      document: "{ __typename ... @defer { one } }"
+    })))
+    expect(Object.values(found)).toMatchObject([{ phase: "execute", data: { __typename: "Query", one: 1 } }, { phase: "schema" }])
   })
 
   it("reach both kinds of parts, that arrive and that fail, inside each other and in more than two payloads", () => {
@@ -111,7 +138,7 @@ describe("harness only: the payloads of one response", () => {
       merged: {
         data: { user: { id: "1", name: "Ada", friends: [{ name: "Bo" }, { name: "Cy", id: "3" }] } },
         errors: [],
-        parts: [{ kind: "defer", path: ["user"], label: "more" }, { kind: "stream", path: ["user", "friends"] }, { kind: "defer", path: ["user", "friends", 1] }]
+        parts: [{ kind: "defer", path: ["user"], label: "more" }, { kind: "stream", path: ["user", "friends"], first: 1 }, { kind: "defer", path: ["user", "friends", 1] }]
       },
       problems: []
     })
@@ -126,7 +153,7 @@ describe("harness only: the payloads of one response", () => {
       { completed: [{ id: "y" }], hasNext: false }
     ]
     expect(mergePayloads("one", payloads)).toEqual({
-      merged: { data: { a: { b: {}, c: [1] } }, errors: [], parts: [{ kind: "defer", path: [] }, { kind: "stream", path: ["a", "c"] }] },
+      merged: { data: { a: { b: {}, c: [1] } }, errors: [], parts: [{ kind: "defer", path: [] }, { kind: "stream", path: ["a", "c"], first: 0 }] },
       problems: []
     })
   })
@@ -138,6 +165,17 @@ describe("harness only: the payloads of one response", () => {
     expect(whole.data).toEqual({ user: { id: "1", name: "Ada", friends: [{ name: "Bo" }] } })
   })
 
+  it("say how many items came first, also when more come in the payload that announces them", () => {
+    const payloads = [
+      { data: { a: {} }, pending: [{ id: "x", path: ["a"] }], hasNext: true },
+      { pending: [{ id: "y", path: ["a", "list"] }], incremental: [{ id: "x", data: { list: [1] } }, { id: "y", items: [2] }, { id: "y", items: [3] }], completed: [{ id: "x" }, { id: "y" }], hasNext: false }
+    ]
+    const { merged: whole, problems } = mergePayloads("one", payloads)
+    expect(problems).toEqual([])
+    expect(whole.data).toEqual({ a: { list: [1, 2, 3] } })
+    expect(whole.parts[1]).toEqual({ kind: "stream", path: ["a", "list"], first: 1 })
+  })
+
   it("keep the errors of values apart from those of a part that did not arrive", () => {
     const payloads = [
       { ...first, errors: [thrownAt("first")] },
@@ -146,7 +184,7 @@ describe("harness only: the payloads of one response", () => {
     const { merged: whole, problems } = mergePayloads("one", payloads)
     expect(problems).toEqual([])
     expect(whole.errors).toEqual([at("first"), at("user", "name")])
-    expect(whole.parts[1]).toEqual({ kind: "stream", path: ["user", "friends"], errors: [at("user", "friends", 1)] })
+    expect(whole.parts[1]).toEqual({ kind: "stream", path: ["user", "friends"], first: 1, errors: [at("user", "friends", 1)] })
   })
 
   it.each<readonly [string, ReadonlyArray<Json>, ReadonlyArray<string>]>([
@@ -314,7 +352,7 @@ describe("harness only: a response in parts is compared with what is possible", 
 })
 
 describe("harness only: two engines divide the same response", () => {
-  const stream = { kind: "stream", path: ["list"], label: "l", errors: [at("list", 1)] } as const
+  const stream = { kind: "stream", path: ["list"], label: "l", first: 1, errors: [at("list", 1)] } as const
 
   it("in any order, with the items that came before a failure, and with any reason for it", () => {
     const left = merged([{}], [stream, inside(0)])
@@ -327,11 +365,39 @@ describe("harness only: two engines divide the same response", () => {
     ["another label", [{ ...stream, label: "m" }, inside(0)]],
     ["another place", [stream, { kind: "defer", path: [] }]],
     ["another kind", [stream, { ...inside(0), kind: "stream" }]],
-    ["a part that failed in only one of them", [{ kind: "stream", path: ["list"], label: "l" }, inside(0)]]
+    ["a part that failed in only one of them", [{ kind: "stream", path: ["list"], label: "l", first: 1 }, inside(0)]]
   ])("but not with %s", (_name, parts) => {
     const [left, right] = [merged([{}], [stream, inside(0)]), merged([{}], parts)]
     expect(partDifferences(left, right)).toHaveLength(1)
     expect(partDifferences(right, left)).toHaveLength(1)
+  })
+
+  it("with more first items than the reference, but not with fewer", () => {
+    const [one, two] = [1, 2].map((first) => merged([{}, {}, {}], [{ kind: "stream", path: ["list"], first }, inside(0)])) as [Merged, Merged]
+    expect(partDifferences(two, one)).toEqual([])
+    expect(partDifferences(one, two)).toEqual([`parts: ["list"] has 1 first items instead of 2`])
+  })
+
+  it("but not with a label or too few first items for the document, in what GraphQL.js sends", () => {
+    const document = `{ list @stream(initialCount: 2, label: "l") ... @defer(label: "d") { other } }`
+    const outcome = runReference([{ id: "one", schema: `${incremental} type Query { list: [Int] other: Int }`, root: { list: [1, 2, 3], other: 4 }, document }]).outcomes["one"]
+    const sent = JSON.stringify(outcome?.payloads)
+    /** What a client has in the end, when GraphQL.js sends these other texts. */
+    const received = (...changes: ReadonlyArray<readonly [string, string]>): Merged => {
+      const changed = changes.reduce((payloads, [from, to]) => {
+        expect(payloads).toContain(from)
+        return payloads.replace(from, to)
+      }, sent)
+      const { merged: whole, problems } = mergePayloads("one", JSON.parse(changed) as ReadonlyArray<Json>)
+      // Only the comparison can see it: the response itself is right.
+      expect(problems).toEqual([])
+      expect(whole.data).toEqual({ list: [1, 2, 3], other: 4 })
+      return whole
+    }
+    const reference = received()
+    expect(partDifferences(reference, reference)).toEqual([])
+    for (const label of ["l", "d"]) expect(partDifferences(received([`"label":"${label}"`, `"label":"x"`]), reference)).toHaveLength(1)
+    expect(partDifferences(received([`"list":[1,2]`, `"list":[1]`], [`"items":[3]`, `"items":[2,3]`]), reference)).toEqual([`parts: ["list"] has 1 first items instead of 2`])
   })
 
   it("but not with other parts in the items of a stream that arrived", () => {
