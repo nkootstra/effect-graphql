@@ -123,7 +123,7 @@ Every night a workflow builds the newest GraphQL.js commit and runs the same cas
 
 ## Changesets and releases
 
-A change that users receive needs a changeset. Run `pnpm exec changeset`, choose the version step, and describe what changes, who is affected and how to migrate. Changes to tests, scripts or documentation outside the package need none; say so in the pull request. If a change to the package has no effect for users, such as a newer development dependency, run `pnpm exec changeset --empty` and write the reason in that file.
+A change that users receive needs a changeset. Run `pnpm exec changeset`, choose the version step, and describe what changes, who is affected and how to migrate. Changes to tests, scripts or documentation outside the package need none, and neither does a change of only `devDependencies` in its `package.json`; say so in the pull request. If another change to the package has no effect for users, run `pnpm exec changeset --empty` and write the reason in that file.
 
 A release has its own pull request, with only the result of `pnpm exec changeset version`. `check:changeset` repeats that command on the base and compares every file. The first beta also needs `pnpm exec changeset pre enter beta` before that command, and the first stable release `pnpm exec changeset pre exit`.
 
