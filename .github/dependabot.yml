@@ -1,0 +1,46 @@
+# Dependabot also raises a peer range that is written exactly like the development version. Those
+# versions are exact here and the Effect range of the library is not, so that only changes by hand.
+version: 2
+updates:
+  # Reads pnpm-workspace.yaml, so the root covers every package of the workspace.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: Europe/Amsterdam
+    # Every version is exact, so an update always writes the new one.
+    versioning-strategy: increase
+    commit-message:
+      prefix: build
+      include: scope
+    # The most specific pattern decides the group. An update that no group takes gets its own pull request.
+    groups:
+      # Released together, and each one needs the others in its own version. So majors too.
+      effect:
+        patterns: ["effect", "@effect/*"]
+      npm:
+        patterns: ["*"]
+        # GraphQL.js is the conformance reference, which has a reviewed update of its own.
+        exclude-patterns: ["graphql"]
+        update-types: [minor, patch]
+    ignore:
+      # Follows the lowest supported Node.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: Europe/Amsterdam
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
