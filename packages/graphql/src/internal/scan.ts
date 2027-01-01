@@ -4,7 +4,8 @@
  *
  * - `propertiesOf` in plan.ts, once for each selection of an object type: every selection is `__typename` or a
  *   `Gql.property` whose type is a built-in scalar. A field with a resolver of its own is not, and neither is a plan
- *   that several types share.
+ *   that several types share. Neither the fields nor the fragments around them have a directive of
+ *   the application whose arguments depend on the values of variables: a check comes before these properties.
  * - `leafPlaceOf` and `isBuiltIn` in scalars.ts: what a built-in scalar is. Its valid value is what was read, so the
  *   values of an item that were complete already can be read again from there. An enum has a name for its value instead.
  * - `itemPlaceOf` in execution.ts, for each list: the items are a built-in scalar or such an object with fewer than

@@ -203,7 +203,7 @@ describe("interfaces and unions", () => {
   it.effect("keep no plans for the types that the values of a request had", () =>
     Effect.gen(function*() {
       const read = Effect.fn(function*(document: string) {
-        const { types } = (yield* Gql.compile(api))[definition]
+        const { directives, types } = (yield* Gql.compile(api))[definition]
         const parsed = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 64, errors: 100, selections: 10_000 })
         if (Result.isFailure(parsed)) throw new Error(parsed.failure.message)
         const [operation] = parsed.success.operations
@@ -215,7 +215,7 @@ describe("interfaces and unions", () => {
           reads++
           return selectionSet.selections
         } } }
-        const { bind } = planOperation({ ...operation, selectionSet: { ...operation.selectionSet, selections: [counted] } }, new Map(), types, makeLocator(document))
+        const { bind } = planOperation({ ...operation, selectionSet: { ...operation.selectionSet, selections: [counted] } }, new Map(), { directives, types }, makeLocator(document))
         for (let request = 0; request < 3; request++) {
           const [selection] = bind(new Map(), { left: 0 })
           for (let value = 0; value < 5; value++) expect(selection?.selections?.("User")).toHaveLength(1)
@@ -231,7 +231,7 @@ describe("interfaces and unions", () => {
   it.effect("plan the same selections once for all types that can be around them", () =>
     Effect.gen(function*() {
       const document = `{ ${"related { ".repeat(7)} id ${"} ".repeat(7)} }`
-      const { types } = (yield* Gql.compile(related))[definition]
+      const { directives, types } = (yield* Gql.compile(related))[definition]
       const parsed = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 64, errors: 100, selections: 10_000 })
       if (Result.isFailure(parsed)) throw new Error(parsed.failure.message)
       let reads = 0
@@ -244,7 +244,7 @@ describe("interfaces and unions", () => {
       }
       const [operation] = parsed.success.operations
       if (operation === undefined) throw new Error("There is no operation")
-      const { bind } = planOperation({ ...operation, selectionSet: counted(operation.selectionSet) }, new Map(), types, makeLocator(document))
+      const { bind } = planOperation({ ...operation, selectionSet: counted(operation.selectionSet) }, new Map(), { directives, types }, makeLocator(document))
       // Each of the 7 levels has 2 types. Looking for conditions reads the 8 selection sets too.
       expect(leavesOf(bind(new Map(), { left: 0 }))).toBe(128)
       expect(reads).toBe(8 + 1 + 7 * 2)
@@ -257,14 +257,14 @@ describe("interfaces and unions", () => {
     Effect.gen(function*() {
       const document = `{ ${"id ".repeat(100)} }`
       const schema = yield* Gql.compile(related)
-      const { types } = schema[definition]
+      const { directives, types } = schema[definition]
       const parsed = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 64, errors: 100, selections: 10_000 })
       if (Result.isFailure(parsed)) throw new Error(parsed.failure.message)
       const [operation] = parsed.success.operations
       if (operation === undefined) throw new Error("There is no operation")
       const locate = vi.fn<ReturnType<typeof makeLocator>>(makeLocator(document))
       const inputs = { left: 0 }
-      const selections = planOperation(operation, new Map(), types, locate).bind(new Map(), inputs)
+      const selections = planOperation(operation, new Map(), { directives, types }, locate).bind(new Map(), inputs)
       expect(yield* run(schema, { type: "query", selections }, { concurrency: 1, inputs, work: 100 })).toEqual({ data: { id: 1 } })
       expect(locate).not.toHaveBeenCalled()
       const [selection] = selections

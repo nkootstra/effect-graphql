@@ -25,6 +25,9 @@ const execute = (document: string, variables: Gql.Variables = {}) => Effect.flat
 const messages = (document: string) =>
   Effect.map(execute(document), ({ errors = [] }) => errors.map(({ locations = [], message }) => [...locations.map(({ column, line }) => `${line}:${column}`), message].join(" ")))
 
+/** What a request for `a` gets when this argument is null and may not be. */
+const nullFor = (argument: string, column: number) => ({ data: { a: null }, errors: [{ message: `Argument "${argument}" is required`, path: ["a"], locations: [{ line: 1, column }] }] })
+
 describe("@skip and @include", () => {
   it.effect.each<readonly [document: string, json: string]>([
     ["{ a @skip(if: true) b @skip(if: false) }", `{"b":2}`],
@@ -58,7 +61,7 @@ describe("@skip and @include", () => {
 
   it.effect("are looked up once for a selection in a fragment, and not for each place that uses it", () =>
     Effect.gen(function*() {
-      const { types } = (yield* Gql.compile(api))[definition]
+      const { directives, types } = (yield* Gql.compile(api))[definition]
       const document = `{ ${Array.from({ length: 100 }, (_, index) => `u${index}: user { ...F }`).join(" ")} } fragment F on User { a @tag(name: "x") }`
       const parsed = parseDocument(document, { bytes: 10_000, tokens: 10_000, depth: 64, errors: 100, selections: 10_000 })
       if (Result.isFailure(parsed)) throw new Error(parsed.failure.message)
@@ -72,7 +75,7 @@ describe("@skip and @include", () => {
         return selection.directives
       } }
       const fragments = new Map([["F", { ...fragment, selectionSet: { ...fragment.selectionSet, selections: [counted] } }]])
-      const { bind } = planOperation(operation, fragments, types, makeLocator(document))
+      const { bind } = planOperation(operation, fragments, { directives, types }, makeLocator(document))
       expect(bind(new Map(), { left: 0 }).map(({ selections }) => selections?.("User").length)).toEqual(Array.from({ length: 100 }, () => 1))
       expect(reads).toBe(1)
     }))
@@ -109,16 +112,16 @@ describe("@skip and @include", () => {
       expect(yield* run("items { n k: n @include(if: $x) @skip(if: true) }")).toEqual({ data: { items: [{ n: 2 }, null] } })
     }))
 
-  it.effect("of the application do not check the value of a variable, because nothing reads it", () =>
+  it.effect("are not the only ones that refuse null from a variable: those of the application do too", () =>
     Effect.gen(function*() {
       const In = Gql.input("In", { n: Gql.nonNull(Gql.Int) })
       const Takes = Gql.directive("takes", { args: { n: Gql.withDefault(Gql.nonNull(Gql.Int), 1), in: In }, locations: ["FIELD"] })
       const schema = yield* Gql.compile(Gql.schema({ query: { a: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1) }) }, directives: [Takes] }))
       const run = (args: string, type: string) => Gql.execute(schema, { document: `query ($n: ${type}) { a @takes(${args}) }`, variables: { n: null } })
-      // The specification asks for an error, as "@skip" and "@include" give. Code that reads these arguments has to coerce them first.
-      expect(yield* run("n: $n", "Int = 1")).toEqual({ data: { a: 1 } })
-      expect(yield* run("in: { n: $n }", "Int = 1")).toEqual({ data: { a: 1 } })
-      // What does not depend on the value is checked.
+      // Section 5.8.5 of the specification asks for this error.
+      expect(yield* run("n: $n", "Int = 1")).toEqual(nullFor("@takes(n:)", 35))
+      expect(yield* run("in: { n: $n }", "Int = 1")).toEqual(nullFor("@takes(in:).n", 41))
+      // What does not depend on the value is checked before anything runs.
       expect(yield* run("in: { n: $n }", "Int")).toEqual({ errors: [expect.objectContaining({ message: expect.stringContaining("$n") as string })] })
     }))
 

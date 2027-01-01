@@ -4995,5 +4995,240 @@
         "Query.a"
       ]
     }
+  },
+  {
+    "id": "validation.directive.nullOnField",
+    "schema": "directive @needs(n: Int! = 1, in: In, free: Int) repeatable on QUERY | MUTATION | FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT | FRAGMENT_DEFINITION input In { n: Int! } type User { id: ID name: String } type Query { a: Int b: Int user: User }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      }
+    },
+    "document": "query ($n: Int = 1) { a @needs(n: $n) b }",
+    "variables": {
+      "n": null
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": null,
+        "b": 2
+      },
+      "errors": [
+        {
+          "path": [
+            "a"
+          ],
+          "locations": "unspecified"
+        }
+      ],
+      "calls": [
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.directive.nullInInputObject",
+    "schema": "directive @needs(n: Int! = 1, in: In, free: Int) repeatable on QUERY | MUTATION | FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT | FRAGMENT_DEFINITION input In { n: Int! } type User { id: ID name: String } type Query { a: Int b: Int user: User }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      }
+    },
+    "document": "query ($n: Int = 1) { a @needs(in: { n: $n }) b }",
+    "variables": {
+      "n": null
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": null,
+        "b": 2
+      },
+      "errors": [
+        {
+          "path": [
+            "a"
+          ],
+          "locations": "unspecified"
+        }
+      ],
+      "calls": [
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.directive.nullOnMergedFields",
+    "schema": "directive @needs(n: Int! = 1, in: In, free: Int) repeatable on QUERY | MUTATION | FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT | FRAGMENT_DEFINITION input In { n: Int! } type User { id: ID name: String } type Query { a: Int b: Int user: User }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      }
+    },
+    "document": "query ($n: Int = 1) { a a @needs(n: $n) @needs(n: $n) b }",
+    "variables": {
+      "n": null
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": null,
+        "b": 2
+      },
+      "errors": [
+        {
+          "path": [
+            "a"
+          ],
+          "locations": "unspecified"
+        }
+      ],
+      "calls": [
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.directive.nullOnMutation",
+    "schema": "directive @needs(n: Int! = 1, in: In, free: Int) repeatable on QUERY | MUTATION | FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT | FRAGMENT_DEFINITION input In { n: Int! } type User { id: ID name: String } type Query { a: Int b: Int user: User } type Mutation { save: Int remove: Int }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      },
+      "save": 1,
+      "remove": 1
+    },
+    "document": "mutation ($n: Int = 1) { first: save second: remove @needs(n: $n) third: save }",
+    "variables": {
+      "n": null
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "first": 1,
+        "second": null,
+        "third": 1
+      },
+      "errors": [
+        {
+          "path": [
+            "second"
+          ],
+          "locations": "unspecified"
+        }
+      ],
+      "calls": [
+        "Mutation.save",
+        "Mutation.save"
+      ],
+      "callOrder": "serial"
+    }
+  },
+  {
+    "id": "validation.directive.nullLeftOut",
+    "schema": "directive @needs(n: Int! = 1, in: In, free: Int) repeatable on QUERY | MUTATION | FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT | FRAGMENT_DEFINITION input In { n: Int! } type User { id: ID name: String } type Query { a: Int b: Int user: User }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      }
+    },
+    "document": "query ($n: Int = 1) { a @needs(n: $n) @skip(if: true) ... @include(if: false) @needs(n: $n) { a } b @needs(free: $n) }",
+    "variables": {
+      "n": null
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "id": "validation.directive.defaultOfVariable",
+    "schema": "directive @needs(n: Int! = 1, in: In, free: Int) repeatable on QUERY | MUTATION | FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT | FRAGMENT_DEFINITION input In { n: Int! } type User { id: ID name: String } type Query { a: Int b: Int user: User }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      }
+    },
+    "document": "query ($n: Int = 1) @needs(n: $n) { a @needs(in: { n: $n }) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "validation.directive.defaultOfArgument",
+    "schema": "directive @needs(n: Int! = 1, in: In, free: Int) repeatable on QUERY | MUTATION | FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT | FRAGMENT_DEFINITION input In { n: Int! } type User { id: ID name: String } type Query { a: Int b: Int user: User }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      }
+    },
+    "document": "query ($n: Int) { a @needs(n: $n) }",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "a": 1
+      },
+      "errors": [],
+      "calls": [
+        "Query.a"
+      ]
+    }
+  },
+  {
+    "id": "validation.directive.wrongVariableType",
+    "schema": "directive @needs(n: Int! = 1, in: In, free: Int) repeatable on QUERY | MUTATION | FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT | FRAGMENT_DEFINITION input In { n: Int! } type User { id: ID name: String } type Query { a: Int b: Int user: User }",
+    "root": {
+      "a": 1,
+      "b": 2,
+      "user": {
+        "id": "u",
+        "name": "Ada"
+      }
+    },
+    "document": "query ($n: String) { a @needs(n: $n) }",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
   }
 ]

@@ -10,7 +10,7 @@ import {
   type Report
 } from "./definition.ts"
 import { extensionsOf, logField, toPublicError } from "./failure.ts"
-import type { Location, Operation, Selection } from "./operation.ts"
+import type { Check, Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, emptyRecord } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
 import { encodedAtOnce, leafPlaceOf } from "./scalars.ts"
@@ -206,12 +206,18 @@ export const createSource = Effect.fnUntraced(function*<R>(
 ): Effect.fn.Return<Result.Result<Stream.Stream<unknown, RequestError, R>, ReadonlyArray<RequestError>>, never, R | Scope.Scope> {
   const root = schema[definition].types.get(rootNames.subscription)
   // Validation makes sure that there is one, and the first is the one that the events are for.
-  const [selection] = operation.selections
+  const [first, second] = operation.selections
+  const guard = first?.guard
+  const selection = guard === undefined ? first : second
   const field = root?.kind === "Object" && selection !== undefined ? root.fields.get(selection.field) : undefined
   if (selection === undefined || field?.subscribe === undefined) return yield* Effect.die(new Error("The operation has no source of events"))
   const located = (error: PublicError): RequestError => ({ message: error.message, ...(selection.locations === undefined ? {} : { locations: selection.locations }), ...extensionsOf(error) })
   // What it would add is what the effect or the stream fails with.
   const report: Report = { add: () => {}, field: () => `${rootNames.subscription}.${selection.field}` }
+  for (const check of [guard, selection.check]) {
+    const checked = yield* Effect.result(check ?? Effect.void)
+    if (Result.isFailure(checked)) return Result.fail([{ message: checked.failure.message, locations: [checked.failure.location] }])
+  }
   const args = yield* Effect.result(decodeArguments(schema, field, selection, inputs))
   if (Result.isFailure(args)) return Result.fail([args.failure])
   const source = yield* Effect.result(field.subscribe(args.success, report))
@@ -480,12 +486,15 @@ const run = Effect.fnUntraced(function*<R>(
         })
         // Reading the selections of the document for the first time is work too, for which these fields then do not count again.
         // `scanGroup` in scan.ts has to count the same for an object.
-        return Effect.as(spend(Math.max(planned, all.reduce((sum, { responseKey }) => sum + workOfField(responseKey), 0))), all)
+        return Effect.as(spend(Math.max(planned, all.reduce((sum, { guard, responseKey }) => guard === undefined ? sum + workOfField(responseKey) : sum, 0))), all)
       })
       if (work > workTogether || (work > 0 && inTurn >= workPerTurn)) return Effect.andThen(takeTurn(path.length, work), selected)
       inTurn += Math.max(work, 0)
       return selected
     })
+
+  const afterCheck = <A>(check: Check, position: Position, next: () => Effect.Effect<A, Propagated, R>): Effect.Effect<A, Propagated, R> =>
+    Effect.matchEffect(check, { onFailure: ({ location, message }) => fail(position, message, [location]), onSuccess: next })
 
   const executeSelections = (
     typeName: string,
@@ -494,16 +503,28 @@ const run = Effect.fnUntraced(function*<R>(
     isSerial = false
   ): Effect.Effect<ResponseMap, Propagated, R> => {
     const type = types.get(typeName)
-    const complete = (selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
+    const completeField = (selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
       if (selection.field === "__typename") return Effect.succeed(typeName)
       const field = type?.kind === "Object" ? resolvedField(type, selection.field) : undefined
       if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
       return executeField(field, parent, { path: [...position.path, selection.responseKey], selection, parent: typeName })
     }
-    const work = Effect.flatMap(select(typeName, position), (selected) => selected[0]?.refused !== undefined ? fail(position, selected[0].refused.message, [selected[0].refused.location])
+    const complete = (selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
+      const { check } = selection
+      if (check === undefined) return completeField(selection)
+      const output = type?.kind === "Object" ? resolvedField(type, selection.field)?.output : undefined
+      const checked = afterCheck(check, { path: [...position.path, selection.responseKey], selection, parent: typeName }, () => completeField(selection))
+      // `__typename` has no declaration, and may not be null.
+      return output === undefined ? checked : catchAtNullable(output, checked)
+    }
+    const completeAll = (selected: ReadonlyArray<Selection>) =>
       // Only fields that run at the same time get a fiber each from `Effect.forEach`.
-      : Effect.map(isSerial ? Effect.forEach(selected, (selection) => inOwnFiber(complete(selection)))
-        : Effect.forEach(selected, complete, { concurrency: "unbounded" }), (values) => objectOf(selected, values)))
+      Effect.map(isSerial ? Effect.forEach(selected, (selection) => inOwnFiber(complete(selection)))
+        : Effect.forEach(selected, complete, { concurrency: "unbounded" }), (values) => objectOf(selected, values))
+    const work = Effect.flatMap(select(typeName, position), (selected) => {
+      const guard = selected[0]?.guard
+      return guard === undefined ? completeAll(selected) : afterCheck(guard, position, () => completeAll(selected.slice(1)))
+    })
     return position.selection.using?.(typeName, work) ?? work
   }
 

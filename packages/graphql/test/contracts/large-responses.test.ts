@@ -47,7 +47,7 @@ const declare = (onResolve: () => void = () => {}) => {
 
 /** Plans an operation, and counts what that reads of the document. */
 const planCounted = Effect.fn(function*(document: string) {
-  const { types } = (yield* Gql.compile(declare()))[definition]
+  const { directives, types } = (yield* Gql.compile(declare()))[definition]
   const parsed = parseDocument(document, limits)
   if (Result.isFailure(parsed)) throw new Error(parsed.failure.message)
   const [operation] = parsed.success.operations
@@ -64,7 +64,7 @@ const planCounted = Effect.fn(function*(document: string) {
     } }
   }
   const fragments = new Map(parsed.success.fragments.map((fragment) => [fragment.name, { ...fragment, selectionSet: counted(fragment.selectionSet) }]))
-  const { bind } = planOperation({ ...operation, selectionSet: counted(operation.selectionSet) }, fragments, types, makeLocator(document))
+  const { bind } = planOperation({ ...operation, selectionSet: counted(operation.selectionSet) }, fragments, { directives, types }, makeLocator(document))
   return { planned: bind(new Map(), { left: 0 }), readsSoFar: () => reads, written }
 })
 
@@ -432,11 +432,11 @@ describe("a small document with a large response", () => {
   it.effect("adds up the size of repeated selections once, and not for each list of a response", () =>
     Effect.gen(function*() {
       const document = `{ ${"sized { size } ".repeat(200)} }`
-      const { types } = (yield* Gql.compile(declare()))[definition]
+      const { directives, types } = (yield* Gql.compile(declare()))[definition]
       const parsed = parseDocument(document, limits)
       const [operation] = Result.isSuccess(parsed) ? parsed.success.operations : []
       if (operation === undefined) throw new Error("There is no operation")
-      const [selection] = planOperation(operation, new Map(), types, makeLocator(document)).bind(new Map(), { left: 0 })
+      const [selection] = planOperation(operation, new Map(), { directives, types }, makeLocator(document)).bind(new Map(), { left: 0 })
       expect(selection?.most?.()).toBe(200)
       const get = vi.spyOn(WeakMap.prototype, "get")
       for (let list = 0; list < 100; list++) selection?.most?.()

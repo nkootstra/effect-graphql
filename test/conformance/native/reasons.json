@@ -87,6 +87,7 @@
   "validation.directive.wrongLocation": "\"@skip\" cannot be used here, because it is not for QUERY",
   "validation.directive.wrongLocationFragments": "\"@onField\" cannot be used here",
   "validation.directive.wrongValue": "not a valid value of type \"Int\"",
+  "validation.directive.wrongVariableType": "\"String\" cannot be used where \"Int!\"",
   "validation.document.typeDefinition": "cannot define types",
   "validation.field.unknown": "\"Query\" has no field \"missing\"",
   "validation.fragment.cycle": "fragment \"F\" contains itself",

@@ -64,7 +64,7 @@ const introspectionFields: Readonly<Record<string, ReadonlyArray<ReadonlyArray<s
 const isAbstract = (type: string) => type === "Node" || type === "Subject"
 
 /** Declares a variable for a place of this type, and gives its name. */
-type Use = (type: string, isOneOf?: boolean) => string | undefined
+type Use = (type: string, isOneOf?: boolean, isInDirective?: boolean) => string | undefined
 
 /** A small generator of numbers from 0 up to 1 (mulberry32). The same seed gives the same cases on every machine. */
 const randomFrom = (seed: number): () => number => {
@@ -153,10 +153,11 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
   const makeDirectives = (use: Use, canSkip = true): string => {
     if (chance(0.92)) return ""
     const condition = () => (chance(0.4) ? use("Boolean!") : undefined) ?? makeValue("Boolean!", use)[0]
+    const useInside: Use = (type, isOneOf) => use(type, isOneOf, true)
     const one = (): string => {
       if (chance(0.02)) return pick(["@missing", "@deprecated", "@skip", `@tag(no: 1)`, "@once(id: 1)", "@once(id: 1) @once(id: 2)"])
       if (canSkip && chance(0.7)) return `@${pick(["skip", "include"])}(if: ${condition()})`
-      const args = [["n", "Int"], ["by", "Filter"], ["role", "Role"]].filter(() => chance(0.3)).map(([name = "", type = ""]) => `${name}: ${(chance(0.3) ? use(type) : undefined) ?? makeValue(type, use)[0]}`)
+      const args = [["n", "Int"], ["by", "Filter"], ["role", "Role"]].filter(() => chance(0.3)).map(([name = "", type = ""]) => `${name}: ${(chance(0.3) ? use(type) : undefined) ?? makeValue(type, useInside)[0]}`)
       return `@tag${args.length > 0 ? `(${args.join(" ")})` : ""}`
     }
     return ` ${[one(), ...times(1, one)].join(" ")}`
@@ -176,7 +177,7 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
   const makeOperation = (name: string) => {
     const declared: Array<string> = []
     const variables: Record<string, Json> = {}
-    const use = (type: string, isOneOf = false): string => {
+    const use = (type: string, isOneOf = false, isInDirective = false): string => {
       const variable = `v${declared.length}`
       const optional = chance(0.15) ? type.replace(pick([/!$/, /!/]), "") : type
       const required = !optional.endsWith("!") && chance(0.2) ? `${optional}!` : optional
@@ -184,7 +185,12 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
       const defaultValue = chance(0.3) && (!isOneOf || required.endsWith("!")) ? ` = ${chance(0.1) ? "null" : makeValue(required, () => undefined)[0]}` : ""
       declared.push(`$${variable}: ${required}${defaultValue}${makeDirectives(() => undefined, false)}`)
       // Without braces around it, a missing value stays absent and does not become null.
-      if (chance(0.85)) variables[variable] = makeValue(required, () => undefined)[1]
+      if (chance(0.85)) {
+        const value = makeValue(required, () => undefined)[1]
+        // GraphQL.js lets this null pass in an argument of `@tag`. The cases validation.directive.null* cover it, so here the value is left out.
+        const isIgnoredByReference = isInDirective && value === null && type.endsWith("!") && !required.endsWith("!")
+        if (!isIgnoredByReference) variables[variable] = value
+      }
       return `$${variable}`
     }
     /** Selects fields of an introspection type. The order of `possibleTypes` is up to the engine, and the case introspection.type.interface covers it. */
