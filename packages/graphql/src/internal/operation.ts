@@ -14,6 +14,9 @@ export interface ArgumentProblem extends InputProblem {
   readonly location?: Location
 }
 
+/** Finds out whether the arguments of directives fit their types, with the values that variables have in this request. */
+export type Check = Effect.Effect<void, { readonly message: string; readonly location: Location }>
+
 /** A selected property with a built-in scalar, or the name of the type, which has no key because it comes from no property. */
 export type SelectedProperty = { readonly responseKey: string } & (LeafPlace & { readonly key: string } | { readonly key?: undefined })
 
@@ -58,8 +61,13 @@ export interface Selection {
   /** Runs the work for an object of a type. It waits when the unfinished objects at its depth use too many selections. */
   readonly using?: <A, E, R>(type: string, work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly locations?: ReadonlyArray<Location>
-  /** Why the object that this is selected from has no value: a condition of its selections is null. It is then its only selection. */
-  readonly refused?: { readonly message: string; readonly location: Location }
+  /** For the directives of this field. When it fails, that is the error of this field, and its resolver does not run. */
+  readonly check?: Check
+  /**
+   * For the directives of the fragments and the operation around the fields of an object. When it fails, that is the
+   * error of the object. Only the first selection of an object can have it, and it then selects nothing itself.
+   */
+  readonly guard?: Check
 }
 
 /** An operation with its response keys merged, in the order in which they appear in the response. */

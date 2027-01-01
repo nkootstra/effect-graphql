@@ -891,7 +891,13 @@ const user = Gql.field({
 - Every part of a schema that you declare takes `description` and `appliedDirectives`. The types `Query` and `Mutation`, which `schema` makes for you, do not, and they cannot implement an interface. Fields, arguments, fields of input objects, values of enums and directives take `deprecated` too.
 - An argument or a field of an input object is only a type, so `Gql.annotate` adds these to it. Put it around `withDefault`. For the values of an enum, pass `values`: `Gql.enum("Role", { ADMIN: "admin" }, { values: { ADMIN: { deprecated: "Use OWNER" } } })`.
 - A scalar takes `specifiedBy`, the URL of its specification.
-- A client can use a directive of your own at the locations of a query that it is for, such as `FIELD`, when a type uses it or when you list it: `Gql.schema({ query, directives: [Traced] })`. The library checks where you and your clients use it and how it is written, but it does not run it, and it does not check the values that variables have at runtime in its arguments. A variable that is `null` for an argument that cannot be null is therefore no error there. The library also does not check the literal of a scalar of your own that has a variable inside, because nothing reads it.
+- A client can use a directive of your own at the locations of a query that it is for, such as `FIELD`, when a type uses it or when you list it: `Gql.schema({ query, directives: [Traced] })`. The library checks where you and your clients use it and with which arguments, but it does not run it.
+- A variable can be `null` where a default lets it stand for an argument that does not accept that, and only your codec knows whether a variable fits inside the literal of a scalar of your own. So the library checks such arguments in each request, once for each place in the document, and they count for `inputs`. For a subscription it also does that for each event, as for the arguments of a field. An argument that is wrong is an error in the result. The specification asks for an error, but does not say where it belongs, so this is our own choice:
+  - On a field, it is the error of that field, whose resolver does not run. The other fields go on.
+  - On a fragment or its definition, it is the error of each object that the fragment is read for, which becomes `null`. Every use of a fragment counts, also a second one in the same object.
+  - On an operation, all of `data` is `null`, and no resolver runs.
+  - On a subscription or its root field, the subscription does not start.
+  - What `@skip` or `@include` leaves out is not checked.
 - A directive that you apply to a part of your schema is only a note for people and tools. `@owner` above stops nobody, and neither would an `@auth`. [Check in the resolver](#authorization) what a user may see.
 
 ### Introspection

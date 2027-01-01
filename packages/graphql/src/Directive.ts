@@ -59,8 +59,9 @@ export const annotationsOf = (
 
 /**
  * A directive of your own. The library checks where it is used and with which
- * arguments, and does nothing else with it. It does not check the literal of a
- * custom scalar that has a variable inside, because nothing reads it.
+ * arguments, and does nothing else with it. An argument that a variable makes
+ * wrong is an error of the field that has the directive, of the object around
+ * its fragment, or of the whole operation.
  *
  * Pass a function that returns the options to refer to something that is
  * declared later. A directive cannot refer to itself.

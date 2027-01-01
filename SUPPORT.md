@@ -26,8 +26,6 @@ What works today is a query or a mutation over objects, interfaces, unions, list
 
 GraphQL over HTTP has an import of its own, `@nkootstra/effect-graphql/http`, for servers that use the `HttpRouter` of Effect. CI sends every HTTP case to it over a real connection. The [package README](packages/graphql/README.md#what-a-client-gets) says for each kind of request whether the specification or the library decides about the response. It refuses requests from the pages of other websites unless you allow these, and has a deadline and limits for each request. It does not limit how many requests a client may send. The statuses 414 and 431 depend on the server that you choose.
 
-The table has one exception, which is part of document validation. The library does not check the values that variables have at runtime in the arguments of a directive that the application declares, because it never reads them. So a variable that is `null` for an argument that cannot be null is no error there, although section 5.8.5 asks for one.
-
 SDL import, federation, persisted operations, file uploads and a GraphQL client are not planned for the first release.
 
 ## Runtime

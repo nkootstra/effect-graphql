@@ -188,5 +188,91 @@
       "errors": [],
       "calls": []
     }
+  },
+  {
+    "case": "validation.directive.nullOnField",
+    "caseDigest": "c3818bba98113e8d",
+    "version": "17.2.0",
+    "rule": "core/All-Variable-Usages-Are-Allowed",
+    "reason": "GraphQL.js does not coerce the arguments of directives that it does not run. Section 5.8.5 requires an execution error for null in a non-null argument.",
+    "owner": "nkootstra",
+    "expires": "2027-06-30",
+    "outcome": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "case": "validation.directive.nullInInputObject",
+    "caseDigest": "a7f098815d5da5af",
+    "version": "17.2.0",
+    "rule": "core/All-Variable-Usages-Are-Allowed",
+    "reason": "GraphQL.js does not coerce the arguments of directives that it does not run. Section 5.8.5 also holds for the fields of an input object, and null for one that is non-null has to be an execution error.",
+    "owner": "nkootstra",
+    "expires": "2027-06-30",
+    "outcome": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "case": "validation.directive.nullOnMergedFields",
+    "caseDigest": "ef8d33788b771394",
+    "version": "17.2.0",
+    "rule": "core/All-Variable-Usages-Are-Allowed",
+    "reason": "GraphQL.js does not coerce the arguments of directives that it does not run. Section 5.8.5 requires an execution error for null in a non-null argument.",
+    "owner": "nkootstra",
+    "expires": "2027-06-30",
+    "outcome": {
+      "phase": "execute",
+      "data": {
+        "a": 1,
+        "b": 2
+      },
+      "errors": [],
+      "calls": [
+        "Query.a",
+        "Query.b"
+      ]
+    }
+  },
+  {
+    "case": "validation.directive.nullOnMutation",
+    "caseDigest": "5db356d0d4703e3a",
+    "version": "17.2.0",
+    "rule": "core/All-Variable-Usages-Are-Allowed",
+    "reason": "GraphQL.js does not coerce the arguments of directives that it does not run. Section 5.8.5 requires an execution error for null in a non-null argument.",
+    "owner": "nkootstra",
+    "expires": "2027-06-30",
+    "outcome": {
+      "phase": "execute",
+      "data": {
+        "first": 1,
+        "second": 1,
+        "third": 1
+      },
+      "errors": [],
+      "calls": [
+        "Mutation.save",
+        "Mutation.remove",
+        "Mutation.save"
+      ]
+    }
   }
 ]
