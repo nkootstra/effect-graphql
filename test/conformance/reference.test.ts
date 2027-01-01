@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { describe, expect, it, onTestFinished } from "vitest"
 import type { Coverage } from "../../scripts/conformance/coverage.ts"
-import { disagreements, outcomeProblems } from "./agreement.ts"
+import { completeProblems, disagreements, outcomeProblems } from "./agreement.ts"
 import { loadCorpus } from "./corpus.ts"
 import { printNative, rebuildSchemas, runNative, runReference } from "./engines.ts"
 import {
@@ -207,6 +207,46 @@ describe("generated cases", () => {
     const document = "query ($n: Int = 1) { thrown null leaf items echo(n: $n) }"
     const { outcomes } = runReference([{ id: "one", schema, root, document, variables: { n: null } }])
     expect(outcomes["one"]?.complete?.needsError).toEqual([["thrown"], ["leaf"], ["items", 1], ["echo"]])
+  })
+
+  it("say which nulls of introspection need an error, and which are the answer", () => {
+    const schema = "type Query { role(in: In): Role } enum Role { ADMIN } input In { need: Int }"
+    const refused = `query ($no: Boolean, $name: String = "Role") {
+      query: __type(name: "Query") { fields(includeDeprecated: $no) { name } inputFields { name } ofType { name } }
+      role: __type(name: "Role") { enumValues(includeDeprecated: $no) { name } wrong: fields(includeDeprecated: $no) { name } right: fields { name } }
+      in: __type(name: "In") { inputFields(includeDeprecated: $no) { name } enumValues { name } all: inputFields { deprecationReason } }
+      nested: __type(name: "Query") { fields { args(includeDeprecated: $no) { name } } }
+      named: __type(name: $name) { name }
+      missing: __type(name: "Missing") { name }
+      schema: __schema { mutationType { name } directives(includeDeprecated: $no) { name } }
+      own: __schema { directives { args(includeDeprecated: $no) { name } } }
+    }`
+    const input = { id: "one", schema, document: refused, variables: { no: null, name: null } }
+    const [native, js] = [runNative([input]), runReference([input])].map(({ outcomes }) => outcomes["one"])
+    if (native === undefined || js?.complete === undefined) throw new Error("An engine did not run the request")
+    expect(js.complete.needsError).toEqual([
+      ["query", "fields"],
+      ["role", "enumValues"],
+      ["role", "wrong"],
+      ["in", "inputFields"],
+      ["nested", "fields", 0, "args"],
+      ["named"],
+      ["schema", "directives"],
+      // One for each directive of the specification.
+      ...[0, 1, 2, 3, 4].map((index) => ["own", "directives", index, "args"])
+    ])
+    expect([...outcomeProblems(native, js.complete), ...outcomeProblems(js, js.complete)]).toEqual([])
+  })
+
+  it("do not hide a null of introspection without an error, or an error without a null", () => {
+    const document = `query ($no: Boolean) { __type(name: "Query") { fields(includeDeprecated: $no) { name } inputFields { name } } }`
+    const { outcomes } = runReference([{ id: "one", schema: "type Query { a: Int }", document, variables: { no: null } }])
+    const complete = outcomes["one"]?.complete
+    if (complete === undefined) throw new Error("Nothing says what is possible")
+    const path = ["__type", "inputFields"]
+    expect(completeProblems(complete)).toEqual([])
+    expect(completeProblems({ ...complete, errors: [] })).toEqual([expect.stringContaining("its errors are at [], but")])
+    expect(completeProblems({ ...complete, errors: [...complete.errors, { path, nulls: path }] })).toEqual([expect.stringContaining("inputFields")])
   })
 
   it("have a list that is null inside a list", () => {

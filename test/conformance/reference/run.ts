@@ -32,6 +32,25 @@ if (graphql.version !== manifest.version) {
   throw new Error(`The loaded engine is ${graphql.version}, but its manifest says ${manifest.version}`)
 }
 
+/** What the resolvers of one execution returned, by the path of their field. One that threw an error, has `$after` or did not run is not in it. */
+type Returned = Map<string, unknown>
+
+// GraphQL.js reads introspection with resolvers of its own, and not with the one of a case, so each of them records here what it returns.
+// Only the pinned version says what is possible, so a newer one stays as it is.
+if (directory === undefined) {
+  const types = graphql.introspectionTypes.filter(graphql.isObjectType)
+  const fields = types.flatMap((type) => Object.values(type.getFields()))
+  for (const field of [graphql.SchemaMetaFieldDef, graphql.TypeMetaFieldDef, graphql.TypeNameMetaFieldDef, ...fields]) {
+    const { name, resolve } = field
+    if (resolve === undefined) throw new Error(`GraphQL.js has no resolver for ${name}`)
+    field.resolve = (source, args, context, info) => {
+      const value: unknown = resolve(source, args, context, info)
+      if (context instanceof Map) context.set(JSON.stringify(pathOf(info.path)), value ?? null)
+      return value
+    }
+  }
+}
+
 const isObject = (value: unknown): value is { readonly [key: string]: Json } =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
@@ -110,11 +129,12 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
   const execute = async (executed: GraphQL.DocumentNode) => {
     const recorder = makeRecorder()
     const paths: Array<Complete["calls"][number]["path"]> = []
-    const returned = new Map<string, Json>()
+    const returned: Returned = new Map()
     const result = await graphql.execute({
       schema,
       document: executed,
       rootValue: input.root,
+      contextValue: returned,
       variableValues: input.variables,
       operationName: input.operationName,
       fieldResolver: (parent: unknown, args, _context, info) => {
@@ -210,12 +230,10 @@ const pathOf = (path: GraphQL.GraphQLResolveInfo["path"] | undefined): ReadonlyA
  * Finds the nulls that need an error, and the place that an error makes null:
  * its own, or the first one around it that can be null. It reads the types of the selected fields, with every fragment in place.
  */
-const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNode, operationName: string | undefined, returned: ReadonlyMap<string, Json>) => {
+const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNode, operationName: string | undefined, returned: ReadonlyMap<string, unknown>) => {
   const types = new Map<string, GraphQL.GraphQLOutputType>()
   const info = new graphql.TypeInfo(schema)
   const keys: Array<string> = []
-  /** The fields of the schema itself, which no resolver of the case returned. */
-  const introspected = new Set<string>()
   const operation = graphql.getOperationAST(document, operationName)
   if (operation == null) throw new Error("There is no operation to run")
   graphql.visit(withFragments(document, operation), graphql.visitWithTypeInfo(info, {
@@ -224,7 +242,6 @@ const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNod
         keys.push((alias ?? name).value)
         const type = info.getType()
         if (type != null) types.set(JSON.stringify(keys), type)
-        if (name.value.startsWith("__")) introspected.add(JSON.stringify(keys))
       },
       leave: () => {
         keys.pop()
@@ -243,16 +260,14 @@ const nullPlaces = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNod
   }
   const isForbidden = (path: ReadonlyArray<string | number>): boolean => path.length > 0 && graphql.isNonNullType(typeAt(path))
   /** What the resolver returned for a place, or nothing when it did not run or threw an error. */
-  const returnedAt = (path: ReadonlyArray<string | number>): Json | undefined => {
+  const returnedAt = (path: ReadonlyArray<string | number>): unknown => {
     const step = path.at(-1)
     if (typeof step !== "number") return returned.get(JSON.stringify(path))
     const list = returnedAt(path.slice(0, -1))
-    return Array.isArray(list) ? (list as ReadonlyArray<Json>)[step] : undefined
+    return Array.isArray(list) ? (list as ReadonlyArray<unknown>)[step] : undefined
   }
   const needsError = (value: Json, path: ReadonlyArray<string | number> = []): ReadonlyArray<ReadonlyArray<string | number>> => {
-    // GraphQL.js reads the schema itself, so there it only has to follow the types.
-    const isIntrospection = path.some((_, index) => introspected.has(JSON.stringify(path.slice(0, index + 1).filter((step) => typeof step === "string"))))
-    if (value === null) return isForbidden(path) || !isIntrospection && returnedAt(path) !== null ? [path] : []
+    if (value === null) return isForbidden(path) || returnedAt(path) !== null ? [path] : []
     // What is inside a custom scalar has no type of its own.
     if (path.length > 0 && graphql.isLeafType(graphql.getNullableType(typeAt(path)))) return []
     if (Array.isArray(value)) return value.flatMap((item: Json, index) => needsError(item, [...path, index]))

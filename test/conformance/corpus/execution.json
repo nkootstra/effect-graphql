@@ -762,6 +762,76 @@
     }
   },
   {
+    "id": "introspection.argument.nullForNonNull",
+    "schema": "type Query { role(in: In): Role } enum Role { ADMIN } input In { need: Int }",
+    "document": "query ($no: Boolean, $name: String = \"Role\") {\n  query: __type(name: \"Query\") { name fields(includeDeprecated: $no) { name } }\n  role: __type(name: \"Role\") { name enumValues(includeDeprecated: $no) { name } }\n  in: __type(name: \"In\") { name inputFields(includeDeprecated: $no) { name } }\n  nested: __type(name: \"Query\") { name fields { args(includeDeprecated: $no) { name } } }\n  named: __type(name: $name) { name }\n}",
+    "variables": {
+      "no": null,
+      "name": null
+    },
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "query": {
+          "name": "Query",
+          "fields": null
+        },
+        "role": {
+          "name": "Role",
+          "enumValues": null
+        },
+        "in": {
+          "name": "In",
+          "inputFields": null
+        },
+        "nested": {
+          "name": "Query",
+          "fields": null
+        },
+        "named": null
+      },
+      "errors": [
+        {
+          "path": [
+            "query",
+            "fields"
+          ],
+          "locations": "unspecified"
+        },
+        {
+          "path": [
+            "role",
+            "enumValues"
+          ],
+          "locations": "unspecified"
+        },
+        {
+          "path": [
+            "in",
+            "inputFields"
+          ],
+          "locations": "unspecified"
+        },
+        {
+          "path": [
+            "nested",
+            "fields",
+            0,
+            "args"
+          ],
+          "locations": "unspecified"
+        },
+        {
+          "path": [
+            "named"
+          ],
+          "locations": "unspecified"
+        }
+      ],
+      "calls": []
+    }
+  },
+  {
     "id": "execution.merge.subselections",
     "schema": "type Query { user: User } type User { id: ID name: String }",
     "root": {
