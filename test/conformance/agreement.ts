@@ -6,7 +6,7 @@ const text = (value: unknown): string => JSON.stringify(value)
 const isWithin = (path: Path, place: Path): boolean => path.length > place.length && place.every((step, index) => step === path[index])
 
 /** The locations of an error, whose order has no meaning. That they are all the same is stricter than the specification. */
-const locationsOf = ({ locations = [] }: ErrorPosition) => locations.map(({ column, line }) => text([line, column])).toSorted()
+export const locationsOf = ({ locations = [] }: ErrorPosition) => locations.map(({ column, line }) => text([line, column])).toSorted()
 
 /** The data with a null at this place, unless there is one around it. */
 const withNull = (data: Json, [step, ...rest]: Path): Json => {
@@ -54,18 +54,26 @@ const treeOf = ({ calls, origins = [] }: Outcome): ReadonlyArray<Call> | undefin
  * What is wrong with the order of the root fields of a mutation. Each starts
  * after everything below the one before, in the order of the document. An engine
  * may only leave out the last ones, when an error makes all of the data null.
+ * `isDivided` says for a response key that a part below it can come later, so
+ * that what is below it is not compared with the next one.
  */
-const serialProblems = ({ calls, origins = [] }: Outcome, complete: Complete): ReadonlyArray<string> => {
+export const serialProblems = ({ calls, origins = [] }: Outcome, complete: Complete, isDivided: (key: Path[number] | undefined) => boolean = () => false): ReadonlyArray<string> => {
   const roots: Array<number> = []
   for (const [index] of calls.entries()) {
     const parent = origins[index]?.[0]
     roots.push(parent === undefined ? index : roots[parent] ?? index)
   }
   if (!calls[0]?.startsWith("Mutation.")) return []
-  if (roots.some((root, index) => root < (roots[index - 1] ?? 0))) return [`calls: ${text(calls)} from ${text(origins)} has a root field that starts before the one before it has ended`]
-  const started = calls.filter((_, index) => roots[index] === index)
-  const expected = complete.calls.flatMap(({ call, path }) => path.length === 1 ? [call] : [])
-  return text(started) === text(expected.slice(0, started.length)) ? [] : [`calls: ${text(started)} do not start in the order ${text(expected)}`]
+  const started = [...new Set(roots)]
+  const expected = complete.calls.filter(({ path }) => path.length === 1)
+  const names = started.map((index) => calls[index])
+  if (text(names) !== text(expected.slice(0, started.length).map(({ call }) => call))) return [`calls: ${text(names)} do not start in the order ${text(expected.map(({ call }) => call))}`]
+  const isLate = roots.some((root, index) => {
+    const position = started.indexOf(root)
+    const next = started[position + 1]
+    return next !== undefined && next < index && !isDivided(expected[position]?.path[0])
+  })
+  return isLate ? [`calls: ${text(calls)} from ${text(origins)} has a root field that starts before the one before it has ended`] : []
 }
 
 /** Every call that is possible, of which some are required. */
@@ -89,6 +97,13 @@ const fits = (ran: ReadonlyArray<Call>, [first, ...others]: ReadonlyArray<Call>)
     call.name === first.name && call.item === first.item && !first.unreported && fits(call.children, first.children) && fits(ran.toSpliced(index, 1), others)
   )
   return found || !first.required && fits(ran, others)
+}
+
+/** What is wrong with the calls that ran. `isRequired` says it for the place of a field, and `isUnreported` whether it fails without an error for it. */
+export const callProblems = (outcome: Outcome, { calls }: Complete, isRequired: (path: Path) => boolean, isUnreported: (path: Path) => boolean): ReadonlyArray<string> => {
+  const ran = treeOf(outcome)
+  if (ran === undefined) return ["calls: one ran before the resolver that returned its object"]
+  return fits(ran, possibleTree(calls, isRequired, isUnreported)) ? [] : [`calls: ${text(outcome.calls)} from ${text(outcome.origins)} is not possible`]
 }
 
 /**
@@ -157,12 +172,7 @@ export const outcomeProblems = (outcome: Outcome, complete: Complete | undefined
 
   const isRequired = (path: Path): boolean => !isInside(path) || errors.some((error) => isWithin([...error.path ?? [], ""], path))
   const isUnreported = (path: Path): boolean => complete.errors.some((error) => text(error.path) === text(path) && !reported.has(same(error)))
-  const ran = treeOf(outcome)
-  if (ran === undefined) found.push("calls: one ran before the resolver that returned its object")
-  else if (!fits(ran, possibleTree(complete.calls, isRequired, isUnreported))) {
-    found.push(`calls: ${text(outcome.calls)} from ${text(outcome.origins)} is not possible`)
-  }
-  return [...found, ...serialProblems(outcome, complete)]
+  return [...found, ...callProblems(outcome, complete, isRequired, isUnreported), ...serialProblems(outcome, complete)]
 }
 
 /**

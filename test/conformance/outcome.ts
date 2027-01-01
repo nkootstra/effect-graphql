@@ -60,6 +60,8 @@ export interface Outcome {
   readonly calls: ReadonlyArray<string>
   /** Only for a subscription that started. `data` and `errors` are then absent and empty, because each result has its own. */
   readonly stream?: ResponseStream
+  /** Only for a response in parts, with each payload as the engine gave it. `data` and `errors` are then absent and empty. See incremental.ts. */
+  readonly payloads?: ReadonlyArray<Json>
   /**
    * For each of `calls`, which call returned the object that it got: the index
    * of that call, and then the position of the object when it was in a list.
@@ -70,7 +72,7 @@ export interface Outcome {
   readonly complete?: Complete
 }
 
-export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete" | "stream"> {
+export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete" | "stream" | "payloads"> {
   readonly stream?: ResponseStream<ExpectedError>
   readonly errors: ReadonlyArray<ExpectedError>
   /** Resolvers in `calls` that an engine may cancel before they start, once for each call. */

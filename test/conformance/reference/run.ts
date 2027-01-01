@@ -34,6 +34,7 @@ if (graphql.version !== manifest.version) {
 
 /** What the resolvers of one execution returned, by the path of their field. One that threw an error, has `$after` or did not run is not in it. */
 type Returned = Map<string, unknown>
+type Response = ReturnType<typeof readResponse>
 
 // GraphQL.js reads introspection with resolvers of its own, and not with the one of a case, so each of them records here what it returns.
 // Only the pinned version says what is possible, so a newer one stays as it is.
@@ -165,11 +166,13 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
   const operation = graphql.getOperationAST(document, input.operationName)
   if (operation?.operation === graphql.OperationTypeNode.SUBSCRIPTION) return subscribe(input, schema, document)
 
+  const canDivide = ["defer", "stream"].some((name) => schema.getDirective(name) != null)
   const execute = async (executed: GraphQL.DocumentNode) => {
     const recorder = makeRecorder()
     const paths: Array<Complete["calls"][number]["path"]> = []
     const returned: Returned = new Map()
-    const result = await graphql.execute({
+    // The `execute` of GraphQL.js refuses a schema that has one of these directives.
+    const given = await (canDivide ? graphql.experimentalExecuteIncrementally : graphql.execute)({
       schema,
       document: executed,
       rootValue: input.root,
@@ -185,19 +188,24 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
         if (isObject(value) && typeof after === "string") {
           return new Promise((resume) => recorder.whenCalled(after, () => resume(give(value["$value"] ?? null))))
         }
-        const given = isObject(value) && value["$arguments"] === true ? JSON.stringify(sorted(args as Json)) : value
-        returned.set(JSON.stringify(pathOf(info.path)), given)
-        return give(given)
+        const answer = isObject(value) && value["$arguments"] === true ? JSON.stringify(sorted(args as Json)) : value
+        returned.set(JSON.stringify(pathOf(info.path)), answer)
+        return give(answer)
       }
     })
-    return { ...recorder.take(), paths, returned, response: readResponse(input.id, result), reason: messages(result.errors ?? []) }
+    if ("initialResult" in given) {
+      const payloads = [given.initialResult as unknown]
+      for await (const payload of given.subsequentResults) payloads.push(payload)
+      return { ...recorder.take(), paths, returned, response: { errors: [] } as Response, payloads: JSON.parse(JSON.stringify(payloads)) as ReadonlyArray<Json>, reason: "" }
+    }
+    return { ...recorder.take(), paths, returned, response: readResponse(input.id, given), payloads: undefined, reason: messages(given.errors ?? []) }
   }
-  const { calls, origins, reason, response } = await execute(document)
-  if (!("data" in response)) return { ...response, phase: "request", reason, calls }
-  const outcome: Outcome = { ...response, phase: "execute", calls, origins }
+  const { calls, origins, payloads, reason, response } = await execute(document)
+  if (payloads === undefined && !("data" in response)) return { ...response, phase: "request", reason, calls }
+  const outcome: Outcome = { ...response, phase: "execute", calls, origins, ...(payloads === undefined ? {} : { payloads }) }
   // A newer version may drop this experiment, so only the pinned one says what is possible.
   if (directory !== undefined || "expected" in input) return outcome
-  const all = await execute(withoutPropagation(document))
+  const all = await execute(withoutPropagation(canDivide ? withoutParts(document) : document))
   const { data = null } = all.response
   const { needsError, placeOf } = nullPlaces(schema, document, input.operationName, all.returned)
   return {
@@ -331,6 +339,10 @@ const withFragments = (document: GraphQL.DocumentNode, operation: GraphQL.Operat
     }
   })
 }
+
+/** The same document, whose response comes at once. */
+const withoutParts = (document: GraphQL.DocumentNode): GraphQL.DocumentNode =>
+  graphql.visit(document, { Directive: ({ name }) => name.value === "defer" || name.value === "stream" ? null : undefined })
 
 /** The same document, in which an error leaves the fields around it as they are. */
 const withoutPropagation = (document: GraphQL.DocumentNode): GraphQL.DocumentNode => {

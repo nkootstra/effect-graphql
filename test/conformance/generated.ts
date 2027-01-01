@@ -16,6 +16,11 @@ type Mutation { save(id: ID, first: Int! = 2): User! node: Node nodes: [Node!] u
 type Team implements Node { id: ID! name: String friends(first: Int = 1): [User!] owner: User tags: [String] score: Int lead: User active: Boolean }
 type User implements Node { owner: Node id: ID! name: String score: Float! active: Boolean tags: [String!]! roles: [Role] friends(first: Int = 1): [User!] best: User lead: User! }
 `
+/** The two directives, as the proposal declares them. */
+export const incremental = `
+directive @defer(if: Boolean! = true, label: String) on FRAGMENT_SPREAD | INLINE_FRAGMENT
+directive @stream(if: Boolean! = true, label: String, initialCount: Int! = 0) on FIELD
+`
 interface Field {
   readonly name: string
   readonly args?: Readonly<Record<string, string>>
@@ -61,10 +66,11 @@ const introspectionFields: Readonly<Record<string, ReadonlyArray<ReadonlyArray<s
   __InputValue: [["name"], ["defaultValue"], ["isDeprecated"], ["deprecationReason"], ["type", "__Type"]],
   __EnumValue: [["name"], ["isDeprecated"], ["deprecationReason"]]
 }
+const lists = new Set(["nodes", "subjects", "users", "team", "grid", "friends", "tags", "roles"])
 const isAbstract = (type: string) => type === "Node" || type === "Subject"
 
 /** Declares a variable for a place of this type, and gives its name. */
-type Use = (type: string, isOneOf?: boolean, isInDirective?: boolean) => string | undefined
+type Use = (type: string, isOneOf?: boolean, isInDirective?: boolean, isExact?: boolean) => string | undefined
 
 /** A small generator of numbers from 0 up to 1 (mulberry32). The same seed gives the same cases on every machine. */
 const randomFrom = (seed: number): () => number => {
@@ -77,8 +83,11 @@ const randomFrom = (seed: number): () => number => {
   }
 }
 
-/** Requests that the seed decides. They have no expected result, so two engines have to agree on them. */
-export const generateCases = (seed: number, count: number): ReadonlyArray<EngineInput> => {
+/**
+ * Requests that the seed decides. They have no expected result, so two engines have to agree on them.
+ * With `isDivided` the schema also has `@defer` and `@stream`, and the documents use them.
+ */
+export const generateCases = (seed: number, count: number, { isDivided = false } = {}): ReadonlyArray<EngineInput> => {
   const random = randomFrom(seed)
   const chance = (share: number): boolean => random() < share
   const pick = <A>(items: readonly [A, ...ReadonlyArray<A>]): A => items[Math.floor(random() * items.length)] as A
@@ -163,23 +172,38 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
     return ` ${[one(), ...times(1, one)].join(" ")}`
   }
 
+  let labels = 0
+  /** One of the directives that divide a response, with a space before it. It takes nothing from `random` in the other cases, so those stay as they are. */
+  const divide = (name: "defer" | "stream", use: Use, share: number): string => {
+    if (!isDivided || !chance(share)) return ""
+    const args = [
+      ...chance(0.5) ? [`label: "${name}${chance(0.01) ? "" : labels++}"`] : [],
+      // An engine may choose what a null means here, so a variable never is one.
+      ...chance(0.25) ? [`if: ${(chance(0.5) ? use("Boolean!", false, false, true) : undefined) ?? pick(["true", "false"])}`] : [],
+      ...name === "stream" && chance(0.5) ? [`initialCount: ${pick(["0", "1", "1", "2"])}`] : []
+    ]
+    return ` @${name}${args.length > 0 ? `(${args.join(", ")})` : ""}`
+  }
+
   /** The named fragments of one document, with the type that each is on. */
   let fragments: Array<{ readonly name: string; readonly type: string; readonly text: string }> = []
+  /** The fields of a mutation run in order, so a part of them is not allowed. */
+  const defer = (type: string, use: Use): string => divide("defer", use, type === "Mutation" ? 0.02 : 0.6)
   /** Moves selections to a fragment, which is sometimes on another type or in a cycle. */
   const fragment = (narrowed: string, parts: ReadonlyArray<string>, use: Use): string => {
     const type = chance(0.03) ? pick(["Query", "Mutation", "User", "Role", "Missing"]) : narrowed
-    if (chance(0.4)) return `...${chance(0.4) ? "" : ` on ${type}`}${makeDirectives(use)} { ${parts.join(" ")} }`
+    if (chance(0.4)) return `...${chance(0.4) ? "" : ` on ${type}`}${makeDirectives(use)}${defer(narrowed, use)} { ${parts.join(" ")} }`
     const name = `F${fragments.length}`
     const cycle = chance(0.02) ? ` ...${name}` : ""
     fragments.push({ name, type, text: `fragment ${name} on ${type}${makeDirectives(use, false)} { ${parts.join(" ")}${cycle} }` })
-    return `...${name}${makeDirectives(use)}`
+    return `...${name}${makeDirectives(use)}${defer(narrowed, use)}`
   }
   const makeOperation = (name: string) => {
     const declared: Array<string> = []
     const variables: Record<string, Json> = {}
-    const use = (type: string, isOneOf = false, isInDirective = false): string => {
+    const use = (type: string, isOneOf = false, isInDirective = false, isExact = false): string => {
       const variable = `v${declared.length}`
-      const optional = chance(0.15) ? type.replace(pick([/!$/, /!/]), "") : type
+      const optional = !isExact && chance(0.15) ? type.replace(pick([/!$/, /!/]), "") : type
       const required = !optional.endsWith("!") && chance(0.2) ? `${optional}!` : optional
       // GraphQL.js refuses this default, and the case validation.oneOf.variableWithDefault covers that.
       const defaultValue = chance(0.3) && (!isOneOf || required.endsWith("!")) ? ` = ${chance(0.1) ? "null" : makeValue(required, () => undefined)[0]}` : ""
@@ -212,20 +236,28 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
         )
         const alias = args.length > 0 ? chance(0.9) : chance(0.2)
         const text = `${alias ? `${pick(["a", "b", "c", "d", "e", "f", "g", "h"])}: ` : ""}${field.name}${args.length > 0 ? `(${args.join(", ")})` : ""}`
-        const annotated = `${text}${makeDirectives(use)}`
-        return field.children === undefined ? annotated : `${annotated} ${select(field.children, depth - 1)}`
+        const plain = `${text}${makeDirectives(use)}`
+        const annotated = `${plain}${lists.has(field.name) ? divide("stream", use, type === "Mutation" ? 0.02 : 0.4) : ""}`
+        if (field.children === undefined) return annotated
+        const selected = select(field.children, depth - 1)
+        // More of the same object, which comes later.
+        if (isDivided && type !== "Mutation" && chance(0.2)) return `${plain} ${selected} ...${divide("defer", use, 1)} { ${plain} ${select(field.children, depth - 1)} }`
+        return `${annotated} ${selected}`
       })
       if (chance(type === "Query" ? 0.1 : 0.003)) parts.push(`t: __type(name: ${chance(0.2) ? use("String!") : pick([`"User"`, `"Query"`, `"Filter"`, `"Role"`, `"Node"`, `"Pick"`, `"Any"`, `"__Type"`, `"Missing"`])}) ${introspect("__Type", 4)}`)
       if (chance(type === "Query" ? 0.05 : 0.003)) parts.push(`__schema { queryType ${introspect("__Type", 4)} mutationType { name } }`)
-      if (parts.length > 0 && chance(0.15)) parts.push(change(pick(parts as [string, ...Array<string>])))
+      // A copy would have the same labels.
+      if (!isDivided && parts.length > 0 && chance(0.15)) parts.push(change(pick(parts as [string, ...Array<string>])))
       if (chance(isAbstract(type) ? 0.8 : 0.1)) {
         // On an interface, a union or a member, and rarely on a type that cannot be there.
         const narrowed = pick(["User", "Team", "Node", "Subject"])
-        if (type !== "Query" && type !== "Mutation") for (const on of chance(0.5) ? [narrowed, narrowed === "User" ? "Team" : "User"] : [narrowed]) parts.push(`... on ${on}${makeDirectives(use)} ${select(on, depth - 1)}`)
+        if (type !== "Query" && type !== "Mutation") for (const on of chance(0.5) ? [narrowed, narrowed === "User" ? "Team" : "User"] : [narrowed]) parts.push(`... on ${on}${makeDirectives(use)}${defer(type, use)} ${select(on, depth - 1)}`)
       }
-      if (parts.length > 0 && chance(0.2)) parts.push(fragment(type, parts.splice(Math.floor(random() * parts.length)), use))
+      if (parts.length > 0 && chance(isDivided ? 0.5 : 0.2)) parts.push(fragment(type, parts.splice(Math.floor(random() * parts.length)), use))
       const known = fragments.filter((other) => other.type === type)
-      if (known.length > 0 && chance(0.3)) parts.push(`...${pick(known as [typeof known[number], ...typeof known]).name}${makeDirectives(use)}`)
+      if (known.length > 0 && chance(0.3)) parts.push(`...${pick(known as [typeof known[number], ...typeof known]).name}${makeDirectives(use)}${defer(type, use)}`)
+      // These only say something when they run, so more of them are valid.
+      if (isDivided && parts.length === 0) return "{ __typename }"
       return parts.length === 0 && chance(0.7) ? `{ ${pick(fields as readonly [Field, ...ReadonlyArray<Field>]).name} }` : `{ ${parts.join(pick([" ", "\n", ", ", " # comment\r\n"]))} }`
     }
     const operation = chance(0.3) ? "mutation" : "query"
@@ -248,12 +280,13 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
 
   return Array.from({ length: count }, (_, index) => {
     fragments = []
+    labels = 0
     const operations = chance(0.1) ? [makeOperation("A"), makeOperation(pick(["B", "B", "A", ""]))] : [makeOperation(pick(["", "A"]))]
     const text = [...operations, ...fragments].map((definition) => definition.text).join("\n")
     const operationName = operations.length > 1 && chance(0.9) || chance(0.1) ? pick(["A", "A", "B", "B", ""]) : undefined
     return {
       id: `generated.${seed}.${index}`,
-      schema,
+      schema: isDivided ? schema + incremental : schema,
       root: {
         node: makeNode(3),
         nodes: times(3, () => makeNode(2)),
@@ -270,7 +303,7 @@ export const generateCases = (seed: number, count: number): ReadonlyArray<Engine
         role: pick(["ADMIN", "GUEST", "OWNER", 1]),
         broken: failure
       },
-      document: chance(0.25) ? damage(text) : text,
+      document: chance(isDivided ? 0.02 : 0.25) ? damage(text) : text,
       variables: Object.assign({}, ...operations.map((operation) => operation.variables)) as Readonly<Record<string, Json>>,
       ...(operationName === undefined ? {} : { operationName })
     }
