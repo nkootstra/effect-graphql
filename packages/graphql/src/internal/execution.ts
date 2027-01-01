@@ -272,7 +272,6 @@ const run = Effect.fnUntraced(function*<R>(
    */
   const whenFree = <A>(scan: () => A): Effect.Effect<Option.Option<A>> =>
     Effect.suspend(() => waitingForPermit > 0 ? Effect.succeedNone : permits.withPermitsIfAvailable(1)(Effect.sync(scan)))
-  const errors: Array<ResponseError> = []
 
   // Lists have as many items as resolvers return, so the work is counted when it comes. When it is too much,
   // the failure does not stop at a nullable value but ends the whole request, and that interrupts all that still runs.
@@ -288,118 +287,10 @@ const run = Effect.fnUntraced(function*<R>(
   const catchAtNullable = (type: OutputDefinition<R>, completion: Effect.Effect<ResponseValue, Propagated, R>) =>
     type.kind === "NonNull" ? completion : catchPropagated(completion, nullUnlessStopped)
 
-  const record = ({ path, selection }: Position, places?: ReadonlyArray<Location>) => (error: PublicError) => {
-    const locations = places ?? selection.locations
-    left -= workOfError(error, path, locations?.length ?? 0)
-    if (isStopped()) return
-    errors.push({ message: error.message, ...(path.length === 0 ? {} : { path }), ...(locations === undefined ? {} : { locations }), ...extensionsOf(error) })
-  }
-
-  const reportOf = (position: Position): Report => ({ add: record(position), field: () => fieldOf(position) })
-
   // Siblings that are ready to continue may fail in the same turn of the
   // scheduler. They get to record that before this failure interrupts them.
   // A sibling that needs another turn is cancelled, which the specification allows.
   const propagate = Effect.andThen(Effect.yieldNow, Effect.fail<Propagated>(propagated))
-
-  const fail = (position: Position, message: string, locations?: ReadonlyArray<Location>): Effect.Effect<never, Propagated> =>
-    Effect.suspend(() => {
-      record(position, locations)({ message })
-      return propagate
-    })
-
-  /** Reads a part of a value that a resolver returned. That can run code of the application, such as a getter. */
-  const read = <A>(part: () => A, position: Position) =>
-    Effect.sync(part).pipe(
-      Effect.catchCause(toPublicError(undefined, reportOf(position))),
-      Effect.catch(() => propagate)
-    )
-
-  const completeValue = (
-    type: NullableDefinition<R>,
-    value: unknown,
-    position: Position
-  ): Effect.Effect<ResponseValue, Propagated, R> => {
-    switch (type.kind) {
-      case "Scalar":
-      case "Enum": {
-        const encoded = type.encode(value)
-        const valid = encodedAtOnce(encoded)
-        if (valid !== undefined) return Effect.suspend(() => Effect.as(spend(workOfLeaf(valid)), valid))
-        return Effect.matchEffect(encoded, {
-          onFailure: (issue) =>
-            logField(fieldOf(position), `A resolver returned a value that is not a valid ${type.name}`, issue).pipe(
-              Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
-            ),
-          onSuccess: (json) => Effect.as(spend(workOfLeaf(json)), json)
-        })
-      }
-      case "List":
-        return Effect.flatMap(
-          // Counts to the length, because a value may have its own `keys` or iterator.
-          read(() => Arr.isArray(value) ? { list: value, length: value.length } : undefined, position),
-          (found) => {
-            if (found === undefined) return fail(position, "The value of this field is not a list")
-            const { length, list } = found
-            // An object that selects more than this waits for a turn of its own.
-            const counted = Math.min(1 + (position.selection.most?.() ?? 0), workTogether)
-            const completeEach = ({ length: size, start }: Group, readItem: (index: number) => unknown): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> =>
-              Effect.forEach(Array.from({ length: size }, (_, offset) => start + offset), (index) => {
-                const itemPosition = { ...position, path: [...position.path, index], counted }
-                return read(() => readItem(index), itemPosition).pipe(
-                  Effect.flatMap((item) => completeUncaught(type.item, item, itemPosition)),
-                  (completion) => catchAtNullable(type.item, completion)
-                )
-              }, { concurrency: "unbounded" })
-            const readAnew = (index: number): unknown => list[index]
-            const place = itemPlaceOf(type.item, position)
-            /** Also counts what it reads, before another fiber can run. That one would count the same selections again. */
-            const scan = (group: Group, known: ItemPlace): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> => {
-              const { hasObjects, items, readNext, work } = scanGroup(list, group, known, left)
-              if (hasObjects && known.kind === "Object") known.properties.use()
-              // Nulls spend nothing, also when an error of another field has just used up what was left.
-              const complete = work === 0 ? Effect.succeed(items) : Effect.as(spend(work), items)
-              if (readNext === undefined) return complete
-              const next = group.start + items.length
-              const others = completeEach({ start: next, length: group.length - items.length }, (index) => index === next ? readNext() : list[index])
-              return Effect.flatMap(complete, () => Effect.map(others, (rest) => [...items, ...rest]))
-            }
-            const completeItems = (group: Group) =>
-              Effect.flatMap(takeTurn(position.path.length, group.length * counted), () => {
-                if (place === undefined) return completeEach(group, readAnew)
-                // The items themselves need no permit, but properties do.
-                return place.kind === "Leaf" ? scan(group, place)
-                  : Effect.flatMap(whenFree(() => scan(group, place)), Option.getOrElse(() => completeEach(group, readAnew)))
-              })
-            return Effect.flatMap(spend(length), () => {
-              const groups = groupsOf(length)
-              const [only, ...others] = groups
-              return only !== undefined && others.length === 0 ? completeItems(only)
-                : Effect.map(Effect.forEach(groups, completeItems, { concurrency: "unbounded" }), Arr.flatten)
-            })
-          }
-        )
-      case "Object":
-        return executeSelections(type.name, value, position)
-      case "Interface":
-      case "Union":
-        return Effect.flatMap(
-          read(() => {
-            const { type: object, value: inner } = (value as { readonly [definition]?: InstanceDefinition })[definition] ?? {}
-            return { object, name: object?.name, inner }
-          }, position),
-          (instance) => {
-            const [abstract, object] = [types.get(type.name), types.get(instance.name ?? "")]
-            const isMember = object?.kind === "Object" && object.definition === instance.object
-              && (abstract?.kind === "Interface" || abstract?.kind === "Union") && abstract.possible.has(object.name)
-            if (isMember) return executeSelections(object.name, instance.inner, position)
-            return logField(fieldOf(position), `A resolver returned a value that is not a valid ${type.name}`, instance.name ?? "It was not made with `as`").pipe(
-              Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
-            )
-          }
-        )
-    }
-  }
 
   /** How to scan the items of a list, or nothing when none of its groups can be. */
   const itemPlaceOf = (item: OutputDefinition<R>, { path, selection }: Position): ItemPlace | undefined => {
@@ -412,27 +303,177 @@ const run = Effect.fnUntraced(function*<R>(
     return properties && { kind: "Object", name: type.name, isNullable: item.kind !== "NonNull", properties }
   }
 
-  const completeUncaught = (type: OutputDefinition<R>, value: unknown, position: Position) => {
-    if (value !== null && value !== undefined) {
-      return withFreshStack(position.path, completeValue(type.kind === "NonNull" ? type.inner : type, value, position))
-    }
-    return type.kind === "NonNull" ? fail(position, "The value of this field may not be null") : Effect.succeed(null)
-  }
+  /** Completes values into one result, and records its errors. All that is outside of this belongs to the request, also the work that the errors count for. */
+  const makeCompletion = () => {
+    const errors: Array<ResponseError> = []
 
-  const executeField = (field: FieldPlan<R>, parent: unknown, position: Position) => {
-    // A type only selects from values that its fields accept. The permit
-    // covers the resolver and not its children, which need permits too.
-    const resolve = (args: Readonly<Record<string, unknown>>) =>
-      Effect.matchEffect(withPermit(() => field.resolve(parent as never, args, reportOf(position))), {
-        onFailure: () => propagate,
-        onSuccess: (value) => completeUncaught(field.output, value, position)
+    const record = ({ path, selection }: Position, places?: ReadonlyArray<Location>) => (error: PublicError) => {
+      const locations = places ?? selection.locations
+      left -= workOfError(error, path, locations?.length ?? 0)
+      if (isStopped()) return
+      errors.push({ message: error.message, ...(path.length === 0 ? {} : { path }), ...(locations === undefined ? {} : { locations }), ...extensionsOf(error) })
+    }
+
+    const reportOf = (position: Position): Report => ({ add: record(position), field: () => fieldOf(position) })
+
+    const fail = (position: Position, message: string, locations?: ReadonlyArray<Location>): Effect.Effect<never, Propagated> =>
+      Effect.suspend(() => {
+        record(position, locations)({ message })
+        return propagate
       })
-    // Without declared arguments there is nothing to decode. The resolver owns its object, so none is shared.
-    const completion = field.args.size === 0 ? resolve({}) : Effect.matchEffect(decodeArguments(schema, field, position.selection, options.inputs), {
-      onFailure: ({ locations, message }) => fail(position, message, locations),
-      onSuccess: resolve
-    })
-    return catchAtNullable(field.output, completion)
+
+    /** Reads a part of a value that a resolver returned. That can run code of the application, such as a getter. */
+    const read = <A>(part: () => A, position: Position) =>
+      Effect.sync(part).pipe(
+        Effect.catchCause(toPublicError(undefined, reportOf(position))),
+        Effect.catch(() => propagate)
+      )
+
+    const completeValue = (
+      type: NullableDefinition<R>,
+      value: unknown,
+      position: Position
+    ): Effect.Effect<ResponseValue, Propagated, R> => {
+      switch (type.kind) {
+        case "Scalar":
+        case "Enum": {
+          const encoded = type.encode(value)
+          const valid = encodedAtOnce(encoded)
+          if (valid !== undefined) return Effect.suspend(() => Effect.as(spend(workOfLeaf(valid)), valid))
+          return Effect.matchEffect(encoded, {
+            onFailure: (issue) =>
+              logField(fieldOf(position), `A resolver returned a value that is not a valid ${type.name}`, issue).pipe(
+                Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
+              ),
+            onSuccess: (json) => Effect.as(spend(workOfLeaf(json)), json)
+          })
+        }
+        case "List":
+          return Effect.flatMap(
+            // Counts to the length, because a value may have its own `keys` or iterator.
+            read(() => Arr.isArray(value) ? { list: value, length: value.length } : undefined, position),
+            (found) => {
+              if (found === undefined) return fail(position, "The value of this field is not a list")
+              const { length, list } = found
+              // An object that selects more than this waits for a turn of its own.
+              const counted = Math.min(1 + (position.selection.most?.() ?? 0), workTogether)
+              const completeEach = ({ length: size, start }: Group, readItem: (index: number) => unknown): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> =>
+                Effect.forEach(Array.from({ length: size }, (_, offset) => start + offset), (index) => {
+                  const itemPosition = { ...position, path: [...position.path, index], counted }
+                  return read(() => readItem(index), itemPosition).pipe(
+                    Effect.flatMap((item) => completeUncaught(type.item, item, itemPosition)),
+                    (completion) => catchAtNullable(type.item, completion)
+                  )
+                }, { concurrency: "unbounded" })
+              const readAnew = (index: number): unknown => list[index]
+              const place = itemPlaceOf(type.item, position)
+              /** Also counts what it reads, before another fiber can run. That one would count the same selections again. */
+              const scan = (group: Group, known: ItemPlace): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> => {
+                const { hasObjects, items, readNext, work } = scanGroup(list, group, known, left)
+                if (hasObjects && known.kind === "Object") known.properties.use()
+                // Nulls spend nothing, also when an error of another field has just used up what was left.
+                const complete = work === 0 ? Effect.succeed(items) : Effect.as(spend(work), items)
+                if (readNext === undefined) return complete
+                const next = group.start + items.length
+                const others = completeEach({ start: next, length: group.length - items.length }, (index) => index === next ? readNext() : list[index])
+                return Effect.flatMap(complete, () => Effect.map(others, (rest) => [...items, ...rest]))
+              }
+              const completeItems = (group: Group) =>
+                Effect.flatMap(takeTurn(position.path.length, group.length * counted), () => {
+                  if (place === undefined) return completeEach(group, readAnew)
+                  // The items themselves need no permit, but properties do.
+                  return place.kind === "Leaf" ? scan(group, place)
+                    : Effect.flatMap(whenFree(() => scan(group, place)), Option.getOrElse(() => completeEach(group, readAnew)))
+                })
+              return Effect.flatMap(spend(length), () => {
+                const groups = groupsOf(length)
+                const [only, ...others] = groups
+                return only !== undefined && others.length === 0 ? completeItems(only)
+                  : Effect.map(Effect.forEach(groups, completeItems, { concurrency: "unbounded" }), Arr.flatten)
+              })
+            }
+          )
+        case "Object":
+          return executeSelections(type.name, value, position)
+        case "Interface":
+        case "Union":
+          return Effect.flatMap(
+            read(() => {
+              const { type: object, value: inner } = (value as { readonly [definition]?: InstanceDefinition })[definition] ?? {}
+              return { object, name: object?.name, inner }
+            }, position),
+            (instance) => {
+              const [abstract, object] = [types.get(type.name), types.get(instance.name ?? "")]
+              const isMember = object?.kind === "Object" && object.definition === instance.object
+                && (abstract?.kind === "Interface" || abstract?.kind === "Union") && abstract.possible.has(object.name)
+              if (isMember) return executeSelections(object.name, instance.inner, position)
+              return logField(fieldOf(position), `A resolver returned a value that is not a valid ${type.name}`, instance.name ?? "It was not made with `as`").pipe(
+                Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
+              )
+            }
+          )
+      }
+    }
+
+    const completeUncaught = (type: OutputDefinition<R>, value: unknown, position: Position) => {
+      if (value !== null && value !== undefined) {
+        return withFreshStack(position.path, completeValue(type.kind === "NonNull" ? type.inner : type, value, position))
+      }
+      return type.kind === "NonNull" ? fail(position, "The value of this field may not be null") : Effect.succeed(null)
+    }
+
+    const executeField = (field: FieldPlan<R>, parent: unknown, position: Position) => {
+      // A type only selects from values that its fields accept. The permit
+      // covers the resolver and not its children, which need permits too.
+      const resolve = (args: Readonly<Record<string, unknown>>) =>
+        Effect.matchEffect(withPermit(() => field.resolve(parent as never, args, reportOf(position))), {
+          onFailure: () => propagate,
+          onSuccess: (value) => completeUncaught(field.output, value, position)
+        })
+      // Without declared arguments there is nothing to decode. The resolver owns its object, so none is shared.
+      const completion = field.args.size === 0 ? resolve({}) : Effect.matchEffect(decodeArguments(schema, field, position.selection, options.inputs), {
+        onFailure: ({ locations, message }) => fail(position, message, locations),
+        onSuccess: resolve
+      })
+      return catchAtNullable(field.output, completion)
+    }
+
+    const afterCheck = <A>(check: Check, position: Position, next: () => Effect.Effect<A, Propagated, R>): Effect.Effect<A, Propagated, R> =>
+      Effect.matchEffect(check, { onFailure: ({ location, message }) => fail(position, message, [location]), onSuccess: next })
+
+    const executeSelections = (
+      typeName: string,
+      parent: unknown,
+      position: Position,
+      isSerial = false
+    ): Effect.Effect<ResponseMap, Propagated, R> => {
+      const type = types.get(typeName)
+      const completeField = (selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
+        if (selection.field === "__typename") return Effect.succeed(typeName)
+        const field = type?.kind === "Object" ? resolvedField(type, selection.field) : undefined
+        if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
+        return executeField(field, parent, { path: [...position.path, selection.responseKey], selection, parent: typeName })
+      }
+      const complete = (selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
+        const { check } = selection
+        if (check === undefined) return completeField(selection)
+        const output = type?.kind === "Object" ? resolvedField(type, selection.field)?.output : undefined
+        const checked = afterCheck(check, { path: [...position.path, selection.responseKey], selection, parent: typeName }, () => completeField(selection))
+        // `__typename` has no declaration, and may not be null.
+        return output === undefined ? checked : catchAtNullable(output, checked)
+      }
+      const completeAll = (selected: ReadonlyArray<Selection>) =>
+        // Only fields that run at the same time get a fiber each from `Effect.forEach`.
+        Effect.map(isSerial ? Effect.forEach(selected, (selection) => inOwnFiber(complete(selection)))
+          : Effect.forEach(selected, complete, { concurrency: "unbounded" }), (values) => objectOf(selected, values))
+      const work = Effect.flatMap(select(typeName, position), (selected) => {
+        const guard = selected[0]?.guard
+        return guard === undefined ? completeAll(selected) : afterCheck(guard, position, () => completeAll(selected.slice(1)))
+      })
+      return position.selection.using?.(typeName, work) ?? work
+    }
+
+    return { errors, executeSelections }
   }
 
   // The fibers of nested values start inside each other, so none of them runs long enough for Effect to let others go first.
@@ -493,41 +534,7 @@ const run = Effect.fnUntraced(function*<R>(
       return selected
     })
 
-  const afterCheck = <A>(check: Check, position: Position, next: () => Effect.Effect<A, Propagated, R>): Effect.Effect<A, Propagated, R> =>
-    Effect.matchEffect(check, { onFailure: ({ location, message }) => fail(position, message, [location]), onSuccess: next })
-
-  const executeSelections = (
-    typeName: string,
-    parent: unknown,
-    position: Position,
-    isSerial = false
-  ): Effect.Effect<ResponseMap, Propagated, R> => {
-    const type = types.get(typeName)
-    const completeField = (selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
-      if (selection.field === "__typename") return Effect.succeed(typeName)
-      const field = type?.kind === "Object" ? resolvedField(type, selection.field) : undefined
-      if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
-      return executeField(field, parent, { path: [...position.path, selection.responseKey], selection, parent: typeName })
-    }
-    const complete = (selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
-      const { check } = selection
-      if (check === undefined) return completeField(selection)
-      const output = type?.kind === "Object" ? resolvedField(type, selection.field)?.output : undefined
-      const checked = afterCheck(check, { path: [...position.path, selection.responseKey], selection, parent: typeName }, () => completeField(selection))
-      // `__typename` has no declaration, and may not be null.
-      return output === undefined ? checked : catchAtNullable(output, checked)
-    }
-    const completeAll = (selected: ReadonlyArray<Selection>) =>
-      // Only fields that run at the same time get a fiber each from `Effect.forEach`.
-      Effect.map(isSerial ? Effect.forEach(selected, (selection) => inOwnFiber(complete(selection)))
-        : Effect.forEach(selected, complete, { concurrency: "unbounded" }), (values) => objectOf(selected, values))
-    const work = Effect.flatMap(select(typeName, position), (selected) => {
-      const guard = selected[0]?.guard
-      return guard === undefined ? completeAll(selected) : afterCheck(guard, position, () => completeAll(selected.slice(1)))
-    })
-    return position.selection.using?.(typeName, work) ?? work
-  }
-
+  const { errors, executeSelections } = makeCompletion()
   const data = yield* catchPropagated(executeSelections(
     rootNames[operation.type],
     operation.event,
