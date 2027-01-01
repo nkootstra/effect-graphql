@@ -6,7 +6,7 @@ import { checkOptions, type CompileOptions, type Settings } from "./internal/set
 import { makeRegistry, type SchemaPlan } from "./internal/registry.ts"
 import { printSchema } from "./internal/sdl.ts"
 import type { SubscriptionField } from "./Subscription.ts"
-import { declareFields, type ObjectType, type ServicesOf } from "./Type.ts"
+import { declareFields, type ObjectType, type TypeServices } from "./Type.ts"
 
 export type { CompileOptions }
 
@@ -47,29 +47,30 @@ export type RecordSharedServices<Fields> = Fields extends unknown ? SharedServic
  * directive that the schema applies itself is found without it.
  */
 export const schema = <
+  // With `undefined` in these, an option that is undefined needs no services. Without it, TypeScript infers unknown ones.
   F extends Readonly<Record<string, Field<unknown, unknown>>>,
-  T extends ReadonlyArray<ObjectType<never, unknown>> = [],
-  M extends Readonly<Record<string, Field<unknown, unknown>>> = {},
-  S extends Readonly<Record<string, SubscriptionField<unknown>>> = {}
+  T extends ReadonlyArray<ObjectType<never, unknown>> | undefined = [],
+  M extends Readonly<Record<string, Field<unknown, unknown>>> | undefined = {},
+  S extends Readonly<Record<string, SubscriptionField<unknown>>> | undefined = {}
 >(
   options: Annotations<"SCHEMA"> & {
     readonly query: F
     readonly mutation?: M
     readonly subscription?: S
     readonly types?: T
-    readonly directives?: ReadonlyArray<DirectiveType<never>>
+    readonly directives?: ReadonlyArray<DirectiveType<never>> | undefined
   }
 ): SchemaDefinition<
-  RecordServices<F> | RecordServices<M> | RecordServices<S> | ServicesOf<T[number]>,
-  RecordServices<F> | RecordServices<M> | RecordSharedServices<S> | ServicesOf<T[number]>
+  RecordServices<F> | RecordServices<M> | RecordServices<S> | TypeServices<NonNullable<T>[number]>,
+  RecordServices<F> | RecordServices<M> | RecordSharedServices<S> | TypeServices<NonNullable<T>[number]>
 > => ({
   [definition]: marked({
     kind: "Schema",
     query: rootType("Query", declareFields(options.query)),
-    ...(options.mutation === undefined ? {} : { mutation: rootType("Mutation", declareFields(options.mutation)) }),
-    // Each field needs only services that the record has, which TypeScript cannot conclude for a generic `S`.
+    // Each field needs only services that the record has, which TypeScript cannot conclude for a generic `M` or `S`.
+    ...(options.mutation === undefined ? {} : { mutation: rootType("Mutation", options.mutation as FieldDeclarations<RecordServices<M>>) }),
     ...(options.subscription === undefined ? {} : { subscription: rootType("Subscription", options.subscription as FieldDeclarations<RecordServices<S>>) }),
-    types: ((options.types ?? []) as ReadonlyArray<ObjectType<never, ServicesOf<T[number]>>>).map((type) => type?.[definition]),
+    types: ((options.types ?? []) as ReadonlyArray<ObjectType<never, TypeServices<NonNullable<T>[number]>>>).map((type) => type?.[definition]),
     directives: (options.directives ?? []).map((directive) => directive?.[definition]),
     ...annotationsOf(options)
   })

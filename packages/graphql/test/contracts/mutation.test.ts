@@ -228,7 +228,7 @@ describe("a schema with mutations", () => {
     Effect.gen(function*() {
       const written: Array<number> = []
       const compiled = yield* Gql.compile(Gql.schema({ query, mutation: { write } }))
-      const operation = yield* Gql.prepare(compiled, "query Read { ok } mutation Write { write }", "Write")
+      const operation = yield* Gql.prepare(compiled, { document: "query Read { ok } mutation Write { write }", operationName: "Write" })
       const run = Effect.provide(Gql.execute(compiled, { operation }), Layer.succeed(Store, { write: Effect.sync(() => written.push(1)) }))
       expect([yield* run, yield* run]).toEqual([{ data: { write: 1 } }, { data: { write: 2 } }])
     }))

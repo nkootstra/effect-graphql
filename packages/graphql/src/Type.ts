@@ -166,7 +166,7 @@ export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScal
 /** How a custom scalar converts its values. */
 export interface ScalarOptions<A, E extends Schema.Json> extends Annotations<"SCALAR"> {
   /** The URL of a text that says what the values are, for clients and tools. */
-  readonly specifiedBy?: string
+  readonly specifiedBy?: string | undefined
   /**
    * Decodes what a client sends as JSON, and encodes what a resolver returns.
    * It may not need services, because a schema is checked before there is a
@@ -182,7 +182,7 @@ export interface ScalarOptions<A, E extends Schema.Json> extends Annotations<"SC
    * A variable inside a list or an object is a `Variable` with what the client
    * sent, or the literal of its default when the client sent nothing.
    */
-  readonly literal?: (literal: Literal) => NoInfer<E> | undefined
+  readonly literal?: ((literal: Literal) => NoInfer<E> | undefined) | undefined
 }
 
 /**
@@ -201,7 +201,7 @@ export const scalar = <A, E extends Schema.Json>(name: string, options: ScalarOp
 
 export interface EnumOptions<Name extends string> extends Annotations<"ENUM"> {
   /** What clients can read about each value. */
-  readonly values?: { readonly [K in Name]?: DeprecableAnnotations<"ENUM_VALUE"> }
+  readonly values?: { readonly [K in Name]?: DeprecableAnnotations<"ENUM_VALUE"> | undefined } | undefined
 }
 
 /** The values of a record. For a union of records it has those of every member, and `V[keyof V]` only has what they share. */
@@ -350,9 +350,10 @@ type InterfaceName<Name extends string> = [OwnName<Name>] extends [never] ? stri
 type TakenByAll<Functions> = [Functions] extends [(names: infer Names extends string) => void] ? Names : never
 /** The names that a type surely has, when it can be one of several. */
 type SureNamesOf<T> = [T] extends [never] ? never : TakenByAll<T extends unknown ? (names: NamesOf<T>) => void : never>
-/** The names that a type gets from its interfaces. A list whose length TypeScript does not know can lack any of them. */
-type InterfaceNames<I extends Interfaces> = TakenByAll<I extends unknown ? (names: number extends I["length"] ? never : { [K in keyof I]: SureNamesOf<I[K]> }[number]) => void : never>
-export type ServicesOf<T> = T extends OutputType<never, infer R> ? R : never
+/** The names that a type gets from its interfaces. A list whose length TypeScript does not know can lack any of them, and so does one that is only sometimes there. */
+type InterfaceNames<I extends Interfaces | undefined> = TakenByAll<I extends Interfaces ? (names: number extends I["length"] ? never : { [K in keyof I]: SureNamesOf<I[K]> }[number]) => void : (names: never) => void>
+/** The services that a type needs. */
+export type TypeServices<T> = T extends OutputType<never, infer R> ? R : never
 
 type IsSame<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false
 type Decodes<T> = T extends ArgumentType<infer A> ? A : never
@@ -401,12 +402,12 @@ const definitionsOf = <R>(interfaces: ReadonlyArray<{ readonly [definition]: Int
  * `implements` has every interface of the type, also those that its other
  * interfaces implement. The fields have to fit the fields of each.
  */
-export const object = <A, F extends Fields<A>, const Name extends string = string, const I extends Interfaces = []>(
+export const object = <A, F extends Fields<A>, const Name extends string = string, const I extends Interfaces | undefined = []>(
   name: Name,
   _domain: Schema.Schema<A>,
   fields: F | (() => F),
   options?: Annotations<"OBJECT"> & { readonly implements?: I & Implemented<F, I> }
-): ObjectType<A, RecordServices<F> | ServicesOf<I[number]>, ObjectNames<Name, InterfaceNames<I>>> => ({
+): ObjectType<A, RecordServices<F> | TypeServices<NonNullable<I>[number]>, ObjectNames<Name, InterfaceNames<I>>> => ({
   [definition]: {
     kind: "Object",
     name,
@@ -425,17 +426,17 @@ export const object = <A, F extends Fields<A>, const Name extends string = strin
  * later. Annotate the constant with `InterfaceType<Name>` when TypeScript
  * cannot infer it.
  */
-const interfaceType = <F extends Readonly<Record<string, Signature<unknown>>>, const Name extends string, const I extends Interfaces = []>(
+const interfaceType = <F extends Readonly<Record<string, Signature<unknown>>>, const Name extends string, const I extends Interfaces | undefined = []>(
   name: Name,
   fields: F | (() => F),
   options?: Annotations<"INTERFACE"> & { readonly implements?: I & Implemented<F, I> }
-): InterfaceType<InterfaceName<Name> | InterfaceNames<I>, RecordServices<F> | ServicesOf<I[number]>, F> => ({
+): InterfaceType<InterfaceName<Name> | InterfaceNames<I>, RecordServices<F> | TypeServices<NonNullable<I>[number]>, F> => ({
   [definition]: {
     kind: "Interface",
     name,
     interfaces: definitionsOf(options?.implements),
     ...annotationsOf(options),
-    fields: () => (typeof fields === "function" ? fields() : fields) as SignatureDeclarations<RecordServices<F> | ServicesOf<I[number]>>
+    fields: () => (typeof fields === "function" ? fields() : fields) as SignatureDeclarations<RecordServices<F> | TypeServices<NonNullable<I>[number]>>
   }
 })
 
@@ -444,10 +445,11 @@ type Members = ReadonlyArray<ObjectType<never, unknown>>
 type MemberNames<T> = Unnamed extends NamesOf<T> ? never : NamesOf<T>
 type InstanceOf<T> = T extends unknown ? [MemberNames<T>] extends [never] ? never : Instance<MemberNames<T>> : never
 /** What a union surely takes. A member that can be one of several types gives nothing, and neither does a list that can be one of several or of any length. */
-type InstancesOf<M extends Members> = IsUnion<M> extends true ? never
+export type MemberInstances<M extends Members> = IsUnion<M> extends true ? never
   : number extends M["length"] ? never
   : { [K in keyof M]: IsUnion<M[K]> extends true ? never : InstanceOf<M[K]> }[number]
-type NamedAs<T> = T extends unknown ? [MemberNames<T>] extends [never] ? never : Named<MemberNames<T>> : never
+/** What a member of a union gives to compare the union with the type of a field in an interface. */
+export type MemberShape<T> = T extends unknown ? [MemberNames<T>] extends [never] ? never : Named<MemberNames<T>> : never
 
 /**
  * A union: one of several object types that need not have anything in common. A
@@ -460,12 +462,12 @@ export const union = <const Name extends string, const M extends Members>(
   name: Name,
   members: M | (() => M),
   options?: Annotations<"UNION">
-): UnionType<InstancesOf<M>, ServicesOf<M[number]>, Named<Name> | NamedAs<M[number]>> => ({
+): UnionType<MemberInstances<M>, TypeServices<M[number]>, Named<Name> | MemberShape<M[number]>> => ({
   [definition]: {
     kind: "Union",
     name,
     ...annotationsOf(options),
-    members: () => (typeof members === "function" ? members() : members) as ReadonlyArray<{ readonly [definition]: ObjectDefinition<ServicesOf<M[number]>> }>
+    members: () => (typeof members === "function" ? members() : members) as ReadonlyArray<{ readonly [definition]: ObjectDefinition<TypeServices<M[number]>> }>
   }
 })
 

@@ -200,11 +200,11 @@ const leftBy = Effect.fnUntraced(function*<E, R>(requests: number, concurrency: 
 
 const program = Effect.gen(function*() {
   const compiled = yield* Gql.compile(api, { concurrency: waiters })
-  const small = yield* Gql.prepare(compiled, page)
-  const joined = yield* Gql.prepare(compiled, pageWithAuthors)
-  const slow = yield* Gql.prepare(compiled, repeated("slow", 100))
-  const wait = yield* Gql.prepare(compiled, repeated("wait", 1_000))
-  const fast = yield* Gql.prepare(compiled, repeated("fast", 1_000))
+  const small = yield* Gql.prepare(compiled, { document: page })
+  const joined = yield* Gql.prepare(compiled, { document: pageWithAuthors })
+  const slow = yield* Gql.prepare(compiled, { document: repeated("slow", 100) })
+  const wait = yield* Gql.prepare(compiled, { document: repeated("wait", 1_000) })
+  const fast = yield* Gql.prepare(compiled, { document: repeated("fast", 1_000) })
   const run = (operation: Gql.PreparedOperation, first = 0) => Effect.flatMap(Gql.execute(compiled, { operation, variables: { first } }), succeeds)
   const cancel = Effect.gen(function*() {
     hasStarted = Deferred.makeUnsafe()
@@ -232,7 +232,7 @@ const program = Effect.gen(function*() {
     (response) => Effect.andThen(expect(response.status === 422, `status ${response.status}`), response.json)
   )
   /** Subscribes, takes some events and leaves. */
-  const subscribing = yield* Gql.prepare(compiled, "subscription { ticks { id author { id } } }")
+  const subscribing = yield* Gql.prepare(compiled, { document: "subscription { ticks { id author { id } } }" })
   const subscribe = (operation: Gql.PreparedOperation) => Effect.flatMap(
     Gql.subscribe(compiled, { operation }, { services: Layer.effect(Authors, Gql.loader(findAuthors)) }),
     (result) => Result.isSuccess(result) ? Effect.succeed(result.success) : Effect.die(new Error(JSON.stringify(result.failure)))
@@ -246,12 +246,12 @@ const program = Effect.gen(function*() {
     yield* Stream.runDrain(Stream.take(Stream.filter(Stream.splitLines(Stream.decodeText(response.stream)), (line) => line === "event: next"), 3))
   }))
   const unlimited = yield* Gql.compile(api, { limits: { bytes: 10_000_000, tokens: 1_000_000, selections: 1_000_000, work: 1_000_000 } })
-  const long = yield* Gql.prepare(unlimited, page)
+  const long = yield* Gql.prepare(unlimited, { document: page })
 
   const times = yield* inOrder({
     "compile 100 types with 1,000 fields": measure(30, Effect.suspend(() => Gql.compile(large()))),
-    "parse and check a document with 1,000 fields": measure(100, Gql.prepare(compiled, documentOf(332))),
-    "parse and check a document with 8,000 fields": measure(30, Gql.prepare(unlimited, documentOf(2_666))),
+    "parse and check a document with 1,000 fields": measure(100, Gql.prepare(compiled, { document: documentOf(332) })),
+    "parse and check a document with 8,000 fields": measure(30, Gql.prepare(unlimited, { document: documentOf(2_666) })),
     "run a prepared operation, 100 objects": measure(500, authors(run(small, 100))),
     "run a prepared operation, 1,000 objects": measure(100, authors(run(small, 1_000))),
     "run a prepared operation, 40,000 objects": measure(10, authors(Effect.flatMap(Gql.execute(unlimited, { operation: long, variables: { first: 40_000 } }), succeeds))),
@@ -274,8 +274,8 @@ const program = Effect.gen(function*() {
   })
   yield* expect(sources.opened > 14_000 && sources.opened === sources.released, `${sources.opened} sources were opened, and ${sources.released} released`)
 
-  const quiet = yield* Gql.prepare(compiled, "subscription { quiet }")
-  const waitingFor = yield* Gql.prepare(compiled, "subscription { large }")
+  const quiet = yield* Gql.prepare(compiled, { document: "subscription { quiet }" })
+  const waitingFor = yield* Gql.prepare(compiled, { document: "subscription { large }" })
   const subscriptions = {
     "KB for each of 2,000 that are open": yield* Effect.scoped(Effect.gen(function*() {
       const before = yield* heapUsed
@@ -315,7 +315,7 @@ const program = Effect.gen(function*() {
 
 const { left, subscriptions, times } = await program.pipe(
   Effect.provide(
-    HttpRouter.serve(GqlHttp.route(api, { path: "/graphql", request: Layer.effect(Authors, Gql.loader(findAuthors)) }), { disableLogger: true, disableListenLog: true }).pipe(
+    HttpRouter.serve(GqlHttp.route(api, { path: "/graphql", services: Layer.effect(Authors, Gql.loader(findAuthors)) }), { disableLogger: true, disableListenLog: true }).pipe(
       Layer.provideMerge(NodeHttpServer.layerTest)
     )
   ),

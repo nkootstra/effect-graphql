@@ -24,7 +24,7 @@ export interface SubscriptionField<out R = never, out Q = R> {
 export type SubscriptionOptions<Args extends Arguments, Event, A, OutputServices, SourceError, Source, StreamError, StreamServices, E, R> =
   & DeprecableAnnotations<"FIELD_DEFINITION">
   & {
-    readonly args?: Args
+    readonly args?: Args | undefined
     readonly output: OutputType<A, OutputServices>
     /**
      * Creates the source of the events, once for each subscription. What it
@@ -39,6 +39,16 @@ export type SubscriptionOptions<Args extends Arguments, Event, A, OutputServices
 /** The services of a subscription. The library provides the scope of its source. */
 type AllServices<OutputServices, Source, StreamServices, R> = OutputServices | Exclude<Source, Scope.Scope> | StreamServices | R
 
+// As for `field`, arguments that are undefined have overloads of their own.
+export function subscription<A, OutputServices, Event = unknown, Source = never, StreamServices = never, R = never>(
+  options: SubscriptionOptions<{}, Event, A, OutputServices, never, Source, never, StreamServices, never, R> & { readonly args: undefined; readonly errors?: typeof mask | undefined }
+): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>, OutputServices>
+export function subscription<A, OutputServices, Event = unknown, SourceError = never, Source = never, StreamError = never, StreamServices = never, E = never, R = never>(
+  options: SubscriptionOptions<{}, Event, A, OutputServices, SourceError, Source, StreamError, StreamServices, E, R> & {
+    readonly args: undefined
+    readonly errors: ErrorPolicy<NoInfer<SourceError | StreamError | E>>
+  }
+): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>, OutputServices>
 /**
  * A field that a client can subscribe to. `subscribe` creates a `Stream` of
  * events, and `resolve` runs for each of them, as the root of an operation of
@@ -53,11 +63,14 @@ export function subscription<A, OutputServices, Event = unknown, SourceError = n
   }
 ): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>, OutputServices>
 export function subscription<A, OutputServices, Event = unknown, Source = never, StreamServices = never, R = never, Args extends Arguments = {}>(
+  options: SubscriptionOptions<Args, Event, A, OutputServices, never, Source, never, StreamServices, never, R> & { readonly errors: typeof mask | undefined }
+): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>, OutputServices>
+export function subscription<A, OutputServices, Event = unknown, Source = never, StreamServices = never, R = never, Args extends Arguments = {}>(
   options: SubscriptionOptions<Args, Event, A, OutputServices, never, Source, never, StreamServices, never, R>
 ): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>, OutputServices>
 export function subscription<A, OutputServices, Event, SourceError, Source, StreamError, StreamServices, E, R, Args extends Arguments = {}>(
   options: SubscriptionOptions<Args, Event, A, OutputServices, SourceError, Source, StreamError, StreamServices, E, R> & {
-    readonly errors?: ErrorPolicy<SourceError | StreamError | E>
+    readonly errors?: ErrorPolicy<SourceError | StreamError | E> | undefined
   }
 ): SubscriptionField<AllServices<OutputServices, Source, StreamServices, R>, OutputServices> {
   const { args, errors, output, resolve, subscribe } = options
@@ -104,7 +117,8 @@ export interface SubscribeOptions<Services = never, E = never, Needs = never> {
   readonly services?: Layer.Layer<Services, E, Needs> | undefined
   /**
    * How long the source may take to be created, and then how long the operation of each event may run. After that it is
-   * interrupted, and the result says so. By default there is no limit, as for `execute`.
+   * interrupted, and the result says so. By default there is no limit, as for `execute`. A time that is not longer than
+   * zero is a mistake in the program, so it is a defect.
    */
   readonly timeout?: Duration.Input | undefined
 }
@@ -158,6 +172,9 @@ export const subscribe = Effect.fn("GraphQL.subscribe")(function*<R, Services = 
   E,
   Exclude<R, Services> | Needs | Scope.Scope
 > {
+  const timeout = Duration.fromInputUnsafe(options.timeout ?? Duration.infinity)
+  // Such a time would stop every subscription at once. A number that is not a number becomes zero.
+  if (Duration.toMillis(timeout) <= 0) return yield* Effect.die(new Error("The `timeout` of `subscribe` is not longer than zero"))
   const prepared = yield* readRequest(schema, request)
   if (Result.isFailure(prepared)) return Result.fail({ errors: prepared.failure })
   const operation = prepared.success
@@ -171,7 +188,6 @@ export const subscribe = Effect.fn("GraphQL.subscribe")(function*<R, Services = 
   if (Result.isFailure(bound)) return Result.fail({ errors: bound.failure })
   const makeOperation = bound.success
 
-  const timeout = Duration.fromInputUnsafe(options.timeout ?? Duration.infinity)
   // Without the option there are no `Services`, and this layer has none.
   const services = options.services ?? (Layer.empty as unknown as Layer.Layer<Services, E, Needs>)
   const scope = yield* Scope.fork(yield* Effect.scope)

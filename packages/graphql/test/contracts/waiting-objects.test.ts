@@ -86,7 +86,7 @@ describe("objects that wait for room", { timeout: 30_000 }, () => {
       const stuck: Array<number> = []
       let after = 0
       const schema = yield* declare(16, { broken: Effect.suspend(() => Effect.andThen(turns(after), Effect.fail(new Error("failed")))), both: () => turns(2) })
-      const operation = yield* Gql.prepare(schema, document)
+      const operation = yield* Gql.prepare(schema, { document })
       for (; after < 15; after += 3) {
         const result = yield* resultOf(Gql.execute(schema, { operation }))
         // Each object of type A is null, and those of type B go on to the last level.

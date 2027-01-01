@@ -51,6 +51,8 @@ Until version 1.0, a new minor version can change the API, and so can each beta 
 
 These are the API: what the two imports export with its types, the default of each option, the statuses and headers of HTTP, the names and labels of the metrics, and the names and attributes of the spans. The text of an error message can change in any version, so do not let a program depend on it.
 
+A minor version can add members to a union that you read, such as `phase` of an `InvalidRequestError`, `kind` of a `SchemaElement` or a `Literal`, and `type` of an operation. The same goes for the labels `outcome` and `reason` of the metrics. So give a `switch` over one of these a default.
+
 The lowest supported version of Effect only goes up in a minor version of the library. npm accepts a newer version of Effect than the ones listed above, although nobody has tested it with the library. Run your own tests before you take one.
 
 ## Known gaps

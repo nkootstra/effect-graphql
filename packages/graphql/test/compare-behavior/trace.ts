@@ -179,7 +179,7 @@ const observing = <A, E>(effect: EffectModule.Effect.Effect<A, E>, record: Recor
 const start = async (input: Case, limits: { readonly work?: number; readonly inputs?: number } = {}) => {
   const current: Current = { record: makeRecord(), run: { ...input, blocks: true }, interrupt: () => {}, blocked: () => {} }
   const compiled = await Effect.runPromise(Gql.compile(declare(input, current), { concurrency: input.concurrency, limits: { work: 10_000_000, listSize: 1, ...limits } }))
-  const prepared = await Effect.runPromise(Effect.exit(Gql.prepare(compiled, input.document)))
+  const prepared = await Effect.runPromise(Effect.exit(Gql.prepare(compiled, { document: input.document })))
   if (Exit.isFailure(prepared)) return { refused: Cause.pretty(prepared.cause).split("\n    at ")[0] ?? "" }
   const operation = prepared.value
   const variables = input.variables ?? {}

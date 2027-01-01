@@ -34,12 +34,12 @@ is<Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter>>()(GqlHttp.
 is<Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter | Requires<Users | Viewer>>>()(GqlHttp.route(needing, { path }), true)
 
 declare const viewer: Layer.Layer<Viewer, never, HttpServerRequest.HttpServerRequest>
-is<Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter | Requires<Users>>>()(GqlHttp.route(needing, { path, request: viewer }), true)
+is<Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter | Requires<Users>>>()(GqlHttp.route(needing, { path, services: viewer }), true)
 
 // So do the services that the layer of the request needs itself, and its errors.
 declare const authenticated: Layer.Layer<Viewer, Unauthorized, HttpServerRequest.HttpServerRequest | Config>
 is<Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter | Requires<Users | Config> | HttpRouter.Request.From<"Error", Unauthorized>>>()(
-  GqlHttp.route(needing, { path, request: authenticated }),
+  GqlHttp.route(needing, { path, services: authenticated }),
   true
 )
 
@@ -56,7 +56,7 @@ const live = Gql.schema({
 })
 is<Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter | Requires<Users | Viewer>>>()(GqlHttp.route(live, { path }), true)
 is<Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter | Requires<Users | Config> | HttpRouter.Request.From<"Error", Unauthorized>>>()(
-  GqlHttp.route(live, { path, request: authenticated }),
+  GqlHttp.route(live, { path, services: authenticated }),
   true
 )
 

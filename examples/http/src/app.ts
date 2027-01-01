@@ -12,4 +12,4 @@ const viewerFromHeader = Layer.effect(
 /** The services of one request. */
 export const requestLayer = Layer.merge(viewerFromHeader, UserLoader.layer)
 
-export const app = GqlHttp.route(schema, { path: "/graphql", request: requestLayer })
+export const app = GqlHttp.route(schema, { path: "/graphql", services: requestLayer })

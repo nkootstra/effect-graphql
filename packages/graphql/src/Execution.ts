@@ -35,15 +35,15 @@ export type Variables = Readonly<Record<string, unknown>>
 export type Request =
   | {
     readonly document: string
-    readonly operation?: never
+    readonly operation?: undefined
     /** Which operation of the document to run. It may be absent when there is only one. */
     readonly operationName?: string | null | undefined
     readonly variables?: Variables | null | undefined
   }
   | {
     readonly operation: PreparedOperation
-    readonly document?: never
-    readonly operationName?: never
+    readonly document?: undefined
+    readonly operationName?: undefined
     readonly variables?: Variables | null | undefined
   }
 
@@ -74,8 +74,7 @@ export class InvalidRequestError extends Schema.TaggedError<InvalidRequestError>
  */
 export const prepare = Effect.fn("GraphQL.prepare")(function*<R>(
   schema: CompiledSchema<R>,
-  document: string,
-  operationName?: string | null
+  { document, operationName }: { readonly document: string; readonly operationName?: string | null | undefined }
 ): Effect.fn.Return<PreparedOperation, InvalidRequestError> {
   const { introspection, limits } = schema[settings]
   const locate = makeLocator(document)
@@ -121,7 +120,7 @@ export interface BoundOperation extends Operation {
 
 /** Finds the operation of a request. */
 export const readRequest = <R>(schema: CompiledSchema<R>, request: Request): Effect.Effect<Checked<PreparedOperation>> =>
-  request.operation !== undefined ? Effect.succeed(Result.succeed(request.operation)) : Effect.match(prepare(schema, request.document, request.operationName), {
+  request.operation !== undefined ? Effect.succeed(Result.succeed(request.operation)) : Effect.match(prepare(schema, request), {
     onFailure: ({ errors }) => Result.fail(errors),
     onSuccess: Result.succeed
   })

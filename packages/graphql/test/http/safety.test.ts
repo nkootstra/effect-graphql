@@ -25,6 +25,19 @@ const endpoint = (options: Partial<GqlHttp.RouteOptions> = {}) => {
   return { calls, server: withServer(GqlHttp.route(schema, { path: "/graphql", ...options })) }
 }
 
+describe("the old name of the option `services`", () => {
+  it.effect("is refused when the server starts, so that its layer is not left out", () => {
+    const { calls, schema } = counting()
+    const options = { path: "/graphql", request: Layer.effectDiscard(Effect.die("No access")) } as const
+    return Effect.gen(function*() {
+      const built = yield* Effect.exit(withServer(GqlHttp.route(schema, options))(send({ query: "{ greeting }" })))
+
+      expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain("options.request: is now called `services`")
+      expect(calls).toEqual([])
+    })
+  })
+})
+
 describe("a deadline", () => {
   class GetValue extends Request.TaggedClass("GetValue")<{ readonly id: string }, string> {}
   class Loader extends Context.Service<Loader, Cache.Cache<GetValue, string>>()("test/Loader") {}
@@ -74,7 +87,7 @@ describe("a deadline", () => {
         // The server ends a request before it reads the next one of the same connection.
         yield* send("{")
         expect(events).toEqual(expected)
-      }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", request })))
+      }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", services: request })))
     }))
 
   it.effect("waits for a write that cannot be interrupted, and starts no other one", () =>
@@ -168,7 +181,7 @@ describe("a body that is not read", () => {
 
       expect(yield* response).toMatch(/^HTTP\/1\.1 500 /)
       yield* closed
-    }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", request: refuses })))
+    }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", services: refuses })))
   })
 
   it.effect.each([{ query: "{ greeting }" }, { query: "{" }])("is not what a request has whose body arrived: %o", (body) => {
@@ -238,7 +251,7 @@ describe("a request that a browser sends for another page", () => {
   it.effect("is refused before the services of the request are built, without an entry for CORS", () => {
     let built = 0
     const request = Layer.effectDiscard(Effect.sync(() => built++))
-    const { server } = endpoint({ request })
+    const { server } = endpoint({ services: request })
     return Effect.gen(function*() {
       const { body, headers } = yield* send({ query: "{ greeting }" }, { headers: { ...json, origin: "https://evil.example" } })
 
@@ -343,6 +356,6 @@ describe("CORS", () => {
       expect([refused.status, ...sharedWith(refused)]).toEqual([400, app, undefined])
       const failed = yield* ask(app)
       expect([failed.status, failed.body, ...sharedWith(failed)]).toEqual([500, "", app, undefined])
-    }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", request, allowedOrigins: [app] })))
+    }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", services: request, allowedOrigins: [app] })))
   })
 })

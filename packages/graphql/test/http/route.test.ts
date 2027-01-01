@@ -443,7 +443,7 @@ const secrets = ({ onBatch = Effect.void, onField = Effect.void }: { readonly on
     }
   })
   const request = Layer.mergeAll(viewer, Layer.effect(Secrets, loader), counted)
-  return { activity, request, route: GqlHttp.route(schema, { path: "/graphql", request }) }
+  return { activity, request, route: GqlHttp.route(schema, { path: "/graphql", services: request }) }
 }
 const as = (user: string) => ({ headers: { ...json, "x-user": user } })
 
@@ -490,7 +490,7 @@ describe("the services of a request", () => {
 
       expect([status, body]).toEqual([500, ""])
       expect(headers["content-type"]).toBeUndefined()
-    }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", request })))
+    }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", services: request })))
   })
 
   /** Two viewers ask the same at the same time. `arrived` gets an entry for each field that is about to read. */

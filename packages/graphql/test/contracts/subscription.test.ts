@@ -82,7 +82,7 @@ describe("a schema with subscriptions", () => {
 describe("a document with a subscription", () => {
   const problems = Effect.fnUntraced(function*(document: string) {
     const compiled = yield* Gql.compile(counting().schema)
-    const error = yield* Effect.flip(Gql.prepare(compiled, document))
+    const error = yield* Effect.flip(Gql.prepare(compiled, { document }))
     return error.errors.map(({ locations = [], message }) => [...locations.map(({ column }) => column), message].join(" "))
   })
   const conditional = `The field of a subscription cannot have "@skip" or "@include", also not on a fragment around it`
@@ -104,7 +104,7 @@ describe("a document with a subscription", () => {
     Effect.gen(function*() {
       const compiled = yield* Gql.compile(counting().schema, { limits: { errors: 2 } })
       const operations = Array.from({ length: 10 }, (_, index) => `subscription S${index} { ...F }`).join(" ")
-      const error = yield* Effect.flip(Gql.prepare(compiled, `${operations} fragment F on Subscription { ticks other: ticks }`))
+      const error = yield* Effect.flip(Gql.prepare(compiled, { document: `${operations} fragment F on Subscription { ticks other: ticks }` }))
       expect(error.errors.map(({ message }) => message)).toEqual([
         "A subscription can only select one field", "A subscription can only select one field", "The document has more than 2 errors"
       ])
@@ -137,7 +137,7 @@ describe("a document with a subscription", () => {
         let fastest = Number.POSITIVE_INFINITY
         for (let run = 0; run < 3; run++) {
           const start = performance.now()
-          yield* Gql.prepare(compiled, document, "S0")
+          yield* Gql.prepare(compiled, { document, operationName: "S0" })
           fastest = Math.min(fastest, performance.now() - start)
         }
         return fastest
@@ -162,22 +162,22 @@ describe("a document with a subscription", () => {
     Effect.gen(function*() {
       const ticks = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.empty), resolve: () => Effect.succeed(1) })
       const compiled = yield* Gql.compile(Gql.schema({ query, mutation: { one }, subscription: { ticks } }))
-      const operation = yield* Gql.prepare(compiled, "query Q { one } mutation M { one } subscription S { ticks }", operationName)
+      const operation = yield* Gql.prepare(compiled, { document: "query Q { one } mutation M { one } subscription S { ticks }", operationName })
       expect(operation).toMatchObject({ name: operationName, type })
     }))
 
   it.effect("has the name that the document gives it, also when the request names none", () =>
     Effect.gen(function*() {
       const compiled = yield* Gql.compile(Gql.schema({ query }))
-      expect((yield* Gql.prepare(compiled, "query Only { one }")).name).toBe("Only")
-      expect("name" in (yield* Gql.prepare(compiled, "{ one }"))).toBe(false)
+      expect((yield* Gql.prepare(compiled, { document: "query Only { one }" })).name).toBe("Only")
+      expect("name" in (yield* Gql.prepare(compiled, { document: "{ one }" }))).toBe(false)
     }))
 
   it.effect("is not run by `execute` when a copy of its operation says that it is a query", () => {
     const { calls, schema } = counting()
     return Effect.gen(function*() {
       const compiled = yield* Gql.compile(schema)
-      const operation = yield* Gql.prepare(compiled, "subscription { ticks }")
+      const operation = yield* Gql.prepare(compiled, { document: "subscription { ticks }" })
       expect(yield* Gql.execute(compiled, { operation: { ...operation, type: "query" } })).toMatchObject({ errors: [{ message: "Subscriptions are not available here" }] })
       expect(calls).toEqual([])
     })
@@ -187,7 +187,7 @@ describe("a document with a subscription", () => {
     const { calls, schema } = counting()
     return Effect.gen(function*() {
       const compiled = yield* Gql.compile(schema)
-      const operation = yield* Gql.prepare(compiled, "{ one }")
+      const operation = yield* Gql.prepare(compiled, { document: "{ one }" })
       expect(yield* Gql.subscribe(compiled, { operation: { ...operation, type: "subscription" } })).toMatchObject(Result.fail({ errors: [{ message: "Only subscriptions are available here" }] }))
       expect(calls).toEqual([])
     }).pipe(Effect.scoped)
@@ -213,7 +213,7 @@ describe("a document with a subscription", () => {
       const compiled = yield* Gql.compile(schema)
       const refused = { errors: [{ message: "Subscriptions are not available here", locations: [{ line: 1, column: 1 }] }] }
       expect(yield* Gql.execute(compiled, { document: "subscription { ticks }" })).toEqual(refused)
-      const operation = yield* Gql.prepare(compiled, "subscription { ticks }")
+      const operation = yield* Gql.prepare(compiled, { document: "subscription { ticks }" })
       expect(yield* Gql.execute(compiled, { operation })).toEqual(refused)
       expect(calls).toEqual([])
     })

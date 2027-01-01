@@ -24,7 +24,7 @@ export type {
   SchemaLocation
 } from "./Directive.ts"
 export { field, mask, property, signature } from "./Field.ts"
-export type { Arguments, DecodedArguments, ErrorPolicy, Field, FieldOptions, FieldServices, FieldShape, PublicError, RecordServices, Signature } from "./Field.ts"
+export type { Arguments, DecodedArguments, ErrorPolicy, Field, FieldShape, PublicError, RecordServices, Signature } from "./Field.ts"
 export { execute, InvalidRequestError, prepare } from "./Execution.ts"
 export type {
   ExecutionResult,
@@ -50,13 +50,14 @@ export type {
   DefaultedType,
   EnumOptions,
   EnumType,
-  Implemented,
   InputObjectType,
   InputType,
   InputOutputType,
   Instance,
   InterfaceType,
   Literal,
+  MemberInstances,
+  MemberShape,
   Named,
   NullableArgumentType,
   NullableInputOutputType,
@@ -66,5 +67,6 @@ export type {
   OutputType,
   ScalarOptions,
   ScalarType,
+  TypeServices,
   UnionType
 } from "./Type.ts"

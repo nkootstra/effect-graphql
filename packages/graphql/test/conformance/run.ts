@@ -52,7 +52,7 @@ const runCase = Effect.fn(function*({ coordinate, document = "", id, operationNa
     })))
     return { results, end: Exit.isFailure(exit) ? "error" : results.length === take ? "unsubscribed" : "complete", released } satisfies ResponseStream
   })
-  const prepared = yield* Effect.result(Gql.prepare(compiled, document, operationName))
+  const prepared = yield* Effect.result(Gql.prepare(compiled, { document, operationName }))
   // Runs every document, also one that `prepare` refuses, to see that no resolver runs.
   const result = yield* Gql.execute(compiled, { document, operationName, variables })
   const response = readResponse(id, result)

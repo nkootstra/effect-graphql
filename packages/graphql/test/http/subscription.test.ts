@@ -211,7 +211,7 @@ describe("the end of a subscription", () => {
         yield* source.released
         expect((yield* listen({ query })).status).toBe(401)
         expect(source.counts).toMatchObject({ opened: 1, released: 1 })
-      }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", request: viewer })))
+      }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql", services: viewer })))
     }))
 
   it.effect("because of a defect has no complete, and only the log has the cause", () =>
@@ -229,7 +229,7 @@ describe("the end of a subscription", () => {
         expect(yield* rest).toEqual([])
         yield* source.released
         expect(logs).toEqual([["Error", ["A GraphQL subscription failed", new Error(secret)]]])
-      }).pipe(withServer(GqlHttp.route(schemaOf(source, (tick) => Viewer.use(() => Effect.succeed(tick))), { path: "/graphql", request: viewer }).pipe(Layer.provideMerge(logger))))
+      }).pipe(withServer(GqlHttp.route(schemaOf(source, (tick) => Viewer.use(() => Effect.succeed(tick))), { path: "/graphql", services: viewer }).pipe(Layer.provideMerge(logger))))
     }))
 })
 

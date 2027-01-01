@@ -27,27 +27,30 @@ export interface AppliedDirective<in Location extends ExecutableLocation | Schem
 /** What a schema says about one of its parts, for clients and tools. */
 export interface Annotations<Location extends SchemaLocation> {
   /** Markdown, for the people who use the schema. */
-  readonly description?: string
+  readonly description?: string | undefined
   /** Directives of your own. `toSDL` writes them, and introspection has no field for them. */
-  readonly appliedDirectives?: ReadonlyArray<AppliedDirective<Location>>
+  readonly appliedDirectives?: ReadonlyArray<AppliedDirective<Location>> | undefined
 }
 
 /** The same for a part that can be deprecated. */
 export interface DeprecableAnnotations<Location extends SchemaLocation> extends Annotations<Location> {
   /** Why it is deprecated, and what to use instead. */
-  readonly deprecated?: string
+  readonly deprecated?: string | undefined
 }
 
 export interface DirectiveOptions<Args extends Arguments, Location extends ExecutableLocation | SchemaLocation> extends DeprecableAnnotations<"DIRECTIVE_DEFINITION"> {
-  readonly args?: Args
+  readonly args?: Args | undefined
   readonly locations: ReadonlyArray<Location>
   /** Whether one place can have it more than once. */
-  readonly repeatable?: boolean
+  readonly repeatable?: boolean | undefined
 }
+
+/** With these, an option `args` that is undefined means that there are none. TypeScript would infer that there can be any. */
+type WithoutArguments<Location extends ExecutableLocation | SchemaLocation> = DirectiveOptions<{}, Location> & { readonly args?: undefined }
 
 /** Reads the options that annotate a part of the schema. */
 export const annotationsOf = (
-  { appliedDirectives = [], deprecated, description }: { readonly description?: string; readonly deprecated?: string; readonly appliedDirectives?: ReadonlyArray<{ readonly [definition]: AppliedDefinition }> } = {}
+  { appliedDirectives = [], deprecated, description }: { readonly description?: string | undefined; readonly deprecated?: string | undefined; readonly appliedDirectives?: ReadonlyArray<{ readonly [definition]: AppliedDefinition }> | undefined } = {}
 ): { readonly annotations?: AnnotationsDefinition } =>
   description === undefined && deprecated === undefined && appliedDirectives.length === 0 ? {} : {
     annotations: {
@@ -57,6 +60,10 @@ export const annotationsOf = (
     }
   }
 
+export function directive<const Location extends ExecutableLocation | SchemaLocation>(
+  name: string,
+  options: WithoutArguments<Location> | (() => WithoutArguments<Location>)
+): DirectiveType<Location, {}>
 /**
  * A directive of your own. The library checks where it is used and with which
  * arguments, and does nothing else with it. An argument that a variable makes
@@ -66,25 +73,31 @@ export const annotationsOf = (
  * Pass a function that returns the options to refer to something that is
  * declared later. A directive cannot refer to itself.
  */
-export const directive = <const Location extends ExecutableLocation | SchemaLocation, Args extends Arguments = {}>(
+export function directive<const Location extends ExecutableLocation | SchemaLocation, Args extends Arguments = {}>(
   name: string,
   options: DirectiveOptions<Args, Location> | (() => DirectiveOptions<Args, Location>)
-): DirectiveType<Location, Args> => ({
-  [definition]: {
-    kind: "Directive",
-    name,
-    read: () => {
-      const read = typeof options === "function" ? options() : options
-      return {
-        args: new Map(declaredIn<ArgumentDefinition>(read.args ?? {})),
-        // Compilation checks and keeps this copy.
-        locations: [...read.locations ?? []],
-        isRepeatable: read.repeatable === true,
-        annotations: annotationsOf(read).annotations ?? { applied: [] }
+): DirectiveType<Location, Args>
+export function directive<Location extends ExecutableLocation | SchemaLocation, Args extends Arguments>(
+  name: string,
+  options: DirectiveOptions<Args, Location> | (() => DirectiveOptions<Args, Location>)
+): DirectiveType<Location, Args> {
+  return {
+    [definition]: {
+      kind: "Directive",
+      name,
+      read: () => {
+        const read = typeof options === "function" ? options() : options
+        return {
+          args: new Map(declaredIn<ArgumentDefinition>(read.args ?? {})),
+          // Compilation checks and keeps this copy.
+          locations: [...read.locations ?? []],
+          isRepeatable: read.repeatable === true,
+          annotations: annotationsOf(read).annotations ?? { applied: [] }
+        }
       }
     }
   }
-})
+}
 
 /** The arguments of a directive as a resolver would receive them, except that those with a default can be left out. */
 export type DirectiveArguments<Args> = Types.Simplify<

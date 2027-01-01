@@ -165,7 +165,7 @@ describe("the metrics of an operation", () => {
     Effect.gen(function*() {
       const events = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.never), resolve: () => Effect.succeed(1) })
       const schema = yield* Gql.compile(Gql.schema({ query, subscription: { events } }))
-      const operation = yield* Gql.prepare(schema, "subscription { events }")
+      const operation = yield* Gql.prepare(schema, { document: "subscription { events }" })
       // The fiber gives way after each of its steps, so the interruption comes one step later each time.
       const interruptedAfter = (steps: number) =>
         Effect.gen(function*() {

@@ -51,7 +51,7 @@ describe("@skip and @include", () => {
   ])("read their variables for each request of an operation that is prepared once: %s", ([, document, whenTrue, whenFalse]) =>
     Effect.gen(function*() {
       const schema = yield* Gql.compile(api)
-      const operation = yield* Gql.prepare(schema, document)
+      const operation = yield* Gql.prepare(schema, { document })
       const run = (x: boolean) => Gql.execute(schema, { operation, variables: { x } })
       for (let round = 0; round < 2; round++) {
         expect(yield* run(true)).toEqual({ data: whenTrue })

@@ -161,7 +161,7 @@ describe("a custom scalar", () => {
       }), { limits: { errors: 3 } })
       const document = `query A { echo(wait: "2d") }
 query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
-      const refused = yield* Effect.flip(Gql.prepare(schema, document, "A"))
+      const refused = yield* Effect.flip(Gql.prepare(schema, { document, operationName: "A" }))
       expect(refused).toMatchObject({ phase: "validate" })
       expect(refused.message).toBe([
         "2:20 This is not a valid value of type \"Days\"",
@@ -170,7 +170,7 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
       ].join("\n"))
       expect((yield* Gql.execute(schema, { document, operationName: "A" })).errors).toEqual(refused.errors)
 
-      const more = yield* Effect.flip(Gql.prepare(schema, `{ echo(all: ["a", "b", "c", "d", "e"], missing: 1) }`))
+      const more = yield* Effect.flip(Gql.prepare(schema, { document: `{ echo(all: ["a", "b", "c", "d", "e"], missing: 1) }` }))
       expect(more.message).toBe([
         "1:40 \"Query.echo\" has no argument \"missing\"",
         "1:14 This is not a valid value of type \"Days\"",
@@ -235,7 +235,7 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
       expect(calls).toEqual(["bag", "other"])
       // The rules for variables hold before anything runs.
       calls.length = 0
-      const refused = yield* Effect.flip(Gql.prepare(schema, "query ($unused: Int) { bag(v: {a: $nope}) }"))
+      const refused = yield* Effect.flip(Gql.prepare(schema, { document: "query ($unused: Int) { bag(v: {a: $nope}) }" }))
       expect(refused.message.split("\n")).toEqual(["1:35 The operation does not define the variable \"$nope\"", "1:8 The operation does not use the variable \"$unused\""])
       expect(calls).toEqual([])
     }))
@@ -427,7 +427,7 @@ query B($a: Days = "x") { echo(wait: $a, all: ["1d", 1, "y"]) }`
         query: { next: Gql.field({ args: { big: Gql.nonNull(Big) }, output: Big, resolve: (_, { big }) => Effect.succeed(big + 1n) }) }
       }))
       expect(yield* Gql.execute(schema, { document: "{ next(big: 12345678901234567890) }" })).toEqual({ data: { next: "12345678901234567891" } })
-      expect(yield* Effect.flip(Gql.prepare(schema, `{ next(big: "1") }`))).toMatchObject({ phase: "validate" })
+      expect(yield* Effect.flip(Gql.prepare(schema, { document: `{ next(big: "1") }` }))).toMatchObject({ phase: "validate" })
       seen.length = 0
       yield* Gql.execute(schema, { document: "query ($a: Big, $b: Big = 3) { next(big: [A, {a: $a, b: $b, c: 1.0, d: true}]) }", variables: { a: "7" } })
       expect(seen).toContainEqual({

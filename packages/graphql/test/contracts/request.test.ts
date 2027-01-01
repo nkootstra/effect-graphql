@@ -178,8 +178,8 @@ describe("variables", () => {
         }
       })
       const schema = yield* Gql.compile(Gql.schema({ query: { add } }))
-      const operation = yield* Gql.prepare(schema, "query ($a: [Int!]! = [2]) { a: add(to: [1]) b: add(to: $a) }")
-      const withoutVariables = yield* Gql.prepare(schema, "{ add(to: [1]) }")
+      const operation = yield* Gql.prepare(schema, { document: "query ($a: [Int!]! = [2]) { a: add(to: [1]) b: add(to: $a) }" })
+      const withoutVariables = yield* Gql.prepare(schema, { document: "{ add(to: [1]) }" })
       for (let round = 0; round < 2; round++) {
         expect(text(yield* Gql.execute(schema, { operation }))).toBe(`{"data":{"a":"[1,0]","b":"[2,0]"}}`)
         expect(text(yield* Gql.execute(schema, { operation: withoutVariables }))).toBe(`{"data":{"add":"[1,0]"}}`)
@@ -258,14 +258,14 @@ describe("prepare", () => {
     ["query A { echo } query B { echo }", "select", "The document has more than one operation, so the request has to name one"]
   ])("fails for %j with a typed error", ([document, phase, message]) =>
     Effect.gen(function*() {
-      const error = yield* Effect.flip(Gql.prepare(yield* Gql.compile(echoing), document))
+      const error = yield* Effect.flip(Gql.prepare(yield* Gql.compile(echoing), { document }))
       expect(error).toMatchObject({ _tag: "InvalidRequestError", phase, message })
     }))
 
   it.effect("returns an operation that runs with other variables each time, and runs nothing itself", () =>
     Effect.gen(function*() {
       const { reads, schema } = yield* counted
-      const operation = yield* Gql.prepare(schema, "query A($id: ID!) { user(id: $id) { id } } query B { user(id: 1) { id } }", "A")
+      const operation = yield* Gql.prepare(schema, { document: "query A($id: ID!) { user(id: $id) { id } } query B { user(id: 1) { id } }", operationName: "A" })
       expect(yield* Ref.get(reads)).toBe(0)
       expect(text(yield* Gql.execute(schema, { operation, variables: { id: 1 } }))).toBe(`{"data":{"user":{"id":"1"}}}`)
       expect(text(yield* Gql.execute(schema, { operation }))).toBe(`{"errors":[{"message":"Variable \\"$id\\" is required","locations":[{"line":1,"column":9}]}]}`)
@@ -295,7 +295,7 @@ describe("prepare", () => {
         )
       })
       const compiled = yield* Gql.compile(Gql.schema({ query: { rows } }))
-      const operation = yield* Gql.prepare(compiled, document)
+      const operation = yield* Gql.prepare(compiled, { document })
       const inputs = Array.from({ length: requests }, (_, index) => ({ first: 40 + index, ids: name === "no conditions" || index % 2 === 0, seen: name === "no conditions" || index % 3 === 0 }))
       const results = yield* Effect.forEach(inputs, (variables, index) =>
         Gql.execute(compiled, { operation, variables }).pipe(Effect.provideService(Viewer, `viewer ${index}`)), { concurrency: "unbounded" })
@@ -311,7 +311,7 @@ describe("prepare", () => {
 
   it.effect("belongs to one compiled schema, and using it for another one is a defect", () =>
     Effect.gen(function*() {
-      const operation = yield* Gql.prepare(yield* Gql.compile(echoing), "{ echo }")
+      const operation = yield* Gql.prepare(yield* Gql.compile(echoing), { document: "{ echo }" })
       const exit = yield* Effect.exit(Gql.execute(yield* Gql.compile(echoing), { operation }))
       expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain("prepared for another schema")
     }))
