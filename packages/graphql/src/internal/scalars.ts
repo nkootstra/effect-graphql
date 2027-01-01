@@ -1,5 +1,5 @@
-import { Array as Arr, Cause, Effect, Equal, Predicate, Schema, SchemaTransformation, String as Text } from "effect"
-import type { decodesTo, Literal, ScalarDefinition } from "./definition.ts"
+import { Array as Arr, Cause, Effect, Equal, Exit, Predicate, Schema, SchemaTransformation, String as Text } from "effect"
+import type { decodesTo, LeafDefinition, Literal, OutputDefinition, ScalarDefinition } from "./definition.ts"
 import type { ValueNode } from "./language/ast.ts"
 import { writtenIn } from "./literal.ts"
 
@@ -62,10 +62,34 @@ const IntScalar = builtIn("Int", Int32, (literal) => literal.kind === "Int" ? nu
 const FloatScalar = builtIn("Float", Schema.Finite, (literal) => numberOf(literal, isFinite))
 const BooleanScalar = builtIn("Boolean", Schema.Boolean, (literal) => literal.kind === "Boolean" ? literal.value : undefined)
 
+/**
+ * The encoded value when `encode` gave it at once, so that nothing has to run,
+ * and undefined otherwise. A valid value of a built-in scalar or an enum is
+ * there at once, and one of a scalar of the application never is.
+ */
+export const encodedAtOnce = (encoded: Effect.Effect<Schema.Json, unknown>): Schema.Json | undefined =>
+  Exit.isExit(encoded) && Exit.isSuccess(encoded) ? encoded.value as Schema.Json : undefined
+
 /** The scalars that every schema has, also when none of its fields uses them. */
 export const builtInScalars: ReadonlyMap<string, ScalarDefinition> = new Map(
   [IntScalar, FloatScalar, StringScalar, BooleanScalar, IDScalar].map((type) => [type.name, type])
 )
+
+/** Whether a type is one of these. Their codecs run no code of the application, and give a valid value as it is. */
+const isBuiltIn = (type: LeafDefinition): type is ScalarDefinition => builtInScalars.get(type.name) === type
+
+/** A place for a built-in scalar. */
+export interface LeafPlace {
+  readonly kind: "Leaf"
+  readonly type: ScalarDefinition
+  readonly isNullable: boolean
+}
+
+/** Gives nothing for a type whose values need more than a look at them. */
+export const leafPlaceOf = <R>(type: OutputDefinition<R>): LeafPlace | undefined => {
+  const inner = type.kind === "NonNull" ? type.inner : type
+  return inner.kind === "Scalar" && isBuiltIn(inner) ? { kind: "Leaf", type: inner, isNullable: type.kind !== "NonNull" } : undefined
+}
 
 export { BooleanScalar as Boolean, FloatScalar as Float, IDScalar as ID, IntScalar as Int, StringScalar as String }
 

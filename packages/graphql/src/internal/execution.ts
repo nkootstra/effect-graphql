@@ -1,4 +1,4 @@
-import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, identity, Result, type Scope, Semaphore, Stream } from "effect"
+import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, identity, Option, Result, type Scope, Semaphore, Stream } from "effect"
 import type { CompiledSchema } from "../Schema.ts"
 import { decodeDefault, type InputBudget, describeProblem } from "./coercion.ts"
 import {
@@ -13,6 +13,8 @@ import { extensionsOf, logField, toPublicError } from "./failure.ts"
 import type { Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, emptyRecord } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
+import { encodedAtOnce, leafPlaceOf } from "./scalars.ts"
+import { type Group, type ItemPlace, type Scanned, scanGroup } from "./scan.ts"
 import { observeOperation, type Outcome } from "./telemetry.ts"
 import { workOfError, workOfField, workOfLeaf } from "./work.ts"
 
@@ -119,11 +121,6 @@ const makeWaiting = () => {
   return { add, take }
 }
 
-interface Group {
-  readonly start: number
-  readonly length: number
-}
-
 const groupsOf = (length: number): ReadonlyArray<Group> =>
   Array.from({ length: Math.ceil(length / workTogether) }, (_, index) => {
     const start = index * workTogether
@@ -136,13 +133,16 @@ const onlyDefects = <A, E>(exit: Exit.Exit<A, E>): Effect.Effect<void> => {
   return defects.length === 0 ? Effect.void : Effect.failCause(Cause.fromReasons<never>(defects))
 }
 
+/** Whether values at this depth start on a new stack, and therefore in a later turn. */
+const hasFreshStack = (depth: number): boolean => depth % 32 === 0
+
 /**
  * The fibers of nested values start, end and are interrupted inside each other,
  * so depth uses up the stack of JavaScript. Every so many levels this continues
  * on a new one, for each of the three.
  */
 const withFreshStack = <A, E, R>(path: Position["path"], completion: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-  path.length % 32 !== 0 ? completion : Effect.uninterruptibleMask((restore) =>
+  !hasFreshStack(path.length) ? completion : Effect.uninterruptibleMask((restore) =>
     // The scheduler starts the fiber later, and not inside this one.
     Effect.flatMap(Effect.forkChild(restore(completion)), (fiber) =>
       restore(Fiber.join(fiber)).pipe(
@@ -250,6 +250,22 @@ const run = Effect.fnUntraced(function*<R>(
   const { types } = schema[definition]
   // One request cannot use the permits of another.
   const permits = yield* Semaphore.make(options.concurrency)
+  /** How many fields wait for a permit. One that is interrupted is never taken off. Later lists of this request are then completed one by one, which is slower and not wrong. */
+  let waitingForPermit = 0
+  /** Runs `resolve` with a permit. It counts as waiting from this call on, so the result has to run at once. */
+  const withPermit = <A, E>(resolve: () => Effect.Effect<A, E, R>) => {
+    waitingForPermit++
+    return permits.withPermit(Effect.suspend(() => {
+      waitingForPermit--
+      return resolve()
+    }))
+  }
+  /**
+   * Runs `scan` when a property would get a permit at once, and gives nothing otherwise. Each property that is read
+   * one by one needs one, so a scan neither runs beside as many resolvers as may run, nor goes before those that wait.
+   */
+  const whenFree = <A>(scan: () => A): Effect.Effect<Option.Option<A>> =>
+    Effect.suspend(() => waitingForPermit > 0 ? Effect.succeedNone : permits.withPermitsIfAvailable(1)(Effect.sync(scan)))
   const errors: Array<ResponseError> = []
 
   // Lists have as many items as resolvers return, so the work is counted when it comes. When it is too much,
@@ -300,14 +316,18 @@ const run = Effect.fnUntraced(function*<R>(
   ): Effect.Effect<ResponseValue, Propagated, R> => {
     switch (type.kind) {
       case "Scalar":
-      case "Enum":
-        return Effect.matchEffect(type.encode(value), {
+      case "Enum": {
+        const encoded = type.encode(value)
+        const valid = encodedAtOnce(encoded)
+        if (valid !== undefined) return Effect.suspend(() => Effect.as(spend(workOfLeaf(valid)), valid))
+        return Effect.matchEffect(encoded, {
           onFailure: (issue) =>
             logField(fieldOf(position), `A resolver returned a value that is not a valid ${type.name}`, issue).pipe(
               Effect.andThen(fail(position, `The value of this field is not a valid ${type.name}`))
             ),
           onSuccess: (json) => Effect.as(spend(workOfLeaf(json)), json)
         })
+      }
       case "List":
         return Effect.flatMap(
           // Counts to the length, because a value may have its own `keys` or iterator.
@@ -317,14 +337,35 @@ const run = Effect.fnUntraced(function*<R>(
             const { length, list } = found
             // An object that selects more than this waits for a turn of its own.
             const counted = Math.min(1 + (position.selection.most?.() ?? 0), workTogether)
-            const completeItems = (group: Group) =>
-              Effect.flatMap(takeTurn(position.path.length, group.length * counted), () => Effect.forEach(Array.from({ length: group.length }, (_, offset) => group.start + offset), (index) => {
+            const completeEach = ({ length: size, start }: Group, readItem: (index: number) => unknown): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> =>
+              Effect.forEach(Array.from({ length: size }, (_, offset) => start + offset), (index) => {
                 const itemPosition = { ...position, path: [...position.path, index], counted }
-                return read((): unknown => list[index], itemPosition).pipe(
+                return read(() => readItem(index), itemPosition).pipe(
                   Effect.flatMap((item) => completeUncaught(type.item, item, itemPosition)),
                   (completion) => catchAtNullable(type.item, completion)
                 )
-              }, { concurrency: "unbounded" }))
+              }, { concurrency: "unbounded" })
+            const readAnew = (index: number): unknown => list[index]
+            const place = itemPlaceOf(type.item, position)
+            const completeScanned = (group: Group, { hasObjects, items, readNext, work }: Scanned): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> => {
+              if (hasObjects && place?.kind === "Object") place.properties.use()
+              // Nulls spend nothing, also when an error of another field has just used up what was left.
+              const complete = work === 0 ? Effect.succeed(items) : Effect.as(spend(work), items)
+              if (readNext === undefined) return complete
+              const next = group.start + items.length
+              const others = completeEach({ start: next, length: group.length - items.length }, (index) => index === next ? readNext() : list[index])
+              return Effect.flatMap(complete, () => Effect.map(others, (rest) => [...items, ...rest]))
+            }
+            const completeItems = (group: Group) =>
+              Effect.flatMap(takeTurn(position.path.length, group.length * counted), () => {
+                if (place === undefined) return completeEach(group, readAnew)
+                const scan = () => scanGroup(list, group, place, left)
+                // The items themselves need no permit, but properties do.
+                return place.kind === "Leaf" ? completeScanned(group, scan()) : Effect.flatMap(whenFree(scan), Option.match({
+                  onNone: () => completeEach(group, readAnew),
+                  onSome: (scanned) => completeScanned(group, scanned)
+                }))
+              })
             return Effect.flatMap(spend(length), () => {
               const groups = groupsOf(length)
               const [only, ...others] = groups
@@ -355,6 +396,17 @@ const run = Effect.fnUntraced(function*<R>(
     }
   }
 
+  /** How to scan the items of a list, or nothing when none of its groups can be. */
+  const itemPlaceOf = (item: OutputDefinition<R>, { path, selection }: Position): ItemPlace | undefined => {
+    if (hasFreshStack(path.length + 1)) return undefined
+    const type = item.kind === "NonNull" ? item.inner : item
+    if (type.kind !== "Object") return leafPlaceOf(item)
+    // Objects with more selections than this take turns of their own.
+    if (selection.most === undefined || selection.most() >= workTogether || hasFreshStack(path.length + 2)) return undefined
+    const properties = selection.properties?.(type.name)
+    return properties && { kind: "Object", name: type.name, isNullable: item.kind !== "NonNull", properties }
+  }
+
   const completeUncaught = (type: OutputDefinition<R>, value: unknown, position: Position) => {
     if (value !== null && value !== undefined) {
       return withFreshStack(position.path, completeValue(type.kind === "NonNull" ? type.inner : type, value, position))
@@ -366,7 +418,7 @@ const run = Effect.fnUntraced(function*<R>(
     // A type only selects from values that its fields accept. The permit
     // covers the resolver and not its children, which need permits too.
     const resolve = (args: Readonly<Record<string, unknown>>) =>
-      Effect.matchEffect(permits.withPermit(field.resolve(parent as never, args, reportOf(position))), {
+      Effect.matchEffect(withPermit(() => field.resolve(parent as never, args, reportOf(position))), {
         onFailure: () => propagate,
         onSuccess: (value) => completeUncaught(field.output, value, position)
       })
@@ -428,6 +480,7 @@ const run = Effect.fnUntraced(function*<R>(
           planned = count
         })
         // Reading the selections of the document for the first time is work too, for which these fields then do not count again.
+        // `scanGroup` in scan.ts has to count the same for an object.
         return Effect.as(spend(Math.max(planned, all.reduce((sum, { responseKey }) => sum + workOfField(responseKey), 0))), all)
       })
       if (work > workTogether || (work > 0 && inTurn >= workPerTurn)) return Effect.andThen(takeTurn(path.length, work), selected)

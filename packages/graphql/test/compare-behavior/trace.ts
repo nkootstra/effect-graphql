@@ -32,7 +32,7 @@ const show = (value: unknown): string => JSON.stringify(value, (_, part: unknown
 })
 
 /** What a run did, besides its result. */
-const makeRecord = () => ({ events: [] as Array<string>, logs: [] as Array<string>, spans: [] as Array<string>, reads: 0, afterInterruption: 0, running: 0, mostRunning: 0, entered: 0, left: 0, rows: [] as Array<unknown>, changed: false })
+const makeRecord = () => ({ events: [] as Array<string>, logs: [] as Array<string>, spans: [] as Array<string>, reads: 0, afterInterruption: 0, running: 0, mostRunning: 0, entered: 0, left: 0, rows: [] as Array<unknown>, changed: false, changedParts: new Map<string, unknown>() })
 type Recorded = ReturnType<typeof makeRecord>
 
 const Loud = Schema.String.check(Schema.isMinLength(1)).pipe(Schema.decode({
@@ -83,7 +83,8 @@ const declare = (input: Case, current: Current) => {
   /** What the application has at a place. Reading a part of it leaves a trace. */
   const valueAt = (place: string, declared: string): unknown => {
     const type = declared.replace(/!$/, "")
-    const given = input.give(place, type, current.record.reads)
+    const { changedParts, reads } = current.record
+    const given = changedParts.has(place) ? { value: changedParts.get(place) } : input.give(place, type, reads)
     if ("throws" in given) throw new Error(given.throws)
     if ("value" in given) return given.value
     if ("length" in given) {
@@ -125,6 +126,10 @@ const declare = (input: Case, current: Current) => {
       record.events.push(`change ${resolver.changes}`)
       change(record.rows, resolver.changes)
       record.changed = true
+    }
+    for (const [part, value] of Object.entries(resolver?.changesParts ?? {})) {
+      record.events.push(`change ${part}`)
+      record.changedParts.set(part, value)
     }
     if (resolver?.waitsForChange === true) yield* Effect.repeat(Effect.yieldNow, { until: () => record.changed, times: 1_000 })
     return valueAt(place, type)

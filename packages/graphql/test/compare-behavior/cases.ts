@@ -24,6 +24,8 @@ export interface FieldSpec {
     readonly blocks?: boolean
     /** Changes the list that the field `rows` returned, as an application should not do. */
     readonly changes?: "null" | "replace" | "empty" | "add"
+    /** Changes what others returned just before it answers: the parts of these places are something else from then on. */
+    readonly changesParts?: Readonly<Record<string, unknown>>
     /** Ends when the list has changed. */
     readonly waitsForChange?: boolean
   }
@@ -216,6 +218,51 @@ const togetherCases = (): ReadonlyArray<Case> => {
   return cases
 }
 
+/** An application should not change what it returned, but when it does, a client can see when the parts of it are read. */
+const changingCases = (): ReadonlyArray<Case> => {
+  const cases: Array<Case> = []
+  for (const concurrency of [1, 2, 16]) for (const operation of ["query", "mutation"]) for (const item of ["Row", "Row!"]) for (const selection of ["__typename", "id", "id title", "title slow"]) {
+    for (const length of [1, 2, 51, 101]) for (const [listTurns, turns] of [[0, 0], [0, 1], [1, 1], [2, 1], [1, 3]] as const) for (const [place, value] of [["rows[0]", null], [`rows[${length - 1}]`, null], ["rows[0].id", "changed"], [`rows[${length - 1}].title`, 7]] as const) {
+      const root: Fields = {
+        rows: { type: `[${item}]`, resolver: { turns: listTurns } }, ids: { type: "[ID]", resolver: { turns: listTurns } },
+        changes: { type: "Int", resolver: { turns, changesParts: { [place]: value, [place.replace(/^rows/, "ids").replace(/\..*/, "")]: "changed" } } }, slow: { type: "Int", resolver: { turns: 3 } }
+      }
+      for (const document of [`{ rows { ${selection} } changes }`, `{ changes rows { ${selection} } slow }`, ...(selection === "id" && item === "Row" ? ["{ ids changes slow }"] : [])]) {
+        cases.push({ ...base, id: `changing ${concurrency} [${item}] ${length} ${listTurns} ${turns} ${place} ${operation} ${document}`, concurrency, root, document: `${operation} ${document}`, give: giving(length) })
+      }
+    }
+  }
+  return cases
+}
+
+/** What cannot be null, and every value in the second item of a list. */
+const secondMissing = (place: string, type: string): Given | undefined => place === "bad" || isLeaf(type) && indexOf(place) === 1 ? { value: null } : undefined
+
+/** Values start in a later turn at every 32nd level, and objects with 50 selections or more wait for turns of their own. */
+const edgeCases = (): ReadonlyArray<Case> => {
+  const cases: Array<Case> = []
+  const root: Fields = { one: { type: "Row" }, rows: { type: "[Row!]" }, slow: { type: "Int", resolver: { turns: 1 } }, bad: { type: "String!", resolver: { turns: 1 } } }
+  for (const concurrency of [1, 16]) for (const [mode, wrong] of [["good", () => undefined], ["nulls", secondMissing]] as const) for (const length of [1, 3, 51]) {
+    const add = (id: string, document: string) => cases.push({ ...base, id: `edge ${concurrency} ${length} ${mode} ${id}`, concurrency, root, document, give: giving(length, wrong) })
+    for (const levels of [28, 29, 30, 31, 32]) for (const list of ["rows { id title }", "tags", "rows { slow }"]) {
+      const below = `one { ${"best { ".repeat(levels - 1)}${list}${" }".repeat(levels - 1)} }`
+      for (const [name, text] of [["alone", below], ["slow", `slow ${below}`], ["bad", `${below} bad`]] as const) add(`${levels} levels, ${name} {${list}}`, `{ ${text} }`)
+    }
+    // Groups after the first turn come when the resolvers beside them have all permits, and none waits for one.
+    for (const item of ["id", "id title"]) for (const beside of ["slow", "bad", "slow other: slow"]) {
+      if (length === 51) cases.push({ ...base, id: `edge ${concurrency} 1201 ${mode} {${item}} beside ${beside}`, concurrency, root: { ...root, slow: { type: "Int", resolver: { turns: 9 } } }, document: `{ rows { ${item} } ${beside} }`, give: giving(1_201, wrong) })
+    }
+    // One of the texts is long enough to count.
+    for (const levels of [29, 30, 31]) if (length === 3) {
+      cases.push({ ...base, id: `edge limits ${concurrency} ${mode} ${levels}`, concurrency, root, document: `{ one { ${"best { ".repeat(levels - 1)}rows { id title }${" }".repeat(levels - 1)} } two: one { rows { slow } } }`, findsLimits: true, give: giving(5, wrong) })
+    }
+    for (const count of [48, 49, 50, 51]) for (const text of ["", " slow", " bad"]) {
+      add(`${count} selections${text}`, `{ rows { ${Array.from({ length: count }, (_, index) => `k${index}: ${index % 2 === 0 ? "id" : "title"}`).join(" ")} }${text} }`)
+    }
+  }
+  return cases
+}
+
 const limitCases = (): ReadonlyArray<Case> => {
   const cases: Array<Case> = []
   const root: Fields = { rows: { type: "[Row]" }, ids: { type: "[ID]" }, after: { type: "String", resolver: { args: { ns: "[Int]" }, turns: 3 } } }
@@ -238,7 +285,7 @@ const limitCases = (): ReadonlyArray<Case> => {
 const interruptionCases = (): ReadonlyArray<Case> => {
   const cases: Array<Case> = []
   for (const concurrency of [1, 16]) for (const selection of ["id", "id title", "id slow", "slow id"]) for (const length of [49, 50, 51, 99, 100, 101, 1_000, 3_000]) {
-    for (const interruptAt of [1, 25, 50, 51, 99]) {
+    for (const interruptAt of [1, 25, 50, 51, 99, 620, 1_501]) {
       if (interruptAt > length) continue
       cases.push({ ...base, id: `interrupted ${concurrency} {${selection}} ${length} at ${interruptAt}`, concurrency, root: { rows: { type: "[Row]" } }, document: `{ rows { ${selection} } }`, give: giving(length), interruptAt })
     }
@@ -334,7 +381,7 @@ const randomCase = (seed: number): Case => {
 }
 
 const allCases = (seed: number, count: number): ReadonlyArray<Case> => [
-  ...listCases(), ...leafCases(), ...siblingCases(), ...changeCases(), ...togetherCases(), ...limitCases(), ...interruptionCases(), ...Array.from({ length: count }, (_, index) => randomCase(seed + index))
+  ...listCases(), ...leafCases(), ...siblingCases(), ...changeCases(), ...changingCases(), ...edgeCases(), ...togetherCases(), ...limitCases(), ...interruptionCases(), ...Array.from({ length: count }, (_, index) => randomCase(seed + index))
 ]
 
 /** Two requests at the same time need a fiber each, and the caller already subscribes in its own. */

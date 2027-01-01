@@ -5,13 +5,13 @@ import { fieldsOf, type Fragments } from "./fragments.ts"
 import type { FieldNode, OperationNode, SelectionNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
 import type { Problem } from "./language/source.ts"
 import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
-import type { ArgumentProblem, Location, Operation, Selection } from "./operation.ts"
+import type { ArgumentProblem, Location, Operation, SelectedProperties, SelectedProperty, Selection } from "./operation.ts"
 import { recordOf } from "./record.ts"
 import { type FieldPlan, isComposite, namedType, type ObjectPlan, type Registry, resolvedField, rootNames } from "./registry.ts"
-import { sizeOf, sizeOfName, sizeOfText } from "./scalars.ts"
+import { leafPlaceOf, sizeOf, sizeOfName, sizeOfText } from "./scalars.ts"
 import { makeSharedPlans } from "./shared.ts"
 import { groupBy, responseKeyOf, variableType } from "./validation.ts"
-import { estimateWork } from "./work.ts"
+import { estimateWork, workOfField } from "./work.ts"
 
 interface VariablePlan {
   readonly name: string
@@ -123,11 +123,29 @@ const memoized = <A>(make: (name: string) => A): (name: string) => A => {
   }
 }
 
+/** Gives nothing when a field needs more than reading a property, such as a resolver or a codec of the application. */
+const propertiesOf = <R>(parent: ObjectPlan<R>, groups: ReadonlyMap<string, readonly [FieldNode, ...ReadonlyArray<FieldNode>]>): SelectedProperties | undefined => {
+  const fields: Array<SelectedProperty> = []
+  let work = 0
+  for (const [responseKey, [{ name }]] of groups) {
+    const field = resolvedField(parent, name)
+    const key = field?.resolve.propertyKey
+    const place = field && leafPlaceOf(field.output)
+    if (name === "__typename") fields.push({ responseKey })
+    else if (key !== undefined && place !== undefined) fields.push({ responseKey, key, ...place })
+    else return undefined
+    work += workOfField(responseKey)
+  }
+  return { fields, work }
+}
+
 /** What one object type has of a selection set. */
 interface Planned {
   readonly bind: OperationPlan["bind"]
   /** How many selections of the document this read. Those that a condition leaves out count too, but nothing below them does. */
   readonly read: number
+  /** Only for what belongs to the operation, and only when nothing else is selected. */
+  readonly properties?: SelectedProperties | undefined
 }
 
 /** Merges fields with the same response key on one object type. Validation has checked that they ask for the same field. */
@@ -199,7 +217,7 @@ const planSelections = <R>(
       ...(bindChildren === undefined ? {} : { most, ...bindChildren(values, budget) })
     })
   })
-  return { bind: (values, budget) => plans.map((plan) => plan(values, budget)), read }
+  return { bind: (values, budget) => plans.map((plan) => plan(values, budget)), read, properties: count === undefined ? propertiesOf(parent, groups) : undefined }
 }
 
 type SizeOf = (selectionSets: ReadonlyArray<SelectionSetNode>) => number
@@ -250,7 +268,7 @@ const makeSizes = (fragments: Fragments): SizeOf => {
   }
 }
 
-type BindBelow = (values: VariableValues, budget: InputBudget) => Required<Pick<Selection, "selections" | "unread">> & Pick<Selection, "using">
+type BindBelow = (values: VariableValues, budget: InputBudget) => Required<Pick<Selection, "selections" | "unread">> & Pick<Selection, "properties" | "using">
 type ShareSelections = (
   children: ReadonlyArray<SelectionSetNode>,
   depth: number,
@@ -268,6 +286,10 @@ const bindOnce = (plan: (type: string) => Planned, most: () => number): BindBelo
       if (!read.has(type)) count?.(plan(type).read)
       read.add(type)
       return selections(type)
+    },
+    properties: (type) => {
+      const { properties, read: size } = plan(type)
+      return properties && { ...properties, unread: () => read.has(type) ? 0 : size, use: () => read.add(type) }
     },
     unread: (type) => read.has(type) ? 0 : most()
   }
