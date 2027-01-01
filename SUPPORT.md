@@ -26,7 +26,14 @@ What works today is a query or a mutation over objects, interfaces, unions, list
 
 GraphQL over HTTP has an import of its own, `@nkootstra/effect-graphql/http`, for servers that use the `HttpRouter` of Effect. CI sends every HTTP case to it over a real connection. The [package README](packages/graphql/README.md#what-a-client-gets) says for each kind of request whether the specification or the library decides about the response. It refuses requests from the pages of other websites unless you allow these, and has a deadline and limits for each request. It does not limit how many requests a client may send. The statuses 414 and 431 depend on the server that you choose.
 
-SDL import, federation, persisted operations, file uploads and a GraphQL client are not planned for the first release.
+### What it leaves out
+
+- **A schema from text.** You declare a schema in code, because its types, services and errors come from there. `toSDL` writes the text for other tools.
+- **The syntax tree of a document, and validation rules of your own.** The library checks and runs a document without showing its tree, so that the tree can change without breaking your code. Tools can build a schema from the text of `toSDL` with [the `graphql` package](https://www.npmjs.com/package/graphql), to check documents with their own rules or to compare two versions of the schema. That package does not know the limits of this library, so in a server of your own, call `prepare` before you give it a document. The HTTP route has no place for such rules.
+- **What a query selects, inside a resolver.** A resolver gets its parent and its arguments, so what it returns does not depend on the fields that a query selects below it. For data that is costly to read, make a field with a resolver of its own, and read many of them at once with a [loader](packages/graphql/README.md#batching).
+- **Other keys in the `extensions` of an error.** After 0.1.0-beta.0 an error can have [a code](packages/graphql/README.md#what-clients-see-of-an-error). It has nothing else there, so that nothing becomes public by accident.
+- **Arguments of fragments.** They are a proposal, and not in the specification.
+- **Federation, persisted operations, file uploads and a GraphQL client.** These are not planned for the first release.
 
 ## Runtime
 
