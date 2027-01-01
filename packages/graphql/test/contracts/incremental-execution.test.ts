@@ -517,8 +517,9 @@ describe("a @stream", () => {
 
   it.effect("leaves out the parts inside an item that an error makes null", () =>
     Effect.gen(function*() {
-      const { events, run } = makeApi({}, 1)
-      const results = yield* run("{ users @stream { failsAll friend { id ... @defer { waits } } friends @stream { id } } }")
+      const { events, stream } = makeApi({}, 1)
+      // What `waits` would wait for never comes, so this does not wait for the end.
+      const { results } = yield* reading(stream("{ users @stream { failsAll friend { id ... @defer { waits } } friends @stream { id } } }"))
       expect(results.slice(1)).toEqual([{ incremental: [{ id: "0", items: [null], errors: [expect.objectContaining({ path: ["users", 0, "failsAll"] })] }], completed: [{ id: "0" }], hasNext: false }])
       expect(events).not.toContain("waits starts")
     }))
