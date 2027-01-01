@@ -6,7 +6,6 @@ import { definition, type Executes, marked, type SubscriptionDefinition } from "
 import { createSource } from "./internal/execution.ts"
 import { toPublicError } from "./internal/failure.ts"
 import { buildServices, runInTime } from "./internal/lifetime.ts"
-import type { VariableValues } from "./internal/literal.ts"
 import { copyJson } from "./internal/scalars.ts"
 import { observeSubscription } from "./internal/telemetry.ts"
 import type { CompiledSchema } from "./Schema.ts"
@@ -124,18 +123,6 @@ export interface SubscribeOptions<Services = never, E = never, Needs = never> {
 }
 
 /**
- * A copy that nobody can change. It leaves alone what is not JSON, such as an
- * instance of a class that a codec made.
- */
-const freeze = (value: unknown) => copyJson(value, identity, true)
-
-const freezeValues = (values: VariableValues): VariableValues =>
-  new Map(Array.from(values, ([name, { decoded, size, source }]) => [
-    name,
-    { decoded: freeze(decoded), size, source: source.kind === "Variable" ? { ...source, value: freeze(source.value) } : source }
-  ]))
-
-/**
  * Runs an effect that ends with a scope. Closing the scope interrupts it, and
  * waits for that. Whoever waits for the effect is then interrupted too.
  */
@@ -179,12 +166,10 @@ export const subscribe = Effect.fn("GraphQL.subscribe")(function*<R, Services = 
   if (Result.isFailure(prepared)) return Result.fail({ errors: prepared.failure })
   const operation = prepared.success
   if (operation[definition].type !== "subscription") return Result.mapError(yield* refuseType(operation, "Only subscriptions are available here"), (errors) => ({ errors }))
-  // The variables are decoded once, so all events have the same values. A resolver that changes one may not change it for
-  // the next event, and neither may the application. A copy for each event would cost as much as the variables are large,
-  // for each event of a request that the client sent once. So they share one that is frozen.
-  // What a codec makes can keep a part of its input, also where nothing is frozen, so this decodes a copy too.
+  // The variables are decoded once, so all events share the values of `bind`. What a codec makes can keep a part of its
+  // input, also where nothing is frozen. The application may not change that for the next event, so this decodes a copy.
   const variables = copyJson(request.variables, identity) as Variables | null | undefined
-  const bound = yield* bind(schema, operation, variables, freezeValues)
+  const bound = yield* bind(schema, operation, variables)
   if (Result.isFailure(bound)) return Result.fail({ errors: bound.failure })
   const makeOperation = bound.success
 

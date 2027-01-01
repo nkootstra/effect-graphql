@@ -168,8 +168,8 @@ describe("variables", () => {
 
   it.effect("belong to one request, also when a resolver changes a literal or a default", () =>
     Effect.gen(function*() {
-      const add = Gql.field({
-        args: { to: nonNull(list(nonNull(Int))) },
+      const addTo = (numbersType: Gql.ArgumentType<ReadonlyArray<number>>) => Gql.field({
+        args: { to: numbersType },
         output: nonNull(String),
         resolve: (_, { to }) => {
           const changed = to as Array<number>
@@ -177,8 +177,9 @@ describe("variables", () => {
           return Effect.succeed(JSON.stringify(changed))
         }
       })
-      const schema = yield* Gql.compile(Gql.schema({ query: { add } }))
-      const operation = yield* Gql.prepare(schema, { document: "query ($a: [Int!]! = [2]) { a: add(to: [1]) b: add(to: $a) }" })
+      const numbers = nonNull(list(nonNull(Int)))
+      const schema = yield* Gql.compile(Gql.schema({ query: { add: addTo(numbers), addToDefault: addTo(Gql.withDefault(numbers, [2])) } }))
+      const operation = yield* Gql.prepare(schema, { document: "query ($a: Int! = 1) { a: add(to: [$a]) b: addToDefault }" })
       const withoutVariables = yield* Gql.prepare(schema, { document: "{ add(to: [1]) }" })
       for (let round = 0; round < 2; round++) {
         expect(text(yield* Gql.execute(schema, { operation }))).toBe(`{"data":{"a":"[1,0]","b":"[2,0]"}}`)
