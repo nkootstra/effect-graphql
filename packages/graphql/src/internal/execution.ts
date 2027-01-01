@@ -11,6 +11,7 @@ import {
 } from "./definition.ts"
 import { extensionsOf, logField, toPublicError } from "./failure.ts"
 import { deliver, divideFields, type InitialResult, type ItemsResult, type LaterList, type LaterObject, type PartResult, type UpdateResult } from "./delivery.ts"
+import { stoppedByTime } from "./lifetime.ts"
 import type { Check, Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, emptyRecord } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
@@ -58,12 +59,14 @@ export interface ExecutionOptions {
 
 /** Where a response in parts goes. */
 export interface PartsOptions {
-  /** Ends when the client has taken the result. */
-  readonly send: (result: ExecutionResult | InitialResult | UpdateResult) => Effect.Effect<void>
+  /** Hands over a result, and gives an effect that ends when the client has taken it. */
+  readonly send: (result: ExecutionResult | InitialResult | UpdateResult) => Effect.Effect<Effect.Effect<void>>
   /** How long the whole response may take. */
   readonly timeout: Duration.Duration
   /** How much of that is left when the operation starts. */
   readonly left: Duration.Duration
+  /** Whether nobody wants what comes after the first result. */
+  readonly onlyFirst: boolean
 }
 
 /**
@@ -737,7 +740,8 @@ const run = Effect.fnUntraced(function*<R>(
     complete: completePart,
     concurrency: options.concurrency,
     scope,
-    stoppedByTime: `The operation was stopped, because it took longer than ${Duration.format(parts.timeout)}${undoneBy(operation.type)}`,
+    onlyFirst: parts.onlyFirst,
+    stoppedByTime: stoppedByTime(operation.type, parts.timeout),
     findStopped,
     countPart: (label, path) => {
       left -= workOfPart(label, path)

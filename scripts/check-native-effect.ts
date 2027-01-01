@@ -61,13 +61,13 @@ const rejectViolations = (violations: ReadonlyArray<Violation>): void => {
  * the public API.
  */
 const publicApi: ReadonlyMap<string, ReadonlyArray<string>> = new Map([[join(output, "index.d.ts"), [
-  "Annotations", "AppliedDirective", "ArgumentType", "Arguments", "Boolean", "CompileOptions", "CompiledSchema", "DecodedArguments", "DecodedOneOf", "DefaultedType",
+  "Annotations", "AppliedDirective", "ArgumentType", "Arguments", "Boolean", "CompileOptions", "CompiledSchema", "CompletedPart", "DecodedArguments", "DecodedOneOf", "DefaultedType",
   "DeprecableAnnotations", "DirectiveArguments", "DirectiveOptions", "DirectiveType", "EnumOptions", "EnumType", "ErrorPolicy", "ExecutableLocation",
-  "ExecutionResult", "Field", "FieldShape", "Float", "ID", "InputObjectType", "InputOutputType", "InputType",
+  "ExecutionResult", "Field", "FieldShape", "Float", "ID", "IncrementalOptions", "InitialResult", "InputObjectType", "InputOutputType", "InputType",
   "Instance", "Int", "InterfaceType", "InvalidCoordinateError", "InvalidRequestError", "InvalidSchemaError", "Literal", "LoaderOptions", "Location", "MemberInstances", "MemberShape", "Named", "NullableArgumentType", "NullableInputOutputType",
-  "NullableInputType", "NullableType", "ObjectType", "OutputType", "PreparedOperation", "PublicError", "RecordServices", "RecordSharedServices", "Request", "ResponseError", "ResponseMap",
-  "ResponseValue", "ScalarOptions", "ScalarType", "SchemaDefinition", "SchemaElement", "SchemaLocation", "Signature", "String", "SubscribeOptions", "SubscriptionError", "SubscriptionField", "TypeServices", "UnionType", "Variables", "annotate", "apply", "as",
-  "compile", "defer", "directive", "enum", "execute", "field", "input", "interface", "list", "loader", "mask", "nonNull", "object", "oneOf", "prepare", "property", "resolveCoordinate", "scalar", "schema",
+  "NullableInputType", "NullableType", "ObjectType", "OutputType", "PartData", "PartItems", "PendingPart", "PreparedOperation", "PublicError", "RecordServices", "RecordSharedServices", "Request", "ResponseError", "ResponseMap",
+  "ResponseValue", "ScalarOptions", "ScalarType", "SchemaDefinition", "SchemaElement", "SchemaLocation", "Signature", "String", "SubscribeOptions", "SubscriptionError", "SubscriptionField", "TypeServices", "UnionType", "UpdateResult", "Variables", "annotate", "apply", "as",
+  "compile", "defer", "directive", "enum", "execute", "executeIncrementally", "field", "input", "interface", "list", "loader", "mask", "nonNull", "object", "oneOf", "prepare", "property", "resolveCoordinate", "scalar", "schema",
   "signature", "stream", "subscribe", "subscription", "toSDL", "union", "withDefault"
 ]], [join(output, "http.d.ts"), ["RouteOptions", "route"]]])
 

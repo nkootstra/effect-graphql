@@ -4,7 +4,8 @@ import { TestClock } from "effect/testing"
 import * as Gql from "../../src/index.ts"
 import { parseDocument } from "../../src/internal/language/parser.ts"
 import { divide, makeDeferUses } from "../../src/internal/parts.ts"
-import { executeIncrementally, type IncrementalOptions } from "../../src/internal/incremental-execution.ts"
+import { executeIncrementally } from "../../src/internal/incremental-execution.ts"
+import type { OnDecided } from "../../src/internal/plan.ts"
 
 const turns = Effect.repeat(Effect.yieldNow, { times: 200 })
 
@@ -63,7 +64,7 @@ const makeApi = (options: Gql.CompileOptions = {}, size = 3) => {
   const nothing = Gql.field({ output: Gql.list(Gql.Int), resolve: () => Effect.succeed(null) })
   const pairs = Gql.field({ output: Gql.list(Gql.list(User)), resolve: () => Effect.succeed([["a", "b"], ["c"]].map((ids) => ids.map((id) => ({ id, name: id.toUpperCase() })))) })
   const schema = Gql.schema({ query: { user, users, pairs, members, strict, all, numbers, gaps, nothing }, mutation: { user, last: Gql.field({ output: Gql.String, resolve: () => Effect.as(note("last"), "last") }) }, subscription: { ticks: Gql.subscription({ output: User, subscribe: () => Effect.as(note("source"), Stream.empty), resolve: Effect.succeed }) }, directives: [Gql.defer, Gql.stream] })
-  const stream = <Services = never, E = never, Needs = never>(document: string, more: IncrementalOptions<Services, E, Needs> & { readonly variables?: Gql.Variables } = {}) =>
+  const stream = <Services = never, E = never, Needs = never>(document: string, more: Gql.IncrementalOptions<Services, E, Needs> & { readonly variables?: Gql.Variables; readonly onDecided?: OnDecided } = {}) =>
     Stream.unwrap(Effect.map(Gql.compile(schema, options), (compiled) => executeIncrementally(compiled, { document, variables: more.variables }, more)))
   return { events, note, state, stream, open: Deferred.succeed(gate, undefined), run: (document: string, variables: Gql.Variables = {}) => Stream.runCollect(stream(document, { variables })) }
 }
@@ -97,6 +98,13 @@ const documentWith = (label: string) => `{ users { id ... @defer(label: "${label
 
 /** Twenty parts of one object. */
 const many = (make: (index: number) => string) => Array.from({ length: 20 }, (_, index) => `... @defer { ${make(index)} }`).join(" ")
+
+/** The outcomes that the metrics have after an effect, and how many operations had each. */
+const outcomesOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.andThen(effect, Metric.snapshot).pipe(
+    Effect.provideService(Metric.MetricRegistry, new Map()),
+    Effect.map((metrics) => metrics.flatMap(({ attributes = {}, state }) => "outcome" in attributes && "count" in state ? [[attributes["outcome"], Number(state.count)]] : []))
+  )
 
 /** Reads a stream in a fiber of its own, and gives what has arrived. */
 const reading = Effect.fnUntraced(function*<A, E, R>(stream: Stream.Stream<A, E, R>) {
@@ -647,6 +655,20 @@ describe("a @stream", () => {
       expect(results.length).toBeGreaterThan(2)
     }))
 
+  it.effect("holds no more items behind a slow one than the limit of work allows, and then fails", () =>
+    Effect.gen(function*() {
+      const { events, open, stream } = makeApi({ limits: { work: 300, listSize: 1 } }, 1_000)
+      const { fiber, results } = yield* reading(stream("{ users @stream { slow friend { id } } }"))
+      yield* turns
+      // The second item waits, so nothing after the first one is sent.
+      expect(results.slice(2)).toEqual([{ completed: [{ id: "0", errors: [{ message: tooMuch(300) }] }], hasNext: false }])
+      const held = events.filter((event) => event === "friend").length
+      expect(held).toBeGreaterThan(20)
+      expect(held).toBeLessThan(300)
+      yield* open
+      yield* Fiber.join(fiber)
+    }))
+
   it.effect("fails when the announcements inside an item are too much work, and then does not give that item", () =>
     Effect.gen(function*() {
       const { run } = makeApi({ limits: { work: 300, listSize: 1 } })
@@ -748,6 +770,14 @@ describe("an error in a part", () => {
 })
 
 describe("the parts of a request", () => {
+  it.effect.each([
+    ["@defer", "{ user { ...F } } fragment F on User { id ... @defer { name } }", { data: { name: "Ann" } }],
+    ["@stream", "{ user { ...F } } fragment F on User { friends @stream { id } }", { items: [{ id: "2" }, { id: "3" }] }]
+  ] as const)("come also when only a fragment with a name has %s", ([, document, later]) =>
+    Effect.gen(function*() {
+      expect(yield* makeApi().run(document)).toMatchObject([{ hasNext: true }, { incremental: [later], hasNext: false }])
+    }))
+
   it.effect("start after the client has the first result, and wait while it has not taken the one before", () =>
     Effect.gen(function*() {
       const { events, note, stream } = makeApi({ concurrency: 1 })
@@ -830,9 +860,13 @@ describe("the parts of a request", () => {
     ["the end of a @stream", "{ all @stream { failsAll } }"]
   ] as const)("count for the outcome of the operation, which is counted once, with an error in %s", ([, document]) =>
     Effect.gen(function*() {
-      const metrics = yield* Effect.provideService(Effect.andThen(makeApi().run(document), Metric.snapshot), Metric.MetricRegistry, new Map())
-      const outcomes = metrics.flatMap(({ attributes = {}, state }) => "outcome" in attributes && "count" in state ? [[attributes["outcome"], Number(state.count)]] : [])
-      expect(outcomes).toEqual([["partial", 1]])
+      expect(yield* outcomesOf(makeApi().run(document))).toEqual([["partial", 1]])
+    }))
+
+  it.effect("count as stopped when one of them needs too much work", () =>
+    Effect.gen(function*() {
+      const document = `{ user { id ... @defer { name ... @defer(label: "${"b".repeat(60_000)}") { friend { id } } } } }`
+      expect(yield* outcomesOf(makeApi({ limits: { work: 300 } }).run(document))).toEqual([["stopped", 1]])
     }))
 })
 
@@ -1027,6 +1061,95 @@ describe("the time limit", () => {
       expect(events.slice(-2)).toEqual(["waits is interrupted", "a result comes"])
     }))
 
+  it.effect("ends the execution also while a client has a result that it did not take, and keeps that result and the last one for it", () =>
+    Effect.gen(function*() {
+      const { events, note, stream } = makeApi({ concurrency: 2 }, 1_000)
+      const taken = Deferred.makeUnsafe<void>()
+      const services = Layer.effectDiscard(Effect.acquireRelease(Effect.void, () => note("released")))
+      const results: Array<unknown> = []
+      const response = stream("{ all @stream(initialCount: 1) { friend { id } } }", { timeout: "30 seconds", services })
+      const fiber = yield* Effect.forkChild(Stream.runForEach(response, (result) => Effect.andThen(Effect.sync(() => results.push(result)), Deferred.await(taken))))
+      yield* turns
+      const before = events.length
+      // One item comes at once, and then what two tasks give before the client is asked to take it.
+      expect(before).toBeLessThan(10)
+      yield* TestClock.adjust("29 seconds")
+      yield* turns
+      expect(events).toHaveLength(before)
+      yield* TestClock.adjust("1 second")
+      yield* turns
+      expect(events.slice(before)).toEqual(["released"])
+      yield* Deferred.succeed(taken, undefined)
+      yield* Fiber.join(fiber)
+      expect(results.length).toBe(3)
+      expect(results[1]).toMatchObject({ incremental: [{ id: "0" }], hasNext: true })
+      expect(results[2]).toEqual({ completed: [{ id: "0", errors: [{ message }] }], hasNext: false })
+      expect(events.slice(before)).toEqual(["released"])
+    }))
+
+  it.effect("has an execution behind it that waits for the client to take each result but the last", () =>
+    Effect.gen(function*() {
+      const { events, note, stream } = makeApi()
+      const services = Layer.effectDiscard(Effect.acquireRelease(Effect.void, () => note("released")))
+      const response = stream("{ user { id ... @defer { name ... @defer { friend { id } } } } }", { services })
+      const metrics = yield* Effect.gen(function*() {
+        // The client needs 20 seconds for each of the three results.
+        yield* Stream.runForEach(response, () => turns.pipe(Effect.andThen(TestClock.adjust("20 seconds")), Effect.andThen(note("a client is ready"))))
+        return yield* Metric.snapshot
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()))
+      // The second result waits for the first 20 seconds. The third one is ready directly after that, and nothing is left to do.
+      expect(events).toEqual(["user", "a client is ready", "friend", "released", "a client is ready", "a client is ready"])
+      expect(metrics.find(({ id }) => id === "graphql_operation_duration")).toMatchObject({ attributes: { type: "query", outcome: "success" }, state: { count: 1, sum: 20_000 } })
+    }))
+
+  it.effect.each([
+    ["before the first result", "{ user { waits ... @defer { name } } }"],
+    ["after it", "{ user { id ... @defer { waits } } }"]
+  ] as const)("%s has the outcome that it has for `execute` over HTTP", ([, document]) =>
+    Effect.gen(function*() {
+      const metrics = yield* Effect.gen(function*() {
+        const { fiber } = yield* reading(makeApi().stream(document, { timeout: "30 seconds" }))
+        yield* TestClock.adjust("30 seconds")
+        yield* Fiber.join(fiber)
+        return yield* Metric.snapshot
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()))
+      expect(metrics.flatMap(({ attributes = {} }) => "outcome" in attributes ? [attributes["outcome"]] : [])).toEqual(["interrupted"])
+    }))
+
+  it.effect("fails a part that was ready too late for the client to take, and not only those that still run", () =>
+    Effect.gen(function*() {
+      const { open, stream } = makeApi()
+      const results: Array<unknown> = []
+      let isBusy = false
+      const fiber = yield* Effect.forkChild(Stream.runForEach(stream("{ user { id ... @defer { name } ... @defer { waits } } }", { timeout: "30 seconds" }), (result) => Effect.suspend(() => {
+        results.push(result)
+        if (isBusy) return Effect.void
+        isBusy = true
+        return Effect.sleep("40 seconds")
+      })))
+      yield* turns
+      yield* open
+      yield* turns
+      yield* TestClock.adjust("40 seconds")
+      yield* Fiber.join(fiber)
+      expect(results.slice(1)).toEqual([
+        { incremental: [{ id: "0", data: { name: "Ann" } }], completed: [{ id: "0" }], hasNext: true },
+        { completed: [{ id: "1", errors: [{ message }] }], hasNext: false }
+      ])
+    }))
+
+  it.effect.each([
+    ["its services take too long", Layer.effectDiscard(Effect.never), [{ data: null }]],
+    ["a part of it does", Layer.empty, [{ data: {} }, { completed: [{ id: "0" }] }]]
+  ] as const)("says that a mutation undoes nothing, when %s", ([, services, expected]) =>
+    Effect.gen(function*() {
+      const { fiber, results } = yield* reading(makeApi().stream("mutation { user { id ... @defer { waits } } }", { timeout: "30 seconds", services }))
+      yield* TestClock.adjust("30 seconds")
+      yield* Fiber.join(fiber)
+      expect(results).toMatchObject(expected)
+      expect(JSON.stringify(results.at(-1))).toContain(`${message}. What it wrote before that is not undone`)
+    }))
+
   it.effect("holds while the services are built", () =>
     Effect.gen(function*() {
       const { events, stream } = makeApi()
@@ -1085,6 +1208,27 @@ describe("the services of a request", () => {
       const exit = yield* Effect.exit(Stream.runCollect(stream("{ user { id } }", { services: Layer.effectDiscard(Effect.fail("no viewer")) })))
       expect(exit).toEqual(Exit.fail("no viewer"))
       expect(events).toEqual([])
+    }))
+
+  it.effect("leave no time for the operation when they take all of it, which then does not start", () =>
+    Effect.gen(function*() {
+      const { events, stream } = makeApi()
+      const { fiber, results } = yield* reading(stream("{ user { id ... @defer { name } } }", { services: Layer.effectDiscard(Effect.sleep("10 seconds")), timeout: "10 seconds" }))
+      yield* TestClock.adjust("10 seconds")
+      yield* Fiber.join(fiber)
+      expect(results).toEqual([{ data: null, errors: [{ message: "The operation was stopped, because it took longer than 10s" }] }])
+      expect(events).toEqual([])
+    }))
+
+  it.effect("end the stream with a defect after its last result when they cannot be released", () =>
+    Effect.gen(function*() {
+      const services = Layer.effectDiscard(Effect.acquireRelease(Effect.void, () => Effect.die("it stays open")))
+      const received: Array<unknown> = []
+      const exit = yield* Effect.exit(Stream.runForEach(makeApi().stream("{ user { id ... @defer { name } } }", { services }), (result) => Effect.sync(() => {
+        received.push(result)
+      })))
+      expect(received).toMatchObject([{ hasNext: true }, { incremental: [{ data: { name: "Ann" } }], hasNext: false }])
+      expect(exit).toEqual(Exit.die("it stays open"))
     }))
 })
 

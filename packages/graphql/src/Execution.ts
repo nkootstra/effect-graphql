@@ -228,8 +228,9 @@ export const bindInParts = Effect.fnUntraced(function*<R>(
   schema: CompiledSchema<unknown, R>,
   operation: PreparedOperation,
   variables: Variables | null | undefined,
-  onDecided: OnDecided | undefined
+  onDecided?: OnDecided | undefined
 ): Effect.fn.Return<Checked<(parts: PartsOptions) => Effect.Effect<void, never, R>>> {
+  if (operation[definition].type === "subscription") return yield* refuseType(operation, "Subscriptions are not available here")
   return Result.map(yield* bind(schema, operation, variables), (makeOperation) => (parts) => {
     const bound = makeOperation({ onDecided })
     return executeInParts(schema as CompiledSchema<R>, bound, optionsOf(schema, bound), parts)

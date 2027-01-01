@@ -10,14 +10,16 @@
  *
  * @packageDocumentation
  */
-import { ByteSize, Duration, Effect, identity, Layer, Result } from "effect"
+import { ByteSize, Duration, Effect, identity, Layer, Option, Result, Sink, Stream } from "effect"
 import { HttpEffect, HttpMiddleware, HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http"
-import { admit, type ExecutionResult, prepare } from "./Execution.ts"
+import { admit, bindInParts, type ExecutionResult, prepare } from "./Execution.ts"
 import { definition } from "./internal/definition.ts"
 import { negotiate, type ResponseType } from "./internal/http/accept.ts"
 import { eventStream, single, streamEvents } from "./internal/http/events.ts"
 import { hasBody, readBody, readParameters, receiveBody, type Refused, refuse } from "./internal/http/envelope.ts"
+import { multipartType, writeParts } from "./internal/http/multipart.ts"
 import { isForeign, isOrigin } from "./internal/http/origin.ts"
+import { respond as respondInParts } from "./internal/incremental-execution.ts"
 import { buildServices, runInTime } from "./internal/lifetime.ts"
 import { compile, type CompileOptions, InvalidSchemaError, type SchemaDefinition } from "./Schema.ts"
 import { subscribe } from "./Subscription.ts"
@@ -39,6 +41,7 @@ export interface RouteOptions<Services = never, E = never, Needs = never> extend
    * How long the body of a request may take to arrive, and then how long its operation may run: 30 seconds each by default. After
    * that the operation is interrupted. The response waits for its finalizers, and for what cannot be interrupted. For a
    * subscription it is the time to start, for the operation of each event, and for a client that does not read an event.
+   * A response in parts has this time for all its parts together, with the time in which the client does not read.
    */
   readonly timeout?: Duration.Input | undefined
   /** How often a subscription sends a line that says nothing, so that no proxy closes the connection. The default is 15 seconds. */
@@ -69,6 +72,8 @@ const allMethods = "GET, HEAD, POST, OPTIONS"
 
 // A cache does not know that a response can depend on the viewer. Middleware of the application can say otherwise.
 const commonHeaders = { vary: "Accept", "cache-control": "no-store" }
+// Nginx collects a response before it sends it, unless this says otherwise.
+const streamHeaders = { ...commonHeaders, "x-accel-buffering": "no" }
 
 /** A client of server-sent events only reads those of a response with the status 200, so the errors have to be in there. */
 const respond = (status: number, result: ExecutionResult, type: ResponseType, headers: Readonly<Record<string, string>> = {}) =>
@@ -88,8 +93,11 @@ const respondRefused = ({ errors, headers, status, type }: Refused) =>
 /**
  * Adds an endpoint for a schema to the `HttpRouter` of the application. It
  * serves queries with GET and POST, and mutations with POST. A schema with
- * subscriptions also has these, as server-sent events. The schema is compiled
- * when the layer is built. What its resolvers need, and `services` does not
+ * subscriptions also has these, as server-sent events. One that lists `defer`
+ * or `stream` sends the parts of a response as `multipart/mixed`, to a client
+ * whose `Accept` header has `multipart/mixed;incrementalSpec=v0.2`. That is
+ * experimental, as these directives are. The schema is compiled when the layer
+ * is built. What its resolvers need, and `services` does not
  * have, is a requirement of the layer.
  */
 export const route = <R, Services = never, E = never, Needs = never>(
@@ -132,14 +140,15 @@ export const route = <R, Services = never, E = never, Needs = never>(
       if (method !== "GET" && method !== "HEAD" && method !== "POST") {
         return yield* refuse(405, "Use GET or POST", { allow: allMethods })
       }
-      const { events, json } = negotiate(headers["accept"])
+      const { events, json, parts } = negotiate(headers["accept"])
       const type = json ?? (events && hasSubscriptions ? eventStream : undefined)
       if (type === undefined) return yield* refuse(406, `The response is application/graphql-response+json or application/json${hasSubscriptions ? `, or ${eventStream}` : ""}`)
       const { operationName, query, variables } = yield* method === "POST"
         ? Effect.flatMap(Effect.tap(receiveBody(maxBodySize, timeout), onReceived), readBody)
         : readParameters
       const run = yield* prepare(compiled, { document: query, operationName }).pipe(
-        Effect.map((operation) => ({ kind: operation.type, operation, type, variables })),
+        // A client can ask for parts with every request. One that has none costs no more than for other clients.
+        Effect.map((operation) => ({ kind: operation.type, method, operation, sendsParts: parts && operation[definition].canDivide(), type, variables })),
         Effect.mapError(({ errors, phase }): Refused => ({ status: phase === "parse" ? 400 : 422, errors, type }))
       )
       if (method !== "POST" && run.kind === "mutation") return yield* refuse(405, "A mutation needs a POST request", { allow: "POST" })
@@ -153,8 +162,18 @@ export const route = <R, Services = never, E = never, Needs = never>(
       const started = yield* subscribe(compiled, { operation, variables }, { services, timeout })
       if (Result.isFailure(started)) return respondRefused({ status: 422, errors: started.failure.errors ?? [], type })
       const body = yield* streamEvents(started.success, { keepAlive, lifetime, patience: timeout })
-      // Nginx collects a response before it sends it, unless this says otherwise.
-      return HttpServerResponse.stream(body, { contentType: `${eventStream}; charset=utf-8`, headers: { ...commonHeaders, "x-accel-buffering": "no" } })
+      return HttpServerResponse.stream(body, { contentType: `${eventStream}; charset=utf-8`, headers: streamHeaders })
+    })
+
+    const runInParts = Effect.fnUntraced(function*({ kind, method, operation, type, variables }: Run) {
+      const bound = yield* bindInParts(compiled, operation, variables)
+      if (Result.isFailure(bound)) return respondRefused({ status: 422, errors: bound.failure, type })
+      // The first result says whether there are others. The rest runs in the scope of the request, and `HEAD` has no use for it.
+      const [first, rest] = yield* Stream.peel(respondInParts(bound.success, { type: kind, services, timeout, onlyFirst: method === "HEAD" }), Sink.head())
+      if (Option.isNone(first)) return yield* Effect.die(new Error("A response has no result"))
+      // What comes later can still fail, so the status says nothing about errors.
+      if ("hasNext" in first.value) return HttpServerResponse.stream(writeParts(Stream.concat(Stream.succeed(first.value), rest)), { contentType: multipartType, headers: streamHeaders })
+      return respond(first.value.errors === undefined ? 200 : partialSuccessStatus, first.value, type)
     })
 
     const runOperation = Effect.fnUntraced(function*({ kind, operation, type, variables }: Run) {
@@ -176,7 +195,7 @@ export const route = <R, Services = never, E = never, Needs = never>(
         ? Effect.map(share(Effect.succeed(HttpServerResponse.empty())), HttpServerResponse.setHeader("allow", allMethods))
         : share(Effect.matchEffect(receive(request, onReceived), {
           onFailure: (refused) => Effect.succeed(respondRefused(refused)),
-          onSuccess: (run) => run.kind === "subscription" ? runSubscription(run) : runOperation(run)
+          onSuccess: (run) => run.kind === "subscription" ? runSubscription(run) : run.sendsParts ? runInParts(run) : runOperation(run)
         }))
 
     yield* router.add("*", path, (request) =>

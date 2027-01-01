@@ -216,6 +216,17 @@ accept<Effect.Effect<unknown, never, Topics | Pool | Users | Audit | Scope.Scope
 // @ts-expect-error `Topics` is missing.
 accept<Effect.Effect<unknown, never, Pool | Users | Audit | Scope.Scope>>(Gql.subscribe(compiledSeparate, ask))
 
+// A response in parts needs what `execute` needs, without the services of its option, and with what that layer needs and fails with.
+type AnyResult = Gql.ExecutionResult | Gql.InitialResult | Gql.UpdateResult
+declare const auditing: Layer.Layer<Audit, "no audit", Pool>
+is<Stream.Stream<AnyResult, never, Audit>>()(Gql.executeIncrementally(compiledSeparate, ask), true)
+is<Stream.Stream<AnyResult, "no audit", Pool>>()(Gql.executeIncrementally(compiledSeparate, ask, { services: auditing, timeout: "5 seconds" }), true)
+// @ts-expect-error `Audit` is missing.
+accept<Stream.Stream<AnyResult>>(Gql.executeIncrementally(compiledSeparate, ask))
+// Only a test of the library learns which directives are ignored.
+// @ts-expect-error `onDecided` is not public.
+Gql.executeIncrementally(compiledSeparate, ask, { onDecided: () => {} })
+
 // A service that queries or mutations need too stays, also when a subscription needs it.
 is<Gql.SchemaDefinition<Topics | Pool | Users | Audit, Users | Audit>>()(Gql.schema({ query: { user: userField }, subscription: { live } }), true)
 is<Gql.SchemaDefinition<Topics | Pool | Users | Audit, Users | Audit>>()(Gql.schema({ query: { stub }, mutation: { user: userField }, subscription: { live } }), true)

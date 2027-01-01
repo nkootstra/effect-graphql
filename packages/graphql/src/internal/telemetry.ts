@@ -4,8 +4,8 @@ import type { OperationType } from "./language/ast.ts"
 
 // A registry keeps every combination of labels that it has seen, so no label has a text that a client can choose.
 
-/** `failed` left no data, and `stopped` needed more work than its limit. */
-export type Outcome = "success" | "partial" | "failed" | "stopped"
+/** `failed` left no data, and `stopped` needed more work than its limit. `interrupted` is for a response in parts whose time was over. */
+export type Outcome = "success" | "partial" | "failed" | "stopped" | "interrupted"
 
 const duration = Metric.timer("graphql_operation_duration", { description: "How long the operations took that ran" })
 const refused = Metric.counter("graphql_requests_refused", { description: "Documents and variables that were refused before a resolver ran", incremental: true })

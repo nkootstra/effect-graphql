@@ -12,11 +12,12 @@ export const buildServices = <Services, E, Needs>(layer: Layer.Layer<Services, E
     return yield* Layer.buildWithMemoMap(layer, yield* Layer.makeMemoMap, yield* Effect.scope)
   })
 
+/** Says that a deadline ended an operation. */
+export const stoppedByTime = (type: OperationType, timeout: Duration.Duration): string =>
+  `The operation was stopped, because it took longer than ${Duration.format(timeout)}${type === "mutation" ? ". What it wrote before that is not undone" : ""}`
+
 /** A deadline ends an operation in the same way as `limits.work`: some of it has run, so there is `data`. */
-const stopped = (type: OperationType, timeout: Duration.Duration): ExecutionResult => {
-  const undone = type === "mutation" ? ". What it wrote before that is not undone" : ""
-  return { errors: [{ message: `The operation was stopped, because it took longer than ${Duration.format(timeout)}${undone}` }], data: null }
-}
+export const stopped = (type: OperationType, timeout: Duration.Duration): ExecutionResult => ({ errors: [{ message: stoppedByTime(type, timeout) }], data: null })
 
 /** Interrupts an operation after some time. The result then says so, and waits for its finalizers. */
 export const runInTime = <E, R>(type: OperationType, operation: Effect.Effect<ExecutionResult, E, R>, timeout: Duration.Duration): Effect.Effect<ExecutionResult, E, R> =>

@@ -36,7 +36,8 @@ export type {
   ResponseValue,
   Variables
 } from "./Execution.ts"
-export { defer, stream } from "./Incremental.ts"
+export { defer, executeIncrementally, stream } from "./Incremental.ts"
+export type { CompletedPart, IncrementalOptions, InitialResult, PartData, PartItems, PendingPart, UpdateResult } from "./Incremental.ts"
 export { loader } from "./Loader.ts"
 export type { LoaderOptions } from "./Loader.ts"
 export { compile, InvalidSchemaError, schema, toSDL } from "./Schema.ts"
