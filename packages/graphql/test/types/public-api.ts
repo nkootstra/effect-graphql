@@ -1,4 +1,4 @@
-import { Cache, Context, Effect, Exit, Layer, Request, RequestResolver, type Result, Schema, type Scope, Stream } from "effect"
+import { Cache, Context, Effect, Exit, Layer, type Option, Request, RequestResolver, type Result, Schema, type Scope, Stream } from "effect"
 import * as Gql from "../../src/index.ts"
 
 // Each `@ts-expect-error` below has a neighbor that compiles and differs only
@@ -62,6 +62,14 @@ is<Gql.Field<unknown, never, Gql.FieldShape<string | null, {}>>>()(stub, true)
 const api = Gql.schema({ query: { user: userField, version: Gql.field({ output: Gql.String, resolve: () => Effect.succeed("1") }) } })
 is<Gql.SchemaDefinition<Users | Audit>>()(api, true)
 is<Effect.Effect<Gql.CompiledSchema<Users | Audit>, Gql.InvalidSchemaError>>()(Gql.compile(api), true)
+
+// To find a part of a schema needs none of the services of its resolvers.
+const located = Effect.flatMap(Gql.compile(api), (compiled) => Gql.resolveCoordinate(compiled, "Query.user"))
+is<Effect.Effect<Option.Option<Gql.SchemaElement>, Gql.InvalidSchemaError | Gql.InvalidCoordinateError>>()(located, true)
+declare const element: Gql.SchemaElement
+if (element.kind === "FieldArgument") is<string>()(element.argument, true)
+// @ts-expect-error Only an argument has this name.
+if (element.kind === "Field") accept<string>(element.argument)
 
 // The services of a mutation count too, and those of a query stay.
 const audits = Gql.field({ output: Gql.String, resolve: () => Effect.flatMap(Audit, ({ note }) => note) })

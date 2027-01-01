@@ -10,6 +10,8 @@
  *
  * @packageDocumentation
  */
+export { InvalidCoordinateError, resolveCoordinate } from "./Coordinate.ts"
+export type { SchemaElement } from "./Coordinate.ts"
 export { apply, directive } from "./Directive.ts"
 export type {
   Annotations,

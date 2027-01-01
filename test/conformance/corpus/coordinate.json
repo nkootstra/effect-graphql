@@ -1,0 +1,447 @@
+[
+  {
+    "id": "coordinate.type",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Business",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "Type",
+        "type": "Business"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.type.builtIn",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "String",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "Type",
+        "type": "String"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.field",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Business.name",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "Field",
+        "type": "Business",
+        "field": "name"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.field.interface",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Named.name",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "Field",
+        "type": "Named",
+        "field": "name"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.inputField",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "SearchCriteria.filter",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "InputField",
+        "type": "SearchCriteria",
+        "field": "filter"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.enumValue",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "SearchFilter.OPEN_NOW",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "EnumValue",
+        "type": "SearchFilter",
+        "value": "OPEN_NOW"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.fieldArgument",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Query.searchBusiness(criteria:)",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "FieldArgument",
+        "type": "Query",
+        "field": "searchBusiness",
+        "argument": "criteria"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.fieldArgument.interface",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Named.name(short:)",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "FieldArgument",
+        "type": "Named",
+        "field": "name",
+        "argument": "short"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.directive",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "@private",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "Directive",
+        "directive": "private"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.directiveArgument",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "@private(scope:)",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "DirectiveArgument",
+        "directive": "private",
+        "argument": "scope"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.directiveArgument.builtIn",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "@deprecated(reason:)",
+    "expected": {
+      "phase": "execute",
+      "data": {
+        "kind": "DirectiveArgument",
+        "directive": "deprecated",
+        "argument": "reason"
+      },
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.absent.type",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Nope",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.absent.field",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Business.nope",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.absent.inputField",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "SearchCriteria.nope",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.absent.enumValue",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "SearchFilter.NOPE",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.absent.fieldArgument",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Query.searchBusiness(nope:)",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.absent.directive",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "@nope",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.absent.directiveArgument",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "@private(nope:)",
+    "expected": {
+      "phase": "execute",
+      "data": null,
+      "errors": [],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.unresolved.typeOfMember",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Nope.name",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.unresolved.typeOfArgument",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Nope.name(short:)",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.unresolved.memberOfScalar",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Day.name",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.unresolved.memberOfUnion",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Place.name",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.unresolved.fieldOfArgument",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Business.nope(short:)",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.unresolved.argumentOfInputField",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "SearchCriteria.filter(a:)",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.unresolved.argumentOfEnumValue",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "SearchFilter.OPEN_NOW(a:)",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.unresolved.directiveOfArgument",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "@nope(scope:)",
+    "expected": {
+      "phase": "validate",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.syntax.empty",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.syntax.whitespace",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Business. name",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.syntax.lineTerminator",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Business\n",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.syntax.comment",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Business#name",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.syntax.comma",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Business,",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.syntax.argumentWithoutColon",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Query.searchBusiness(criteria)",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.syntax.argumentWithoutField",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Query(criteria:)",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.syntax.memberOfDirective",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "@private.scope",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  },
+  {
+    "id": "coordinate.syntax.nested",
+    "schema": "type Query { searchBusiness(criteria: SearchCriteria!): [Business] at(day: Day): Place } input SearchCriteria { name: String filter: SearchFilter } enum SearchFilter { OPEN_NOW DELIVERS_TAKEOUT VEGETARIAN_MENU } interface Named { name(short: Boolean): String } type Business implements Named { id: ID name(short: Boolean): String email: String @private(scope: \"loggedIn\") } union Place = Business scalar Day directive @private(scope: String!) on FIELD_DEFINITION",
+    "coordinate": "Query.searchBusiness.name",
+    "expected": {
+      "phase": "parse",
+      "errors": [
+        {}
+      ],
+      "calls": []
+    }
+  }
+]

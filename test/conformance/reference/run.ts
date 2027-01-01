@@ -107,9 +107,48 @@ const buildSchema = (text: string): GraphQL.GraphQLSchema | string => {
   return problems.length > 0 ? problems.map(({ message }) => message).join("\n") : schema
 }
 
+/** The kind and the names of an element, as the library gives them. */
+const namesOf = (element: GraphQL.ResolvedSchemaElement): { readonly [key: string]: Json } => {
+  switch (element.kind) {
+    case "NamedType":
+      return { kind: "Type", type: element.type.name }
+    case "Field":
+      return { kind: "Field", type: element.type.name, field: element.field.name }
+    case "InputField":
+      return { kind: "InputField", type: element.type.name, field: element.inputField.name }
+    case "EnumValue":
+      return { kind: "EnumValue", type: element.type.name, value: element.enumValue.name }
+    case "FieldArgument":
+      return { kind: "FieldArgument", type: element.type.name, field: element.field.name, argument: element.fieldArgument.name }
+    case "Directive":
+      return { kind: "Directive", directive: element.directive.name }
+    case "DirectiveArgument":
+      return { kind: "DirectiveArgument", directive: element.directive.name, argument: element.directiveArgument.name }
+  }
+}
+
+const findElement = (schema: GraphQL.GraphQLSchema, text: string): Outcome => {
+  let coordinate: GraphQL.SchemaCoordinateNode
+  try {
+    coordinate = graphql.parseSchemaCoordinate(text)
+  } catch (error) {
+    if (!(error instanceof graphql.GraphQLError)) throw error
+    return { phase: "parse", reason: error.message, errors: [{}], calls: [] }
+  }
+  try {
+    const element = graphql.resolveASTSchemaCoordinate(schema, coordinate)
+    return { phase: "execute", data: element === undefined ? null : namesOf(element), errors: [], calls: [] }
+  } catch (error) {
+    // It is a plain error, so the test of its message has to tell it from a mistake.
+    if (!(error instanceof Error)) throw error
+    return { phase: "validate", reason: error.message, errors: [{}], calls: [] }
+  }
+}
+
 const runCase = async (input: EngineInput): Promise<Outcome> => {
   const schema = buildSchema(input.schema)
   if (typeof schema === "string") return { phase: "schema", reason: schema, errors: [], calls: [] }
+  if (input.coordinate !== undefined) return findElement(schema, input.coordinate)
 
   let document: GraphQL.DocumentNode
   try {

@@ -162,5 +162,22 @@
   "validation.variable.undefined": "\"\\$n\" is not defined",
   "validation.variable.undefinedInFragment": "\"\\$id\" is not defined by operation \"B\"",
   "validation.variable.unused": "\"\\$n\" is never used",
-  "validation.variable.wrongTypeInFragment": "\"Int\" used in position expecting type \"ID\""
+  "validation.variable.wrongTypeInFragment": "\"Int\" used in position expecting type \"ID\"",
+  "coordinate.unresolved.typeOfMember": "\"Nope\" to be defined as a type",
+  "coordinate.unresolved.typeOfArgument": "\"Nope\" to be defined as a type",
+  "coordinate.unresolved.memberOfScalar": "\"Day\" to be an Enum, Input Object, Object or Interface",
+  "coordinate.unresolved.memberOfUnion": "\"Place\" to be an Enum, Input Object, Object or Interface",
+  "coordinate.unresolved.fieldOfArgument": "\"nope\" to exist as a field of type \"Business\"",
+  "coordinate.unresolved.argumentOfInputField": "\"SearchCriteria\" to be an object type or interface type",
+  "coordinate.unresolved.argumentOfEnumValue": "\"SearchFilter\" to be an object type or interface type",
+  "coordinate.unresolved.directiveOfArgument": "\"nope\" to be defined as a directive",
+  "coordinate.syntax.empty": "Expected Name, found <EOF>",
+  "coordinate.syntax.whitespace": "Invalid character: \" \"",
+  "coordinate.syntax.lineTerminator": "Invalid character: U\\+000A",
+  "coordinate.syntax.comment": "Invalid character: \"#\"",
+  "coordinate.syntax.comma": "Invalid character: \",\"",
+  "coordinate.syntax.argumentWithoutColon": "Expected \":\", found \"\\)\"",
+  "coordinate.syntax.argumentWithoutField": "Expected <EOF>, found \"\\(\"",
+  "coordinate.syntax.memberOfDirective": "Expected <EOF>, found \"\\.\"",
+  "coordinate.syntax.nested": "Expected <EOF>, found \"\\.\""
 }
