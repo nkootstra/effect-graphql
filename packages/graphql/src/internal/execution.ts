@@ -10,7 +10,7 @@ import {
   type Report
 } from "./definition.ts"
 import { extensionsOf, logField, toPublicError } from "./failure.ts"
-import { deliver, divideFields, type InitialResult, type LaterObject, type PartResult, type UpdateResult } from "./delivery.ts"
+import { deliver, divideFields, type InitialResult, type ItemsResult, type LaterList, type LaterObject, type PartResult, type UpdateResult } from "./delivery.ts"
 import type { Check, Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, emptyRecord } from "./record.ts"
 import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
@@ -214,6 +214,23 @@ const objectOf = (selected: ReadonlyArray<Selection>, values: ReadonlyArray<Resp
   return object
 }
 
+/** The items as they are now. A list that cannot be read as a whole stays itself, so that only the item that fails is an error. */
+const copyOf = (list: ReadonlyArray<unknown>): ReadonlyArray<unknown> => {
+  try {
+    return Array.prototype.slice.call(list) as Array<unknown>
+  } catch {
+    return list
+  }
+}
+
+/** Something in a response, such as an error. One without a path is about all of it. */
+interface Placed {
+  readonly path?: Position["path"]
+}
+
+/** In which item of the list at `list` it is. */
+const indexIn = (list: Position["path"], { path = [] }: Placed): number => Number(path[list.length])
+
 /** The errors that are at none of these places or below them. */
 const outside = (errors: ReadonlyArray<ResponseError>, places: ReadonlyArray<Position["path"]>): ReadonlyArray<ResponseError> => {
   const known = new Set(places.map((place) => JSON.stringify(place)))
@@ -295,7 +312,7 @@ export const execute = <R>(schema: CompiledSchema<R>, operation: Operation, opti
   observeOperation({ name: options.name, type: operation.type }, Effect.scopedWith((scope) => run(schema, operation, options, scope)))
 
 /**
- * Runs an operation that can have fields in later parts. Nothing of these
+ * Runs an operation that can have fields and items in later parts. Nothing of these
  * starts before the client has the first result, and then they share the
  * permits, the turns and the limit of work of the request.
  */
@@ -304,13 +321,16 @@ export const executeInParts = <R>(schema: CompiledSchema<R>, operation: Operatio
     Effect.map(run(schema, operation, options, scope, parts), ([outcome]) => [outcome, undefined] as const)))
 
 /** What an operation in parts remembers while it completes values. */
-const makeKept = () => ({
-  /** The objects that have more fields in a later part. One of them can still be lost, when a null replaces a value around it. */
-  unfinished: [] as Array<LaterObject>,
+const makeKept = <R>() => ({
+  /** What has more in a later part. Some of it can still be lost, when a null replaces a value around it. */
+  unfinished: { objects: [] as Array<LaterObject>, lists: [] as Array<LaterList<R>> },
   /** Where a null stops a failure, also when another failure interrupts it before that. An error at or below one of these is not why a part fails. */
   nulls: [] as Array<Position["path"]>
 })
-type Kept = ReturnType<typeof makeKept>
+type Kept<R> = ReturnType<typeof makeKept<R>>
+
+/** What the `@stream` of a field asks for. It is about the list of the field, and not about lists in that one. */
+const streamOf = ({ path, selection }: Position) => typeof path.at(-1) === "string" ? selection.stream : undefined
 
 const undoneBy = (type: Operation["type"]) => type === "mutation" ? ". What it wrote before that is not undone" : ""
 const tooMuch = (type: Operation["type"], work: number) => `The operation was stopped, because it needs more work than the limit of ${work}${undoneBy(type)}`
@@ -378,7 +398,7 @@ const run = Effect.fnUntraced(function*<R>(
   }
 
   /** Completes values into one result, and records its errors. All that is outside of this belongs to the request, also the work that the errors count for. */
-  const makeCompletion = (kept: Kept | undefined) => {
+  const makeCompletion = (kept: Kept<R> | undefined) => {
     const errors: Array<ResponseError> = []
     // Every request comes here, so one without parts does not make the functions that only parts need.
     const catchNull = kept === undefined ? catchAtNullable
@@ -407,6 +427,44 @@ const run = Effect.fnUntraced(function*<R>(
         Effect.catch(() => propagate)
       )
 
+    /** Gives how to complete a group of items of a list. With `onLost`, an item that an error left nothing of does not end the others. */
+    const itemsOf = (type: OutputDefinition<R>, list: ReadonlyArray<unknown>, position: Position, onLost?: (index: number) => void) => {
+      // An object that selects more than this waits for a turn of its own.
+      const counted = Math.min(1 + (position.selection.most?.() ?? 0), workTogether)
+      const completeEach = ({ length: size, start }: Group, readItem: (index: number) => unknown): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> =>
+        Effect.forEach(Array.from({ length: size }, (_, offset) => start + offset), (index) => {
+          const itemPosition = { ...position, path: [...position.path, index], counted }
+          const item = read(() => readItem(index), itemPosition).pipe(
+            Effect.flatMap((value) => completeUncaught(type, value, itemPosition)),
+            (completion) => catchNull(type, completion, itemPosition)
+          )
+          return onLost === undefined ? item : catchPropagated(item, Effect.suspend(() => {
+            onLost(index)
+            return nullUnlessStopped
+          }))
+        }, { concurrency: "unbounded" })
+      const readAnew = (index: number): unknown => list[index]
+      const place = itemPlaceOf(type, position)
+      /** Also counts what it reads, before another fiber can run. That one would count the same selections again. */
+      const scan = (group: Group, known: ItemPlace): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> => {
+        const { hasObjects, items, readNext, work } = scanGroup(list, group, known, left)
+        if (hasObjects && known.kind === "Object") known.properties.use()
+        // Nulls spend nothing, also when an error of another field has just used up what was left.
+        const complete = work === 0 ? Effect.succeed(items) : Effect.as(spend(work), items)
+        if (readNext === undefined) return complete
+        const next = group.start + items.length
+        const others = completeEach({ start: next, length: group.length - items.length }, (index) => index === next ? readNext() : list[index])
+        return Effect.flatMap(complete, () => Effect.map(others, (rest) => [...items, ...rest]))
+      }
+      return (group: Group) =>
+        Effect.flatMap(takeTurn(position.path.length, group.length * counted), () => {
+          if (place === undefined) return completeEach(group, readAnew)
+          // The items themselves need no permit, but properties do.
+          return place.kind === "Leaf" ? scan(group, place)
+            : Effect.flatMap(whenFree(() => scan(group, place)), Option.getOrElse(() => completeEach(group, readAnew)))
+        })
+    }
+
     const completeValue = (
       type: NullableDefinition<R>,
       value: unknown,
@@ -433,41 +491,30 @@ const run = Effect.fnUntraced(function*<R>(
             (found) => {
               if (found === undefined) return fail(position, "The value of this field is not a list")
               const { length, list } = found
-              // An object that selects more than this waits for a turn of its own.
-              const counted = Math.min(1 + (position.selection.most?.() ?? 0), workTogether)
-              const completeEach = ({ length: size, start }: Group, readItem: (index: number) => unknown): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> =>
-                Effect.forEach(Array.from({ length: size }, (_, offset) => start + offset), (index) => {
-                  const itemPosition = { ...position, path: [...position.path, index], counted }
-                  return read(() => readItem(index), itemPosition).pipe(
-                    Effect.flatMap((item) => completeUncaught(type.item, item, itemPosition)),
-                    (completion) => catchNull(type.item, completion, itemPosition)
-                  )
-                }, { concurrency: "unbounded" })
-              const readAnew = (index: number): unknown => list[index]
-              const place = itemPlaceOf(type.item, position)
-              /** Also counts what it reads, before another fiber can run. That one would count the same selections again. */
-              const scan = (group: Group, known: ItemPlace): Effect.Effect<ReadonlyArray<ResponseValue>, Propagated, R> => {
-                const { hasObjects, items, readNext, work } = scanGroup(list, group, known, left)
-                if (hasObjects && known.kind === "Object") known.properties.use()
-                // Nulls spend nothing, also when an error of another field has just used up what was left.
-                const complete = work === 0 ? Effect.succeed(items) : Effect.as(spend(work), items)
-                if (readNext === undefined) return complete
-                const next = group.start + items.length
-                const others = completeEach({ start: next, length: group.length - items.length }, (index) => index === next ? readNext() : list[index])
-                return Effect.flatMap(complete, () => Effect.map(others, (rest) => [...items, ...rest]))
-              }
-              const completeItems = (group: Group) =>
-                Effect.flatMap(takeTurn(position.path.length, group.length * counted), () => {
-                  if (place === undefined) return completeEach(group, readAnew)
-                  // The items themselves need no permit, but properties do.
-                  return place.kind === "Leaf" ? scan(group, place)
-                    : Effect.flatMap(whenFree(() => scan(group, place)), Option.getOrElse(() => completeEach(group, readAnew)))
-                })
-              return Effect.flatMap(spend(length), () => {
-                const groups = groupsOf(length)
+              const stream = streamOf(position)
+              if (stream?.problem !== undefined) return fail(position, stream.problem.message, stream.problem.location && [stream.problem.location])
+              const now = stream === undefined ? length : Math.min(stream.initialCount, length)
+              // The application goes on after the first result, and can change the list that it gave.
+              const items = now === length ? list : copyOf(list)
+              const completeItems = itemsOf(type.item, items, position)
+              const completion = Effect.flatMap(spend(now), () => {
+                const groups = groupsOf(now)
                 const [only, ...others] = groups
                 return only !== undefined && others.length === 0 ? completeItems(only)
                   : Effect.map(Effect.forEach(groups, completeItems, { concurrency: "unbounded" }), Arr.flatten)
+              })
+              if (now === length) return completion
+              return Effect.map(completion, (firstItems) => {
+                kept?.unfinished.lists.push({
+                  path: position.path,
+                  label: stream?.label,
+                  start: now,
+                  length,
+                  // Items that are not scanned can wait for resolvers, so each comes when it is ready.
+                  together: itemPlaceOf(type.item, position) === undefined ? 1 : workTogether,
+                  complete: (group) => completeLater(type.item, items, position, group)
+                })
+                return firstItems
               })
             }
           )
@@ -554,7 +601,7 @@ const run = Effect.fnUntraced(function*<R>(
       const completion = completeFields(typeName, parent, position, now, isSerial)
       if (later.length === 0) return completion
       return Effect.map(completion, (object) => {
-        kept.unfinished.push({ typeName, value: parent, path: position.path, later })
+        kept.unfinished.objects.push({ typeName, value: parent, path: position.path, later })
         return object
       })
     }
@@ -573,7 +620,7 @@ const run = Effect.fnUntraced(function*<R>(
       return position.selection.using?.(typeName, work) ?? work
     }
 
-    return { completeFields, errors, executeSelections }
+    return { completeFields, errors, executeSelections, itemsOf }
   }
 
   // The fibers of nested values start inside each other, so none of them runs long enough for Effect to let others go first.
@@ -635,7 +682,7 @@ const run = Effect.fnUntraced(function*<R>(
       return selected
     })
 
-  const keptFirst = parts && makeKept()
+  const keptFirst = parts && makeKept<R>()
   const { errors, executeSelections } = makeCompletion(keptFirst)
   const first = catchPropagated(executeSelections(
     rootNames[operation.type],
@@ -647,8 +694,8 @@ const run = Effect.fnUntraced(function*<R>(
 
   const findStopped = () => isStopped() ? tooMuch(operation.type, options.work) : undefined
   /** Completes the fields of one part, which arrive together or not at all. */
-  const completePart = ({ path, typeName, value }: LaterObject, selected: ReadonlyArray<Selection>): Effect.Effect<PartResult, never, R> => {
-    const kept = makeKept()
+  const completePart = ({ path, typeName, value }: LaterObject, selected: ReadonlyArray<Selection>): Effect.Effect<PartResult<R>, never, R> => {
+    const kept = makeKept<R>()
     const completion = makeCompletion(kept)
     // The object counted its fields for the limit of work, but they run in this turn.
     const fields = Effect.andThen(
@@ -660,6 +707,27 @@ const run = Effect.fnUntraced(function*<R>(
       errors: data === null ? outside(completion.errors, kept.nulls) : completion.errors,
       unfinished: kept.unfinished
     }))
+  }
+  /** Completes items of a list that came without them. The client gets those before the first that an error left nothing of. */
+  const completeLater = (type: OutputDefinition<R>, list: ReadonlyArray<unknown>, position: Position, group: Group): Effect.Effect<ItemsResult<R>, never, R> => {
+    const kept = makeKept<R>()
+    const completion = makeCompletion(kept)
+    const end = group.start + group.length
+    let lost = end
+    const completeItems = completion.itemsOf(type, list, position, (index) => {
+      lost = Math.min(lost, index)
+    })
+    const items = Effect.flatMap(spend(group.length), () => completeItems(group))
+    return Effect.map(catchPropagated(items, Effect.succeed(null)), (found) => {
+      const isBefore = (place: Placed) => indexIn(position.path, place) < lost
+      const { lists, objects } = kept.unfinished
+      return {
+        items: (found ?? []).slice(0, lost - group.start),
+        errors: completion.errors.filter(isBefore),
+        ...(lost === end ? {} : { failure: outside(completion.errors.filter((error) => indexIn(position.path, error) === lost), kept.nulls) }),
+        unfinished: { objects: objects.filter(isBefore), lists: lists.filter(isBefore) }
+      }
+    })
   }
   return yield* deliver({
     send: parts.send,

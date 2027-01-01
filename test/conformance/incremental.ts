@@ -22,7 +22,7 @@ export interface Part {
   readonly first?: number
   /** Why it did not arrive. A stream can have given items before that. Absent when all of it arrived. */
   readonly errors?: ReadonlyArray<ErrorPosition>
-  /** Present when it arrived and no fields came with it, because other parts brought all of them. */
+  /** Present when it arrived and nothing came with it: other parts brought all its fields, or its list had all items already. */
   readonly isEmpty?: true
 }
 
@@ -114,7 +114,7 @@ export const mergePayloads = (id: string, payloads: ReadonlyArray<Json>): { read
       onlyHas(entry, ["id", "errors", ..."items" in entry ? ["items"] : ["data", "subPath"]], "incremental")
       const known = openPart(entry.id)
       if (known === undefined) continue
-      brought.add(entry.id)
+      if (!isList(entry["items"]) || entry["items"].length > 0) brought.add(entry.id)
       errors.push(...errorsOf(entry))
       const { data: fields, items, subPath = [] } = entry
       if (!isPath(subPath)) {
@@ -149,7 +149,7 @@ export const mergePayloads = (id: string, payloads: ReadonlyArray<Json>): { read
       if (known === undefined) continue
       known.isOpen = false
       if ("errors" in notice) known.part = { ...known.part, errors: errorsOf(notice) }
-      else if (known.part.kind === "defer" && !brought.has(notice.id)) known.part = { ...known.part, isEmpty: true }
+      else if (!brought.has(notice.id)) known.part = { ...known.part, isEmpty: true }
     }
   }
   for (const [key, { isOpen }] of parts) if (isOpen) problems.push(`nothing has completed ${text(key)}`)
@@ -273,10 +273,10 @@ const describe = ({ errors, kind, label, path }: Part): string => text([kind, pa
 /**
  * Describes how an engine divides a response differently than the reference,
  * when both act on the same directives. Each is right by itself when
- * `incrementalProblems` finds nothing. Four differences are allowed: a stream
- * that fails may have given any number of items before that, a part that fails
- * may have reported other errors than the first one, and more items of a list
- * may come first. And when two parts need the same fields, the second one is
+ * `incrementalProblems` finds nothing. Five differences are allowed. A stream
+ * that fails may have given any number of items before that. A part that fails
+ * may have reported other errors than the first one. More items of a list
+ * may come first, and a list that has all of them needs no stream. And when two parts need the same fields, the second one is
  * only announced if the part around it arrives before the first one does. This
  * is why an engine may have as many other parts at a place as are empty there.
  * The reference gives exactly as many first items as the document asks for.
@@ -308,7 +308,8 @@ export const partDifferences = (ours: Merged, reference: Merged): ReadonlyArray<
       if (index !== -1) rest.splice(index, 1)
       return index === -1
     })
-    return extra.some(({ errors, path }) => {
+    return extra.some(({ errors, isEmpty, kind, path }) => {
+      if (kind === "stream" && isEmpty) return false
       const isHere = (part: Part) => text(part.path) === text(path)
       return errors !== undefined || extra.filter(isHere).length > parts.filter((part) => isHere(part) && part.isEmpty).length
     })
@@ -321,4 +322,13 @@ export const partDifferences = (ours: Merged, reference: Merged): ReadonlyArray<
     const { first: least = 0 } = reference.parts.find((part) => part.kind === "stream" && text(part.path) === text(path)) ?? {}
     return first < least ? [`parts: ${text(path)} has ${first} first items instead of ${least}`] : []
   })
+}
+
+/** Does the same for two whole responses, of which one can come at once. Then the other one may only have streams without items. */
+export const responseDifferences = (id: string, ours: Outcome, reference: Outcome): ReadonlyArray<string> => {
+  if (ours.payloads === undefined && reference.payloads === undefined) return []
+  const read = ({ data = null, errors, payloads }: Outcome): Merged => payloads === undefined ? { data, errors, parts: [], start: data } : mergePayloads(id, payloads).merged
+  const [one, other] = [read(ours), read(reference)]
+  if ((ours.payloads === undefined || reference.payloads === undefined) && [...one.parts, ...other.parts].some(({ isEmpty, kind }) => kind !== "stream" || isEmpty !== true)) return ["only one of them gives parts"]
+  return partDifferences(one, other)
 }

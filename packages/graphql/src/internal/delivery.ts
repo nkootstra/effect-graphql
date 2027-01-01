@@ -1,7 +1,8 @@
 import { Clock, Duration, Effect, Exit, Fiber, Option, Queue, Scope } from "effect"
-import type { ExecutionResult, ResponseError, ResponseMap } from "./execution.ts"
+import type { ExecutionResult, ResponseError, ResponseMap, ResponseValue } from "./execution.ts"
 import { makeGroups, type Task } from "./groups.ts"
 import type { Part, Selection } from "./operation.ts"
+import type { Group } from "./scan.ts"
 import type { Outcome } from "./telemetry.ts"
 
 export type Path = ReadonlyArray<string | number>
@@ -22,7 +23,14 @@ export interface PartData {
   readonly errors?: ReadonlyArray<ResponseError>
 }
 
-/** Says that nothing more comes for a part. Without `errors` all of it has arrived. With them, only fields that other parts also have can come, with one of those or earlier with this one. */
+/** More items for the list at the path of a part. */
+export interface PartItems {
+  readonly id: string
+  readonly items: ReadonlyArray<ResponseValue>
+  readonly errors?: ReadonlyArray<ResponseError>
+}
+
+/** Says that nothing more comes for a part. Without `errors` all of it has arrived. With them, only fields that other parts also have can come, with one of those or earlier with this one, and a list keeps the items that came before. */
 export interface CompletedPart {
   readonly id: string
   readonly errors?: ReadonlyArray<ResponseError>
@@ -39,7 +47,7 @@ export interface InitialResult {
 /** What comes after the first result. */
 export interface UpdateResult {
   readonly pending?: ReadonlyArray<PendingPart>
-  readonly incremental?: ReadonlyArray<PartData>
+  readonly incremental?: ReadonlyArray<PartData | PartItems>
   readonly completed?: ReadonlyArray<CompletedPart>
   readonly hasNext: boolean
 }
@@ -83,20 +91,47 @@ export interface LaterObject {
   readonly later: DividedFields["later"]
 }
 
+/** A list with items that come later. */
+export interface LaterList<R> {
+  readonly path: Path
+  readonly label?: string | undefined
+  /** How many items came with the list. */
+  readonly start: number
+  readonly length: number
+  /** How many items to complete at once. Those do not wait for each other. */
+  readonly together: number
+  readonly complete: (group: Group) => Effect.Effect<ItemsResult<R>, never, R>
+}
+
+/** What is not complete yet in a result. A null can have replaced it since, or a value around it. */
+export interface Unfinished<R> {
+  readonly objects: ReadonlyArray<LaterObject>
+  readonly lists: ReadonlyArray<LaterList<R>>
+}
+
 /** The fields of a part, or `null` when an error left nothing of them. */
-export interface PartResult {
+export interface PartResult<R> {
   readonly data: ResponseMap | null
   readonly errors: ReadonlyArray<ResponseError>
-  readonly unfinished: ReadonlyArray<LaterObject>
+  readonly unfinished: Unfinished<R>
+}
+
+/** Items of a list, up to one that an error left nothing of. */
+export interface ItemsResult<R> {
+  readonly items: ReadonlyArray<ResponseValue>
+  readonly errors: ReadonlyArray<ResponseError>
+  /** Why there is no item after these. The list ends there. */
+  readonly failure?: ReadonlyArray<ResponseError>
+  readonly unfinished: Unfinished<R>
 }
 
 interface DeliverOptions<R> {
   readonly first: Effect.Effect<readonly [Outcome, ExecutionResult], never, R>
-  /** The objects of the first result that have parts. It is complete when `first` has ended. */
-  readonly unfinished: ReadonlyArray<LaterObject>
-  readonly complete: (object: LaterObject, selected: ReadonlyArray<Selection>) => Effect.Effect<PartResult, never, R>
+  /** What the first result leaves for later. It is complete when `first` has ended. */
+  readonly unfinished: Unfinished<R>
+  readonly complete: (object: LaterObject, selected: ReadonlyArray<Selection>) => Effect.Effect<PartResult<R>, never, R>
   readonly send: (result: ExecutionResult | InitialResult | UpdateResult) => Effect.Effect<void>
-  /** How many parts may run at the same time. */
+  /** How many parts and groups of items may run at the same time. */
   readonly concurrency: number
   readonly scope: Scope.Scope
   /** How long the response may still take. */
@@ -111,10 +146,10 @@ interface DeliverOptions<R> {
 const withErrors = (errors: ReadonlyArray<ResponseError>) => errors.length === 0 ? {} : { errors }
 
 /**
- * Sends the first result and then the parts, each when all of it is there.
- * Parts that are ready at the same time come together, and nothing starts
- * while the client has not taken what was sent before. `makeGroups` knows what
- * is in each part.
+ * Sends the first result and then the parts: the fields of one when all of them
+ * are there, and the items of a list in order, as soon as they are ready. What
+ * is ready at the same time comes together, and nothing starts while the client
+ * has not taken what was sent before. `makeGroups` knows what is in each part.
  */
 export const deliver = Effect.fnUntraced(function*<R>(
   { complete, concurrency, countPart, findStopped, first, left, scope, send, stoppedByTime, unfinished }: DeliverOptions<R>
@@ -133,7 +168,7 @@ export const deliver = Effect.fnUntraced(function*<R>(
     countPart(label, path)
     return findStopped() === undefined
   }
-  const groups = makeGroups({
+  const groups = makeGroups<R>({
     canAnnounce: countAndCheck,
     canShare: (subPath, others) => {
       for (let other = 0; other < others; other++) countPart(undefined, [])
@@ -145,15 +180,23 @@ export const deliver = Effect.fnUntraced(function*<R>(
   yield* send({ ...withErrors(errors), data, pending: groups.takeUpdate().pending, hasNext: true })
 
   const running = yield* Scope.fork(scope)
-  const results = yield* Queue.unbounded<readonly [Task, Exit.Exit<PartResult>]>()
-  const fibers = new Map<Task, Fiber.Fiber<unknown>>()
+  /** What a task gave. `finish` is for the groups, and says whether the request may do what follows. */
+  interface Done {
+    readonly hasErrors: boolean
+    readonly finish: () => boolean
+  }
+  const run = (task: Task<R>): Effect.Effect<Done, never, R> => task.kind === "items"
+    ? Effect.map(task.list.complete(task.group), (given) => ({ hasErrors: given.errors.length > 0 || given.failure !== undefined, finish: () => groups.finishItems(task, given) }))
+    : Effect.map(complete(task.object, task.selected), (given) => ({ hasErrors: given.errors.length > 0, finish: () => groups.finish(task, given) }))
+  const results = yield* Queue.unbounded<readonly [Task<R>, Exit.Exit<Done>]>()
+  const fibers = new Map<Task<R>, Fiber.Fiber<unknown>>()
   let outcome = firstOutcome
   while (groups.hasOpen()) {
     while (fibers.size < concurrency) {
       const task = groups.next()
       if (task === undefined) break
       fibers.set(task, yield* Effect.forkIn(Effect.flatMap(
-        Effect.exit(complete(task.object, task.selected)),
+        Effect.exit(run(task)),
         (exit) => Queue.offer(results, [task, exit])
       ), running))
     }
@@ -165,13 +208,13 @@ export const deliver = Effect.fnUntraced(function*<R>(
     for (const [task, exit] of done) {
       fibers.delete(task)
       // Nothing needs it any more, so it can be interrupted.
-      if (task.groups.size === 0) continue
+      if (!groups.isNeeded(task)) continue
       // A defect of the library ends the response, as it does for one that comes at once.
-      const part = yield* exit
+      const { finish, hasErrors } = yield* exit
       if (stopped !== undefined) continue
-      if (part.errors.length > 0) outcome = "partial"
+      if (hasErrors) outcome = "partial"
       // When what follows is too much, its part stays open and fails, because a client would otherwise not learn what it misses.
-      if (!groups.finish(task, part)) stopped = findStopped()
+      if (!finish()) stopped = findStopped()
     }
     if (stopped !== undefined) {
       yield* Scope.close(running, Exit.void)

@@ -8,7 +8,8 @@
 import { typeName } from "./coercion.ts"
 import { incrementalDirectives } from "./directives.ts"
 import { type Fragments, quote } from "./fragments.ts"
-import type { DirectiveNode, DocumentNode, OperationType, SelectionNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
+import type { DirectiveNode, DocumentNode, FieldNode, OperationType, SelectionNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
+import type { Location, StreamUse } from "./operation.ts"
 import { type CompositePlan, fieldOf, isComposite, namedType, rootNames, type SchemaPlan } from "./registry.ts"
 
 type Report = (message: string, offsets: ReadonlyArray<number>) => void
@@ -55,6 +56,30 @@ export const findActive = (
     if (value !== false) found ??= directive
   })
   return found
+}
+
+/**
+ * What the `@stream` of a field asks for, with the values of a request. Absent
+ * when it has none that is active. Validation has checked everything but a
+ * null of a variable and a negative number.
+ */
+export const readStream = ({ directives }: FieldNode, valueOf: (variable: string) => unknown, locate: (offset: number) => Location): { readonly directive: DirectiveNode; readonly use: StreamUse } | undefined => {
+  const directive = directives.find(isStream)
+  if (directive === undefined) return undefined
+  const read = (name: string, otherwise: unknown): unknown => {
+    const value = argumentOf(directive, name)
+    // A variable without a value leaves the argument out.
+    const given = value?.kind === "Variable" ? valueOf(value.name) : value?.kind === "Boolean" ? value.value : value?.kind === "Int" ? Number(value.text) : undefined
+    return given === undefined ? otherwise : given
+  }
+  const [isActive, count, label] = [read("if", true), read("initialCount", 0), argumentOf(directive, "label")]
+  if (isActive === false) return undefined
+  const isNull = (name: string) => ({ message: `The argument "${name}" of "@stream" may not be null`, location: locate(argumentOf(directive, name)?.offset ?? directive.offset) })
+  const problem = isActive === null ? isNull("if")
+    : typeof count !== "number" ? isNull("initialCount")
+    : count < 0 ? { message: `The argument "initialCount" of "@stream" may not be negative` }
+    : undefined
+  return { directive, use: { initialCount: typeof count === "number" ? count : 0, ...(label?.kind === "String" ? { label: label.text } : {}), ...(problem === undefined ? {} : { problem }) } }
 }
 
 /** Whether `@skip` and `@include` always let the document read a selection, whatever its variables are. */

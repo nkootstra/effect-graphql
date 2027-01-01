@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest"
 import { completeProblems, disagreements } from "./agreement.ts"
 import { runNative, runReference } from "./engines.ts"
 import { generateCases, incremental } from "./generated.ts"
-import { incrementalProblems, type Merged, mergePayloads, partDifferences, responseProblems } from "./incremental.ts"
+import { incrementalProblems, type Merged, mergePayloads, partDifferences, responseDifferences, responseProblems } from "./incremental.ts"
 import type { Complete, EngineReport, Json, Outcome } from "./outcome.ts"
 
 /** An error, as it is read from a response. */
@@ -10,6 +10,7 @@ const at = (...path: ReadonlyArray<string | number>) => ({ path, locations: [{ l
 /** The same error, as it is in a response. */
 const thrownAt = (...path: ReadonlyArray<string | number>) => ({ message: "It failed", ...at(...path) })
 const merged = (items: ReadonlyArray<Json>, parts: Merged["parts"]): Merged => ({ data: { list: items }, errors: [], parts })
+const inParts = (...payloads: ReadonlyArray<Json>): Outcome => ({ phase: "execute", errors: [], calls: [], payloads })
 const inside = (index: number) => ({ kind: "defer", path: ["list", index] }) as const
 
 describe("reference only: responses of GraphQL.js in parts", () => {
@@ -48,6 +49,23 @@ describe("reference only: responses of GraphQL.js in parts", () => {
     expect(complete?.calls.map(({ call }) => call)).toEqual(["Query.user", "User.id", "User.friends", "User.name", "User.name"])
   })
 
+  it("come with what is possible when a negative number of items is an error", () => {
+    const root = { user: { id: "1", friends: [{ name: "Bo" }] } }
+    const document = "query ($count: Int!) { user { id friends @stream(initialCount: $count) { name } } }"
+    const wrong = runReference([{ id: "one", schema, root, document, variables: { count: -1 } }]).outcomes["one"]
+    expect(wrong?.complete).toMatchObject({ data: root, errors: [] })
+    expect(wrong?.completeInParts).toMatchObject({ data: { user: { id: "1", friends: null } }, errors: [{ path: ["user", "friends"], nulls: ["user", "friends"] }] })
+    expect(wrong?.errors).toMatchObject([{ path: ["user", "friends"] }])
+    for (const other of [document.replace("$count)", "1)").replace("($count: Int!) ", ""), document.replace("$count)", "-1, if: false)").replace("($count: Int!) ", "")]) expect(answer(other, root)).not.toHaveProperty("completeInParts")
+  })
+
+  it("come with what is possible for the operation that runs, whatever another one asks for", () => {
+    const document = "query One($v: Boolean!) { list @stream(if: $v, initialCount: -1) } query Two($v: Int) { ...F } fragment F on Query { list(first: $v) }"
+    const two = runReference([{ id: "one", schema: `${incremental} type Query { list(first: Int): [Int] }`, root: { list: [1] }, document, operationName: "Two", variables: { v: null } }]).outcomes["one"]
+    expect(two).toMatchObject({ phase: "execute", complete: { data: { list: [1] } } })
+    expect(two).not.toHaveProperty("completeInParts")
+  })
+
   it("come at once when no directive is active", () => {
     const outcome = answer("{ user { id ... @defer(if: false) { name } friends @stream(if: false) { id } } }", { user: { id: "1", name: "Ada", friends: [] } })
     expect(outcome).toMatchObject({ data: { user: { id: "1", name: "Ada", friends: [] } }, errors: [] })
@@ -70,7 +88,7 @@ describe("generated cases with parts", () => {
       const outcome = outcomes[id]
       if (outcome === undefined) throw new Error(`GraphQL.js did not run ${id}`)
       if (outcome.phase !== "execute") return []
-      const problems = outcome.complete === undefined ? ["nothing says what is possible"] : [...completeProblems(outcome.complete), ...responseProblems(id, outcome, outcome.complete)]
+      const problems = outcome.complete === undefined ? ["nothing says what is possible"] : [...completeProblems(outcome.complete), ...responseProblems(id, outcome, outcome.completeInParts ?? outcome.complete)]
       return problems.length === 0 ? [] : [{ id, document, variables, problems }]
     })
     expect(found).toEqual([])
@@ -94,7 +112,7 @@ describe("generated cases with parts", () => {
   /** The responses that the library gives in parts, when it is asked for those. */
   const dividedByLibrary = () =>
     generated.flatMap((input) => {
-      const [divided, complete] = [library.outcomes[input.id]?.divided, outcomes[input.id]?.complete]
+      const [divided, complete] = [library.outcomes[input.id]?.divided, outcomes[input.id]?.completeInParts ?? outcomes[input.id]?.complete]
       return divided === undefined || complete === undefined ? [] : [{ input, divided, complete }]
     })
 
@@ -109,16 +127,25 @@ describe("generated cases with parts", () => {
   })
 
   it("are divided by the library as by GraphQL.js, when both act on the same directives", () => {
-    const comparable = dividedByLibrary()
+    const all = dividedByLibrary()
+    const comparable = all.filter(({ divided }) => !divided.isMixed)
+    // Nothing compares these with GraphQL.js.
+    expect(all.length - comparable.length).toBeLessThan(5)
     const payloads = comparable.flatMap(({ divided }) => divided.payloads === undefined ? [] : [JSON.stringify(divided.payloads)])
     expect(payloads.length).toBeGreaterThan(150)
     // Fields deeper than the place of their part.
     expect(payloads.filter((one) => one.includes(`"subPath"`)).length).toBeGreaterThan(10)
+    const streams = comparable.flatMap(({ divided, input: { id } }) => divided.payloads === undefined ? [] : mergePayloads(id, divided.payloads).merged.parts.filter(({ kind }) => kind === "stream"))
+    // The library may ignore some of them, but not more than it has to.
+    expect(streams.length).toBeGreaterThan(90)
+    expect(streams.filter(({ errors, first = 0 }) => errors === undefined && first > 0).length).toBeGreaterThan(10)
+    expect(streams.filter(({ errors }) => errors !== undefined).length).toBeGreaterThan(2)
+    // A negative number of items, which is an error that `execute` does not give.
+    expect(comparable.filter(({ input: { id } }) => outcomes[id]?.completeInParts !== undefined).length).toBeGreaterThan(5)
     const reference = runReference(comparable.map(({ divided: { acted }, input }) => ({ ...input, acted }))).outcomes
     const found = comparable.flatMap(({ divided, input: { document, id, variables } }) => {
-      const [ours, theirs] = [divided.payloads, reference[id]?.payloads]
-      if (ours === undefined && theirs === undefined) return []
-      const problems = ours === undefined || theirs === undefined ? ["only one of them gives parts"] : partDifferences(mergePayloads(id, ours).merged, mergePayloads(id, theirs).merged)
+      const theirs = reference[id]
+      const problems = theirs === undefined ? ["GraphQL.js did not run it"] : responseDifferences(id, divided, theirs)
       return problems.length === 0 ? [] : [{ id, document, variables, acted: divided.acted, problems }]
     })
     expect(found).toEqual([])
@@ -445,6 +472,24 @@ describe("harness only: two engines divide the same response", () => {
     const both = mergePayloads("one", [{ ...first, pending: [...first.pending, second] }, { incremental: [...last.incremental, { id: "1", data: { b: 2 } }], completed: [...last.completed, { id: "1" }], hasNext: false }]).merged
     expect(partDifferences(one, both)).toHaveLength(1)
     expect(partDifferences(both, one)).toHaveLength(1)
+  })
+
+  it("with a stream for a list that had all its items, also when the other response comes at once", () => {
+    const data = { list: [1, 2] }
+    const first = { data, pending: [{ id: "0", path: ["list"] }], hasNext: true }
+    const atOnce: Outcome = { phase: "execute", data, errors: [], calls: [] }
+    const empty = inParts(first, { completed: [{ id: "0" }], hasNext: false })
+    expect(responseDifferences("one", atOnce, empty)).toEqual([])
+    expect(responseDifferences("one", empty, atOnce)).toEqual([])
+    expect(responseDifferences("one", atOnce, atOnce)).toEqual([])
+    const streamed = inParts({ ...first, data: { list: [1] } }, { incremental: [{ id: "0", items: [2] }], completed: [{ id: "0" }], hasNext: false })
+    expect(responseDifferences("one", atOnce, streamed)).toEqual(["only one of them gives parts"])
+    expect(responseDifferences("one", streamed, atOnce)).toEqual(["only one of them gives parts"])
+    // More first items than the other one are fine, and fewer are not.
+    expect(responseDifferences("one", empty, streamed)).toEqual([])
+    expect(responseDifferences("one", streamed, empty)).toEqual([`parts: ["list"] has 1 first items instead of 2`])
+    const deferred = inParts({ ...first, pending: [{ id: "0", path: [] }] }, { completed: [{ id: "0" }], hasNext: false })
+    expect(responseDifferences("one", atOnce, deferred)).toEqual(["only one of them gives parts"])
   })
 
   it("but not when a field comes at once in only one of them, also inside the items that both have first", () => {

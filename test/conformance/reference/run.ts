@@ -205,12 +205,11 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
   const outcome: Outcome = { ...response, phase: "execute", calls, origins, ...(payloads === undefined ? {} : { payloads }) }
   // A newer version may drop this experiment, so only the pinned one says what is possible.
   if (directory !== undefined || "expected" in input) return outcome
-  const all = await execute(withoutPropagation(canDivide ? withoutParts(document) : document))
-  const { data = null } = all.response
-  const { needsError, placeOf } = nullPlaces(schema, document, input.operationName, all.returned)
-  return {
-    ...outcome,
-    complete: {
+  const completeOf = async (executed: GraphQL.DocumentNode): Promise<Complete> => {
+    const all = await execute(withoutPropagation(executed))
+    const { data = null } = all.response
+    const { needsError, placeOf } = nullPlaces(schema, document, input.operationName, all.returned)
+    return {
       data,
       needsError: needsError(data),
       calls: all.calls.map((call, index) => ({ call, path: all.paths[index] ?? [] })),
@@ -220,6 +219,34 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
       })
     }
   }
+  const wrong = canDivide && operation !== undefined && operation !== null ? wrongStreams(schema, document, operation, input.variables) : []
+  return {
+    ...outcome,
+    complete: await completeOf(canDivide ? withoutParts(document) : document),
+    ...(wrong.length === 0 ? {} : { completeInParts: await completeOf(withoutParts(document, wrong)) })
+  }
+}
+
+/** Where a `@stream` is that asks for a negative number of items, in the operation that runs and its fragments. The variables are only for that one. */
+const wrongStreams = (schema: GraphQL.GraphQLSchema, document: GraphQL.DocumentNode, operation: GraphQL.OperationDefinitionNode, given: EngineInput["variables"] = {}): ReadonlyArray<number> => {
+  const stream = schema.getDirective("stream")
+  const values = graphql.getVariableValues(schema, operation.variableDefinitions ?? [], given)
+  const found: Array<number> = []
+  if (stream == null || values.variableValues === undefined) return found
+  const read = new Set<GraphQL.DefinitionNode>([operation])
+  // A Set also visits the fragments that are added during the loop.
+  for (const definition of read) graphql.visit(definition, {
+    FragmentSpread: ({ name }) => {
+      const fragment = document.definitions.find((other) => other.kind === "FragmentDefinition" && other.name.value === name.value)
+      if (fragment !== undefined) read.add(fragment)
+    },
+    Field: (node) => {
+      const { if: isActive, initialCount } = graphql.getDirectiveValues(stream, node, values.variableValues) ?? {}
+      const place = node.directives?.find(({ name }) => name.value === "stream")?.loc?.start
+      if (isActive === true && Number(initialCount) < 0 && place !== undefined) found.push(place)
+    }
+  })
+  return found
 }
 
 /** Subscribes to the source of a case, and takes its results until the client has enough. */
