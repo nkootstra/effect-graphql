@@ -91,7 +91,7 @@ describe("fragments", () => {
     ["{ user { ...F } ... { user { x: id } } } fragment F on User { x: name }", `1:63 1:30 The selections of "x" are different fields, so one of them needs another alias`]
   ])("are refused before anything runs: %s", ([document, ...errors]) =>
     Effect.gen(function*() {
-      const refused = yield* Effect.flip(Gql.prepare(yield* Gql.compile(api), document))
+      const refused = yield* Effect.flip(Gql.prepare(yield* Gql.compile(api), { document }))
       expect(refused).toMatchObject({ phase: "validate" })
       expect(refused.message.split("\n")).toEqual(errors)
     }))
@@ -105,7 +105,7 @@ const bomb = (count: number) =>
 /** The errors of a document that is refused. */
 const messages = (document: string, limits: Gql.CompileOptions["limits"] = {}) =>
   Effect.gen(function*() {
-    const refused = yield* Effect.flip(Gql.prepare(yield* Gql.compile(api, { limits }), document))
+    const refused = yield* Effect.flip(Gql.prepare(yield* Gql.compile(api, { limits }), { document }))
     return refused.message.split("\n")
   })
 
@@ -289,16 +289,16 @@ describe("limits on fragments", () => {
       const many = Gql.field({ args: { all: Gql.list(Gql.Int) }, output: Gql.Int, resolve: () => Effect.succeed(1) })
       const schema = yield* Gql.compile(Gql.schema({ query: { many } }))
       // 20 operations with 21 spreads and 400 uses each.
-      yield* Gql.prepare(schema, sharingVariables(20), "A0")
-      expect((yield* Effect.flip(Gql.prepare(schema, sharingVariables(30), "A0"))).message).toBe("The operations use more than 10000 fragments and variables, with fragments in place")
+      yield* Gql.prepare(schema, { document: sharingVariables(20), operationName: "A0" })
+      expect((yield* Effect.flip(Gql.prepare(schema, { document: sharingVariables(30), operationName: "A0" }))).message).toBe("The operations use more than 10000 fragments and variables, with fragments in place")
     }))
 
   it.effect("count the variables inside custom scalars too", () =>
     Effect.gen(function*() {
       const json = Gql.field({ args: { value: Gql.scalar("Any", { codec: Schema.Json }) }, output: Gql.Int, resolve: () => Effect.succeed(1) })
       const schema = yield* Gql.compile(Gql.schema({ query: { json } }))
-      yield* Gql.prepare(schema, sharingVariables(20, "json(value: $all)"), "A0")
-      expect((yield* Effect.flip(Gql.prepare(schema, sharingVariables(30, "json(value: $all)"), "A0"))).message).toBe("The operations use more than 10000 fragments and variables, with fragments in place")
+      yield* Gql.prepare(schema, { document: sharingVariables(20, "json(value: $all)"), operationName: "A0" })
+      expect((yield* Effect.flip(Gql.prepare(schema, { document: sharingVariables(30, "json(value: $all)"), operationName: "A0" }))).message).toBe("The operations use more than 10000 fragments and variables, with fragments in place")
     }))
 
   it.effect("read no selection after the one that is too many", () =>

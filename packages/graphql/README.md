@@ -125,9 +125,11 @@ The whole document is checked before anything runs.
 To check a document early or run it more than once, use `prepare`. It fails with an `InvalidRequestError`, which has the errors for the client and the `phase` that found them:
 
 ```ts
-const operation = yield* Gql.prepare(compiled, "query ($id: ID!) { user(id: $id) { name } }")
+const operation = yield* Gql.prepare(compiled, { document: "query ($id: ID!) { user(id: $id) { name } }" })
 const result = yield* Gql.execute(compiled, { operation, variables: { id: "1" } })
 ```
+
+In 0.1.0-beta.0 the document is the second argument itself, and the name of the operation the third. After that version, `prepare` takes an object with `document` and `operationName`.
 
 After 0.1.0-beta.0, `operation.type` says whether it is a `"query"`, a `"mutation"` or a `"subscription"`. The first two are for `execute`, and the last one is for [`subscribe`](#subscriptions). `operation.name` is its name, and is absent when it has none. The client chooses that name, so it proves nothing about what the operation does or who sends it.
 
@@ -214,7 +216,7 @@ curl http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -d '{"que
 | Option | Default | What it does |
 |---|---|---|
 | `path` | | The path of the endpoint |
-| `request` | None | A layer with the services of one request, such as the viewer and the loaders |
+| `services` | None | A layer with the services of one request, such as the viewer and the loaders. Its name is `request` in 0.1.0-beta.0 |
 | `maxBodySize` | 256 KiB | The largest body. The bytes are counted while they arrive, whatever `Content-Length` says, and nothing of a larger body is parsed |
 | `timeout` | 30 seconds | How long the body may take to arrive, and then how long the operation may run |
 | `keepAlive` | 15 seconds | How often [a subscription](#subscriptions-over-http) sends a line that says nothing, so that no proxy closes the connection. After 0.1.0-beta.0 |
@@ -225,7 +227,7 @@ curl http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -d '{"que
 
 ### Services of a request
 
-The `request` layer is built for each operation, after everything that can refuse it and just before the first resolver. It is released when the request ends. It can use the `HttpServerRequest`. Here `authenticate` is a function of your own, and `UserLoader` with `makeUserLoader` comes from [Batching](#batching):
+The `services` layer is built for each operation, after everything that can refuse it and just before the first resolver. It is released when the request ends. It can use the `HttpServerRequest`. Here `authenticate` is a function of your own, and `UserLoader` with `makeUserLoader` comes from [Batching](#batching):
 
 ```ts
 import { HttpServerRequest } from "effect/http"
@@ -237,7 +239,7 @@ const viewer = Layer.effect(Viewer, Effect.gen(function*() {
   return yield* authenticate(headers["authorization"])
 }))
 
-const route = GqlHttp.route(api, { path: "/graphql", request: Layer.merge(viewer, Layer.effect(UserLoader, makeUserLoader)) })
+const route = GqlHttp.route(api, { path: "/graphql", services: Layer.merge(viewer, Layer.effect(UserLoader, makeUserLoader)) })
 ```
 
 - Each request has services of its own, also when the rest of the application is built from the same layer. So nothing that a loader remembers reaches another user. Services that all requests share, such as a pool of connections, belong in `HttpRouter.provideRequest`. That builds them once, when the server starts, although its name says otherwise.
@@ -263,7 +265,7 @@ const closed = route.pipe(Layer.provide(signedIn.layer))
 
 Serve `closed` in the place of `route`.
 
-- Keep the `request` layer for the viewer. The middleware runs once for each request, and that layer also runs [for each event](#services-of-an-event) of a subscription.
+- Keep the `services` layer for the viewer. The middleware runs once for each request, and that layer also runs [for each event](#services-of-an-event) of a subscription.
 - Let `OPTIONS` through. A browser asks with it whether [another website](#requests-from-browsers) may send the request, and it never sends the `Authorization` header along.
 - Only the route adds the headers for other websites, and this 401 comes before it. So a page of one of these cannot read the 401, and only sees that the request failed.
 - `connection: close` is there because nobody read [the body](#deadlines).
@@ -272,7 +274,7 @@ A limit on the number of requests of a client can be in such a middleware too. T
 
 ### Other spellings of the path
 
-The router of Effect matches more than the exact path. By default `/GRAPHQL`, `/graphql/`, `//graphql`, `/%67raphql`, `/graphql;a=b` and combinations of these reach the route of `/graphql` too. A proxy that protects `/graphql` has to protect all of these. It is safer to let the proxy refuse every path that it does not know, or to do the check in the `request` layer or a middleware around the route, which runs for each spelling.
+The router of Effect matches more than the exact path. By default `/GRAPHQL`, `/graphql/`, `//graphql`, `/%67raphql`, `/graphql;a=b` and combinations of these reach the route of `/graphql` too. A proxy that protects `/graphql` has to protect all of these. It is safer to let the proxy refuse every path that it does not know, or to do the check in the `services` layer or a middleware around the route, which runs for each spelling.
 
 `FindMyWay.strictConfig` makes the router refuse the ones above, for all of its routes:
 
@@ -305,7 +307,7 @@ const route = GqlHttp.route(api, {
 
 The route then also answers the question of the browser with the headers of CORS, so do not put `HttpRouter.cors` around it. Write an origin as the browser does: the scheme, the host and a port that is not the usual one, without a path or a slash at the end. The server does not start when an origin is written in another way. Use `"*"` only for data that everyone may read. Cookies are never allowed with it, whatever `allowCredentials` says.
 
-This does not say who the user is. Do that in the `request` layer, and [check in the resolver](#authorization) what the user may see. A schema that a client cannot read is [not a protection](#introspection) either, because names can be guessed.
+This does not say who the user is. Do that in the `services` layer, and [check in the resolver](#authorization) what the user may see. A schema that a client cannot read is [not a protection](#introspection) either, because names can be guessed.
 
 ### Deadlines
 
@@ -487,7 +489,7 @@ const result = yield* Gql.execute(compiled, request).pipe(Effect.provideServiceE
 
 Complete each request by its key, as above, and not by its position: a backend can return rows in another order, or leave some out. `Exit.fail` gives one request an error, and the others keep their result. When the whole resolver fails, all requests that have no result yet get that error. Each field has its own error, with its own path.
 
-**Make a loader for each operation.** It answers from memory without asking who wants to know, so one that two users share gives the data of one to the other. `Effect.provideServiceEffect` around `execute` makes a new one each time, and so does the [`request` layer](#services-of-a-request) of the HTTP route. `Layer` does not when an outer layer has built the same one before, so do not put a loader in the layer of your application. Neither does `Effect.cached(makeUserLoader)`, which makes one loader and gives it to all operations. The `RequestResolver` can be shared, because each loader keeps its own batches. One that remembers results itself, such as that of `RequestResolver.withCache`, also shares those between all operations.
+**Make a loader for each operation.** It answers from memory without asking who wants to know, so one that two users share gives the data of one to the other. `Effect.provideServiceEffect` around `execute` makes a new one each time, and so does the [`services` layer](#services-of-a-request) of the HTTP route. `Layer` does not when an outer layer has built the same one before, so do not put a loader in the layer of your application. Neither does `Effect.cached(makeUserLoader)`, which makes one loader and gives it to all operations. The `RequestResolver` can be shared, because each loader keeps its own batches. One that remembers results itself, such as that of `RequestResolver.withCache`, also shares those between all operations.
 
 ### When a batch forms
 
@@ -643,7 +645,7 @@ const started = yield* Gql.subscribe(compiled, request, {
 })
 ```
 
-The layer is built once for the source, which has it until the subscription ends, and again for each event. So a loader remembers nothing of an earlier event. `timeout` limits how long the source takes to start, and then the operation of each event. It does not limit the time between events. There is no limit without it.
+The layer is built once for the source, which has it until the subscription ends, and again for each event. So a loader remembers nothing of an earlier event. `timeout` limits how long the source takes to start, and then the operation of each event. It does not limit the time between events. There is no limit without it, and one that is not longer than zero is a defect.
 
 `execute` does not ask for the services that only `subscribe` and `resolve` of a subscription use, so a program that runs queries needs no source of events. `subscribe` and the HTTP route ask for all services of the schema. When you write the type of a schema yourself, `Gql.CompiledSchema<Users | Messages>` says that a query can need both, and `Gql.CompiledSchema<Users | Messages, Users>` that it only needs `Users`. TypeScript refuses the second one when a query needs more.
 
@@ -679,14 +681,14 @@ data: {"data":{"messageAdded":{"text":"Hello"}}}
 
 The line with only a colon is a comment, which clients ignore. It comes at the start and then once in each `keepAlive`.
 
-A client that knows this protocol is for example [graphql-sse](https://github.com/enisdenjo/graphql-sse), with which CI tests the route. The `EventSource` of a browser works too, [with some care](#eventsource). Everything that protects a query also protects a subscription: the origins, the size and the type of the body, and the limits. The `request` layer takes the place of [`services`](#services-of-an-event), so it is built when the client subscribes and again for each event.
+A client that knows this protocol is for example [graphql-sse](https://github.com/enisdenjo/graphql-sse), with which CI tests the route. The `EventSource` of a browser works too, [with some care](#eventsource). Everything that protects a query also protects a subscription: the origins, the size and the type of the body, and the limits. The `services` layer is that of [`subscribe`](#services-of-an-event), so it is built when the client subscribes and again for each event.
 
 | What happens | What the client gets |
 |---|---|
 | The source ends | `complete` |
 | The source fails | `next` with only `errors`, and `complete` |
 | The document is not valid, or the source cannot be created | The same, with status 200. A client that also accepts JSON gets a JSON response with status 400 or 422 |
-| The `request` layer fails when the client subscribes | Its response, such as 401 |
+| The `services` layer fails when the client subscribes | Its response, such as 401 |
 | It fails for a later event, or `maxSubscriptionDuration` is over | The response ends without `complete`. A client then subscribes again, and gets for example the 401 |
 
 A client that accepts only `text/event-stream` gets a query or a mutation in this format too, when the schema has subscriptions.

@@ -151,7 +151,7 @@ describe("a field without arguments", () => {
       const Row = Gql.object("Row", Schema.Struct({}), { takes })
       const rows = Gql.field({ output: Gql.list(Row), resolve: () => Effect.succeed([{}, {}]) })
       const compiled = yield* Gql.compile(Gql.schema({ query: { rows, takes } }))
-      const operation = yield* Gql.prepare(compiled, "{ one: takes two: takes rows { takes } }")
+      const operation = yield* Gql.prepare(compiled, { document: "{ one: takes two: takes rows { takes } }" })
       // The items of a list have the same selection, and so do two runs of a prepared operation.
       for (const _ of ["first", "second"]) {
         expect(yield* Gql.execute(compiled, { operation })).toEqual({ data: { one: 0, two: 0, rows: [{ takes: 0 }, { takes: 0 }] } })

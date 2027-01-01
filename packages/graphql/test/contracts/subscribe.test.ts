@@ -84,7 +84,7 @@ describe("a subscription", () => {
     Effect.gen(function*() {
       const { ticks, trace } = counting(2)
       const compiled = yield* compile(ticks)
-      const operation = yield* Gql.prepare(compiled, document)
+      const operation = yield* Gql.prepare(compiled, { document })
       const subscribe = Gql.subscribe(compiled, { operation })
       const [one, other] = [yield* started(subscribe), yield* started(subscribe)]
       const both = yield* Effect.all([collect(one), collect(other)], { concurrency: 2 })
@@ -148,7 +148,7 @@ describe("a subscription that cannot start", () => {
   it.effect("because it was prepared for another schema is a defect", () =>
     Effect.gen(function*() {
       const [one, other] = [yield* compile(counting().ticks), yield* compile(counting().ticks)]
-      const exit = yield* Effect.exit(Gql.subscribe(one, { operation: yield* Gql.prepare(other, document) }))
+      const exit = yield* Effect.exit(Gql.subscribe(one, { operation: yield* Gql.prepare(other, { document }) }))
       expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toEqual(new Error("The operation was prepared for another schema"))
     }).pipe(Effect.scoped))
 })
@@ -633,6 +633,28 @@ describe("the end of a subscription", () => {
     }).pipe(Effect.scoped))
 })
 
+describe("the timeout of subscribe", () => {
+  it.effect.each([0, "0 seconds", -5, Number.NaN] as const)("of %s is refused before the source exists", (timeout) =>
+    Effect.gen(function*() {
+      const trace = makeTrace()
+      const ticks = Gql.subscription({
+        output: Gql.Int,
+        subscribe: () => Effect.as(trace.note("creates"), Stream.make(1)),
+        resolve: Effect.succeed
+      })
+      const exit = yield* Effect.exit(Gql.subscribe(yield* compile(ticks), { document }, { timeout }))
+      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause) && Cause.pretty(exit.cause)).toContain("The `timeout` of `subscribe` is not longer than zero")
+      expect(trace.events).toEqual([])
+    }).pipe(Effect.scoped))
+
+  it.effect("can be Infinity, for no limit", () =>
+    Effect.gen(function*() {
+      const ticks = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.make(1)), resolve: Effect.succeed })
+      const stream = yield* started(Gql.subscribe(yield* compile(ticks), { document }, { timeout: "Infinity" }))
+      expect(yield* collect(stream)).toEqual({ results: [{ data: { ticks: 1 } }], exit: Exit.void })
+    }).pipe(Effect.scoped))
+})
+
 describe("a slow consumer", () => {
   it.effect("slows down the source, which is asked for an event when the last result is taken", () =>
     Effect.gen(function*() {
@@ -734,7 +756,7 @@ describe("the services of a subscription", () => {
       const ticks = Gql.subscription({ output: Tick, subscribe: () => Effect.as(name("source"), Stream.make(1, 2)), resolve: () => Effect.succeed({}) })
       const compiled = yield* compile(ticks)
       // Every value is made once, and used by both subscribers.
-      const operation = yield* Gql.prepare(compiled, `subscription { ticks { a: name(id: "a") again: name(id: "a") b: name(id: "b") } }`)
+      const operation = yield* Gql.prepare(compiled, { document: `subscription { ticks { a: name(id: "a") again: name(id: "a") b: name(id: "b") } }` })
       const subscribe = Gql.subscribe(compiled, { operation }, { services: Layer.effect(Names, Gql.loader(resolver)) })
       const first = yield* collect(yield* started(subscribe))
       const second = yield* collect(yield* started(subscribe))
@@ -754,7 +776,7 @@ describe("the services of a subscription", () => {
       const ticks = Gql.subscription({ output: Tick, subscribe: () => Effect.succeed(Stream.fromIterable(events)), resolve: (tick) => Effect.succeed(tick) })
       const services = Layer.effect(Viewer, Session.use((id) => Effect.succeed({ id, number: 0 })))
       const compiled = yield* compile(ticks)
-      const operation = yield* Gql.prepare(compiled, "subscription { ticks { seen } }")
+      const operation = yield* Gql.prepare(compiled, { document: "subscription { ticks { seen } }" })
       const shared = Effect.flatMap(started(Gql.subscribe(compiled, { operation }, { services })), collect)
       const all = yield* Effect.forEach(["ada", "bob"], (id) => Effect.provideService(shared, Session, id), { concurrency: 2 })
 

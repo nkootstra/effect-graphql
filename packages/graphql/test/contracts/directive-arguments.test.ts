@@ -226,7 +226,7 @@ describe("a null from a variable in a directive of the application", () => {
   it.effect("is looked for in each request of an operation that is prepared once", () =>
     Effect.gen(function*() {
       const compiled = yield* makeApi().schema
-      const operation = yield* Gql.prepare(compiled, "query ($x: Int = 1) @needs(n: $x) { item { id maybe @needs(n: $x) } }")
+      const operation = yield* Gql.prepare(compiled, { document: "query ($x: Int = 1) @needs(n: $x) { item { id maybe @needs(n: $x) } }" })
       for (let round = 0; round < 2; round++) {
         expect(yield* Gql.execute(compiled, { operation })).toEqual({ data: { item: { id: 1, maybe: 1 } } })
         expect(yield* Gql.execute(compiled, { operation, variables: { x: 3 } })).toEqual({ data: { item: { id: 1, maybe: 1 } } })
@@ -294,7 +294,7 @@ describe("a literal of a custom scalar with a variable inside, in a directive of
       const gate = yield* Deferred.make<void>()
       const { reads, schema } = makeApi({ read: (json) => Effect.andThen(Deferred.succeed(isReading, undefined), Effect.as(Deferred.await(gate), json)) })
       const compiled = yield* schema
-      const operation = yield* Gql.prepare(compiled, "query ($x: Int) { a @needs(json: { x: $x }) }")
+      const operation = yield* Gql.prepare(compiled, { document: "query ($x: Int) { a @needs(json: { x: $x }) }" })
       const first = yield* Effect.forkChild(Gql.execute(compiled, { operation, variables: { x: 1 } }))
       yield* Deferred.await(isReading)
       yield* Fiber.interrupt(first)
@@ -367,7 +367,7 @@ describe("a directive of the application that no variable can make wrong", () =>
     ["with a variable that cannot be null", "query ($x: Int!) @needs(n: $x) { items { id @needs(n: $x) ...F @needs(n: $x) } } fragment F on Item @needs(n: $x) { maybe }"]
   ])("adds nothing to what runs a request: %s", ([, document]) =>
     Effect.gen(function*() {
-      const operation = yield* Gql.prepare(yield* makeApi().schema, document)
+      const operation = yield* Gql.prepare(yield* makeApi().schema, { document })
       const selections = operation[definition].bind(new Map(), { left: 0 })
       const items = selections.find(({ field }) => field === "items")
       expect([...selections, ...items?.selections?.("Item") ?? []].flatMap(({ check, guard }) => [check, guard]).every((added) => added === undefined)).toBe(true)

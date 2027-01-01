@@ -64,7 +64,7 @@ const serve = ({ onRead = Effect.void }: ServerOptions) => {
       yield* Effect.acquireRelease(Ref.update(requestLayers, (count) => count + 1), () => Queue.offer(released, "released"))
     }))
   )
-  return GqlHttp.route(schema, { path: "/graphql", request }).pipe(
+  return GqlHttp.route(schema, { path: "/graphql", services: request }).pipe(
     HttpRouter.provideRequest(Layer.merge(users, Layer.effect(Activity, Activity))),
     (route) => HttpRouter.serve(route, { disableLogger: true, disableListenLog: true }),
     // Listens on a free port of 127.0.0.1, until the test ends.

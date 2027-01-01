@@ -190,7 +190,7 @@ describe("a document is refused", () => {
         let fastest = Number.POSITIVE_INFINITY
         for (let attempt = 0; attempt < 3; attempt++) {
           const start = performance.now()
-          yield* Effect.exit(Gql.prepare(schema, document, "A0"))
+          yield* Effect.exit(Gql.prepare(schema, { document, operationName: "A0" }))
           fastest = Math.min(fastest, performance.now() - start)
         }
         return fastest

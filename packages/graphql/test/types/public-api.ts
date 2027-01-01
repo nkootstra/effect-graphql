@@ -1,4 +1,5 @@
 import { Cache, Context, Effect, Exit, Layer, type Option, Request, RequestResolver, type Result, Schema, type Scope, Stream } from "effect"
+import type { FieldOptions } from "../../src/Field.ts"
 import * as Gql from "../../src/index.ts"
 
 // Each `@ts-expect-error` below has a neighbor that compiles and differs only
@@ -631,9 +632,9 @@ Gql.field({ args: { id: UserType }, output: Gql.String, resolve: () => Effect.su
 
 type Identified = { readonly id: Gql.InputOutputType<string> }
 const trims = (_: unknown, { id }: Gql.DecodedArguments<Identified>) => Effect.succeed(id.trim())
-accept<Gql.FieldOptions<unknown, Identified, string, never, never, never>>({ args: { id: Gql.nonNull(Gql.ID) }, output: Gql.nonNull(Gql.String), resolve: trims })
+accept<FieldOptions<unknown, Identified, string, never, never, never>>({ args: { id: Gql.nonNull(Gql.ID) }, output: Gql.nonNull(Gql.String), resolve: trims })
 // @ts-expect-error The resolver expects an argument that is not declared.
-accept<Gql.FieldOptions<unknown, Identified, string, never, never, never>>({ output: Gql.nonNull(Gql.String), resolve: trims })
+accept<FieldOptions<unknown, Identified, string, never, never, never>>({ output: Gql.nonNull(Gql.String), resolve: trims })
 
 // ---------------------------------------------------------------------------
 // Enums and custom scalars
@@ -843,6 +844,51 @@ Gql.field({ output: Gql.String, resolve: () => fails, errors: ({ by }: Denied) =
 accept(user)
 
 // ---------------------------------------------------------------------------
+// Options that a program passes on
+// ---------------------------------------------------------------------------
+
+declare const isSet: boolean
+const absent = { description: undefined, appliedDirectives: undefined }
+const nothing = { ...absent, deprecated: undefined }
+const Absent = Gql.directive("absent", { ...nothing, args: undefined, repeatable: undefined, locations: ["OBJECT"] })
+Gql.apply(Absent)
+// @ts-expect-error The directive has no arguments.
+Gql.apply(Absent, { anything: 1 })
+is<Gql.ScalarType<string>>()(Gql.scalar("S", { ...absent, codec: Schema.String, specifiedBy: undefined, literal: undefined }), true)
+is<Gql.EnumType<1>>()(Gql.enum("E", { A: 1 }, { ...absent, values: undefined }), true)
+Gql.enum("E", { A: 1 }, { values: { A: undefined } })
+Gql.annotate(Gql.Int, nothing)
+Gql.input("I", { a: Gql.Int }, absent)
+Gql.oneOf("O", { a: Gql.Int }, absent)
+Gql.union("U", [UserType], absent)
+// The option that is undefined adds nothing to what the compiler infers.
+is<Gql.ObjectType<typeof User.Type, never, "Plain">>()(Gql.object("Plain", User, { id: Gql.property("id", Gql.ID) }, { ...absent, implements: undefined }), true)
+const Bare = Gql.interface("N", { id: Gql.signature({ ...nothing, args: undefined, output: Gql.ID }) }, { ...absent, implements: undefined })
+Gql.object("Plain", User, { id: Gql.property("id", Gql.ID) }, { implements: [Bare] })
+// A type that only sometimes implements an interface does not surely have its name.
+is<Gql.ObjectType<User, never, "Plain">>()(Gql.object("Plain", User, { id: Gql.property("id", Gql.ID) }, { implements: isSet ? [Bare] : undefined }), true)
+const plain = Gql.field({ ...nothing, args: undefined, errors: undefined, output: Gql.Int, resolve: () => Effect.succeed(1) })
+is<Gql.Field<unknown, never, Gql.FieldShape<number | null, {}>>>()(plain, true)
+// @ts-expect-error No argument is declared.
+Gql.field({ args: undefined, output: Gql.String, resolve: (_: unknown, { id }) => Effect.succeed(String(id)) })
+Gql.field({ args: undefined, output: Gql.String, resolve: () => fails, errors: Gql.mask })
+// @ts-expect-error No argument is declared.
+Gql.subscription({ args: undefined, output: Gql.String, subscribe: ({ id }) => Effect.succeed(Stream.make(String(id))), resolve: Effect.succeed })
+// An option that is only sometimes there still says which services it needs.
+is<Gql.SchemaDefinition<Users>>()(Gql.schema({ query: { plain }, mutation: isSet ? { rename: Gql.field({ output: Gql.String, resolve: () => Effect.as(Users, "") }) } : undefined }), true)
+Gql.field({ errors: isSet ? Gql.mask : undefined, output: Gql.Int, resolve: () => Effect.succeed(1) })
+// An interface whose argument is only sometimes there needs it in each type, because `compile` may ask for it.
+const Chosen = Gql.interface("C", { id: Gql.signature({ args: isSet ? { by: Gql.nonNull(Gql.ID) } : undefined, output: Gql.ID }) })
+Gql.object("Plain", User, { id: Gql.field({ args: { by: Gql.nonNull(Gql.ID) }, output: Gql.ID, resolve: ({ id }) => Effect.succeed(id) }) }, { implements: [Chosen] })
+// @ts-expect-error The argument is missing.
+Gql.object("Plain", User, { id: Gql.property("id", Gql.ID) }, { implements: [Chosen] })
+// @ts-expect-error A resolver that can fail still needs a policy.
+Gql.field({ errors: undefined, output: Gql.String, resolve: () => fails })
+const events = Gql.subscription({ ...nothing, args: undefined, errors: undefined, output: Gql.Int, subscribe: () => Effect.succeed(Stream.make(1)), resolve: Effect.succeed })
+is<Gql.SubscriptionField<never, never>>()(events, true)
+is<Gql.SchemaDefinition<never>>()(Gql.schema({ ...absent, query: { plain }, mutation: undefined, subscription: undefined, types: undefined, directives: undefined }), true)
+
+// ---------------------------------------------------------------------------
 // Requests
 // ---------------------------------------------------------------------------
 
@@ -851,8 +897,9 @@ declare const prepared: Gql.PreparedOperation
 // The services of the resolvers stay, and there is no error to handle.
 is<Effect.Effect<Gql.ExecutionResult, never, Users>>()(Gql.execute(needsUsers, { document: "{ a }" }), true)
 is<Effect.Effect<Gql.ExecutionResult, never, Users>>()(Gql.execute(needsUsers, { operation: prepared, variables: { a: 1 } }), true)
-is<Effect.Effect<Gql.PreparedOperation, Gql.InvalidRequestError>>()(Gql.prepare(needsUsers, "{ a }", "A"), true)
-accept<Gql.Request>({ document: "{ a }", operationName: null, variables: undefined })
+is<Effect.Effect<Gql.PreparedOperation, Gql.InvalidRequestError>>()(Gql.prepare(needsUsers, { document: "{ a }", operationName: "A" }), true)
+accept<Gql.Request>({ document: "{ a }", operation: undefined, operationName: null, variables: undefined })
+accept<Gql.Request>({ operation: prepared, document: undefined, operationName: undefined, variables: undefined })
 // @ts-expect-error A prepared operation is one operation already, so there is no name to choose.
 accept<Gql.Request>({ operation: prepared, operationName: "A" })
 // @ts-expect-error Only `prepare` makes an operation.
@@ -868,6 +915,11 @@ accept<string>(prepared.name)
 accept<Gql.CompileOptions>({ introspection: false })
 // @ts-expect-error The text "false" is not false.
 accept<Gql.CompileOptions>({ introspection: "false" })
+// @ts-expect-error The document is in an object, as for `execute`.
+Gql.prepare(needsUsers, "{ a }")
+// @ts-expect-error Variables are for `execute`, because `prepare` does not read them.
+Gql.prepare(needsUsers, { document: "{ a }", variables: {} })
+Gql.prepare(needsUsers, { document: "{ a }", operationName: undefined })
 // @ts-expect-error A schema has to be compiled first.
 Gql.execute(Gql.schema({ query: {} }), { document: "{ a }" })
 

@@ -67,7 +67,7 @@ describe("the work that is known before a request runs", () => {
     Effect.gen(function*() {
       const { api } = declare(0)
       const schema = yield* Gql.compile(api, { limits: { work: 5 } })
-      const operation = yield* Gql.prepare(schema, "query ($list: Boolean!) { item { id } items @include(if: $list) { id } }")
+      const operation = yield* Gql.prepare(schema, { document: "query ($list: Boolean!) { item { id } items @include(if: $list) { id } }" })
       const withList = (list: boolean) => Gql.execute(schema, { operation, variables: { list } })
       expect((yield* withList(true)).data).toBeUndefined()
       expect(yield* withList(false)).toEqual({ data: { item: { id: 1 } } })
@@ -171,7 +171,7 @@ describe("the work that a request really needs", () => {
   it.effect("starts from zero for each request", () =>
     Effect.gen(function*() {
       const schema = yield* Gql.compile(declare(12).api, { limits: { listSize: 1, work: 25 } })
-      const operation = yield* Gql.prepare(schema, "{ items { id } }")
+      const operation = yield* Gql.prepare(schema, { document: "{ items { id } }" })
       const all = yield* Effect.forEach(Array.from({ length: 5 }), () => Gql.execute(schema, { operation }), { concurrency: "unbounded" })
       expect(all.map(({ errors }) => errors)).toEqual([undefined, undefined, undefined, undefined, undefined])
     }))

@@ -81,20 +81,35 @@ export const readArguments = (args: Arguments = {}): SignatureDefinition<never>[
  * A field of an interface. It has the arguments and the output that every
  * implementing type has too, and each of those has its own resolver.
  */
-export const signature = <R, Output, Args extends Arguments = {}>(
-  { args, output, ...annotations }: DeprecableAnnotations<"FIELD_DEFINITION"> & { readonly args?: Args; readonly output: OutputType<never, R, Output> }
-): Signature<R, FieldShape<Output, Args>> => ({ [definition]: { args: readArguments(args), output: output?.[definition], ...annotationsOf(annotations) } })
+export function signature<R, Output>(
+  options: DeprecableAnnotations<"FIELD_DEFINITION"> & { readonly args?: undefined; readonly output: OutputType<never, R, Output> }
+): Signature<R, FieldShape<Output, {}>>
+export function signature<R, Output, Args extends Arguments>(
+  options: DeprecableAnnotations<"FIELD_DEFINITION"> & { readonly args?: Args | undefined; readonly output: OutputType<never, R, Output> }
+): Signature<R, FieldShape<Output, Args>>
+export function signature<R, Output>(
+  { args, output, ...annotations }: DeprecableAnnotations<"FIELD_DEFINITION"> & { readonly args?: Arguments | undefined; readonly output: OutputType<never, R, Output> }
+): Signature<R> {
+  return { [definition]: { args: readArguments(args), output: output?.[definition], ...annotationsOf(annotations) } }
+}
 
 /** `args` can only be left out when the resolver expects no arguments. */
 export type FieldOptions<Parent, Args extends Arguments, A, OutputServices, E, R, Output = unknown> =
   & DeprecableAnnotations<"FIELD_DEFINITION">
   & {
-    readonly args?: Args
+    readonly args?: Args | undefined
     readonly output: OutputType<A, OutputServices, Output>
     readonly resolve: (parent: Parent, args: DecodedArguments<Args>) => Effect.Effect<A, E, R>
   }
   & ({} extends Args ? unknown : { readonly args: Args })
 
+// For an option that is undefined, TypeScript would infer that there can be any arguments, so that has overloads of its own.
+export function field<A, OutputServices, R = never, Parent = unknown, Output = unknown>(
+  options: FieldOptions<Parent, {}, A, OutputServices, never, R, Output> & { readonly args: undefined; readonly errors?: typeof mask | undefined }
+): Field<Parent, R | OutputServices, FieldShape<Output, {}>>
+export function field<A, OutputServices, E, R = never, Parent = unknown, Output = unknown>(
+  options: FieldOptions<Parent, {}, A, OutputServices, E, R, Output> & { readonly args: undefined; readonly errors: ErrorPolicy<NoInfer<E>> }
+): Field<Parent, R | OutputServices, FieldShape<Output, {}>>
 /**
  * A field that an Effect resolves. A resolver that can fail needs an `errors`
  * policy. Any other failure is masked, such as a defect, or an interruption
@@ -105,10 +120,13 @@ export function field<A, OutputServices, E, R = never, Parent = unknown, Args ex
   options: FieldOptions<Parent, Args, A, OutputServices, E, R, Output> & { readonly errors: ErrorPolicy<NoInfer<E>> }
 ): Field<Parent, R | OutputServices, FieldShape<Output, Args>>
 export function field<A, OutputServices, R = never, Parent = unknown, Args extends Arguments = {}, Output = unknown>(
+  options: FieldOptions<Parent, Args, A, OutputServices, never, R, Output> & { readonly errors: typeof mask | undefined }
+): Field<Parent, R | OutputServices, FieldShape<Output, Args>>
+export function field<A, OutputServices, R = never, Parent = unknown, Args extends Arguments = {}, Output = unknown>(
   options: FieldOptions<Parent, Args, A, OutputServices, never, R, Output>
 ): Field<Parent, R | OutputServices, FieldShape<Output, Args>>
 export function field<A, OutputServices, E, R, Parent, Args extends Arguments = {}>(
-  options: FieldOptions<Parent, Args, A, OutputServices, E, R> & { readonly errors?: ErrorPolicy<E> }
+  options: FieldOptions<Parent, Args, A, OutputServices, E, R> & { readonly errors?: ErrorPolicy<E> | undefined }
 ): Field<Parent, R | OutputServices> {
   const { args, errors, output, resolve } = options
   const expose = errors === mask ? undefined : errors

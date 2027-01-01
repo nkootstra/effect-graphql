@@ -48,7 +48,7 @@ describe("interrupting a request with a list", () => {
           if (reads === at) interrupt?.()
         })
         const compiled = yield* Gql.compile(schema(), { concurrency })
-        const operation = yield* Gql.prepare(compiled, "{ rows { id } }")
+        const operation = yield* Gql.prepare(compiled, { document: "{ rows { id } }" })
         let released = 0
         const request = Effect.scoped(Effect.andThen(Effect.acquireRelease(Effect.void, () => Effect.sync(() => released++)), Gql.execute(compiled, { operation })))
         const fiber = yield* Effect.forkChild(request)
@@ -89,7 +89,7 @@ describe("interrupting a request with a list", () => {
       Effect.gen(function*() {
         const { schema, state } = makeApi(101, () => {})
         const compiled = yield* Gql.compile(schema(), { concurrency })
-        const operation = yield* Gql.prepare(compiled, `{ rows { ${selection} } }`)
+        const operation = yield* Gql.prepare(compiled, { document: `{ rows { ${selection} } }` })
         for (let round = 1; round <= 3; round++) {
           const allBlocked = yield* Deferred.make<void>()
           state.onBlocked = () => {
@@ -116,7 +116,7 @@ describe("interrupting a request with a list", () => {
         reads++
       })
       const compiled = yield* Gql.compile(schema(), { concurrency: 1 })
-      const operation = yield* Gql.prepare(compiled, "{ rows { waits id } }")
+      const operation = yield* Gql.prepare(compiled, { document: "{ rows { waits id } }" })
       // The resolver of the first object has the only permit.
       const blocked = yield* Deferred.make<void>()
       state.onBlocked = () => {

@@ -32,7 +32,7 @@ export interface RouteOptions<Services = never, E = never, Needs = never> extend
    * event. Nothing of them is shared with another request, also when the application provides the same layer elsewhere.
    * An error becomes the response, as in any route of Effect.
    */
-  readonly request?: Layer.Layer<Services, E, Needs>
+  readonly services?: Layer.Layer<Services, E, Needs> | undefined
   /** The largest body that is read. The default is 256 KiB. */
   readonly maxBodySize?: ByteSize.ByteSize | undefined
   /**
@@ -57,7 +57,7 @@ export interface RouteOptions<Services = never, E = never, Needs = never> extend
   readonly partialSuccessStatus?: 200 | 294 | undefined
 }
 
-const invalidOption = (name: keyof RouteOptions, message: string) => new InvalidSchemaError({ diagnostics: [{ path: `options.${name}`, message }] })
+const invalidOption = (name: keyof RouteOptions | "request", message: string) => new InvalidSchemaError({ diagnostics: [{ path: `options.${name}`, message }] })
 
 const readDuration = (name: "timeout" | "keepAlive" | "maxSubscriptionDuration", input: Duration.Input): Effect.Effect<Duration.Duration, InvalidSchemaError> => {
   const duration = Duration.fromInputUnsafe(input)
@@ -89,7 +89,7 @@ const respondRefused = ({ errors, headers, status, type }: Refused) =>
  * Adds an endpoint for a schema to the `HttpRouter` of the application. It
  * serves queries with GET and POST, and mutations with POST. A schema with
  * subscriptions also has these, as server-sent events. The schema is compiled
- * when the layer is built. What its resolvers need, and `request` does not
+ * when the layer is built. What its resolvers need, and `services` does not
  * have, is a requirement of the layer.
  */
 export const route = <R, Services = never, E = never, Needs = never>(
@@ -111,9 +111,12 @@ export const route = <R, Services = never, E = never, Needs = never>(
       maxSubscriptionDuration = Duration.infinity,
       partialSuccessStatus = 294,
       path,
-      request: requestLayer,
+      services,
       timeout: allowedTime = Duration.seconds(30)
     } = options
+    // TypeScript accepts a name that does not exist when the options are made outside of the call. Without this, a layer
+    // that refuses requests would then no longer run, and nothing would say so.
+    if ("request" in options) return yield* invalidOption("request", "is now called `services`")
     // A browser never sends such a text, so nothing else would say that the pages of this origin are refused.
     const wrong = allowedOrigins === "*" ? undefined : allowedOrigins.find((origin) => !isOrigin(origin))
     if (wrong !== undefined) return yield* invalidOption("allowedOrigins", `has ${JSON.stringify(wrong)}, which is not an origin such as "https://app.example.com"`)
@@ -135,7 +138,7 @@ export const route = <R, Services = never, E = never, Needs = never>(
       const { operationName, query, variables } = yield* method === "POST"
         ? Effect.flatMap(Effect.tap(receiveBody(maxBodySize, timeout), onReceived), readBody)
         : readParameters
-      const run = yield* prepare(compiled, query, operationName).pipe(
+      const run = yield* prepare(compiled, { document: query, operationName }).pipe(
         Effect.map((operation) => ({ kind: operation.type, operation, type, variables })),
         Effect.mapError(({ errors, phase }): Refused => ({ status: phase === "parse" ? 400 : 422, errors, type }))
       )
@@ -147,7 +150,7 @@ export const route = <R, Services = never, E = never, Needs = never>(
     type Run = Effect.Success<ReturnType<typeof receive>>
 
     const runSubscription = Effect.fnUntraced(function*({ operation, type, variables }: Run) {
-      const started = yield* subscribe(compiled, { operation, variables }, { services: requestLayer, timeout })
+      const started = yield* subscribe(compiled, { operation, variables }, { services, timeout })
       if (Result.isFailure(started)) return respondRefused({ status: 422, errors: started.failure.errors ?? [], type })
       const body = yield* streamEvents(started.success, { keepAlive, lifetime, patience: timeout })
       // Nginx collects a response before it sends it, unless this says otherwise.
@@ -158,7 +161,7 @@ export const route = <R, Services = never, E = never, Needs = never>(
       const admitted = yield* admit(compiled, operation, variables)
       if (Result.isFailure(admitted)) return respondRefused({ status: 422, errors: admitted.failure, type })
       const run = admitted.success
-      const result = yield* requestLayer === undefined ? runInTime(kind, run, timeout) : runInTime(kind, withServices(run, requestLayer), timeout)
+      const result = yield* services === undefined ? runInTime(kind, run, timeout) : runInTime(kind, withServices(run, services), timeout)
       return respond(result.errors === undefined ? 200 : partialSuccessStatus, result, type)
     })
 

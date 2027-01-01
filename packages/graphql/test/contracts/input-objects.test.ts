@@ -638,7 +638,7 @@ describe("the limit on input values", () => {
       })
       const schema = yield* Gql.compile(Gql.schema({ query: { find } }), { limits: { inputs: 13 } })
       // 4 values for `by.tags` in the variable, 1 for the use of it, and 4 for each argument `tags` that is left out.
-      const operation = yield* Gql.prepare(schema, "query ($by: In) { a: find(by: $by) b: find c: find }")
+      const operation = yield* Gql.prepare(schema, { document: "query ($by: In) { a: find(by: $by) b: find c: find }" })
       for (let request = 0; request < 2; request++) {
         count.decoded = 0
         const { data, errors } = yield* Gql.execute(schema, { operation, variables: { by: {} } })
@@ -875,7 +875,7 @@ describe("the limit on input values", () => {
       })
       const f = Gql.field({ args: { all: list(Slow) }, output: Int, resolve: () => Effect.succeed(1) })
       const schema = yield* Gql.compile(Gql.schema({ query: { f } }), { concurrency: 8, limits: { inputs: 9 } })
-      const operation = yield* Gql.prepare(schema, `{ ${Array.from({ length: 8 }, (_, index) => `f${index}: f(all: ["a", "b"])`).join(" ")} }`)
+      const operation = yield* Gql.prepare(schema, { document: `{ ${Array.from({ length: 8 }, (_, index) => `f${index}: f(all: ["a", "b"])`).join(" ")} }` })
       count.started = 0
       const results = yield* Effect.all([Gql.execute(schema, { operation }), Gql.execute(schema, { operation })], { concurrency: 2 })
       for (const { data, errors } of results) {
@@ -902,7 +902,7 @@ it.effect("arguments are decoded without a permit, so a resolver that holds the 
     }
     const schema = yield* Gql.compile(Gql.schema({ query }), { concurrency: 1 })
     // That decodes the value once too, to validate it.
-    const operation = yield* Gql.prepare(schema, `{ waits f(value: "a") }`)
+    const operation = yield* Gql.prepare(schema, { document: `{ waits f(value: "a") }` })
     isRunning = true
     expect(yield* Gql.execute(schema, { operation })).toEqual({ data: { waits: 1, f: 2 } })
   }))

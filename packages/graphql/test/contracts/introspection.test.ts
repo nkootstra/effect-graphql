@@ -280,7 +280,7 @@ describe("introspection that is turned off", () => {
         locations: [{ line: 1, column }]
       }))
 
-      const refused = yield* Effect.flip(Gql.prepare(compiled, document, "A"))
+      const refused = yield* Effect.flip(Gql.prepare(compiled, { document, operationName: "A" }))
       expect({ phase: refused.phase, errors: refused.errors }).toEqual({ phase: "validate", errors })
       expect(yield* Gql.execute(compiled, { document, operationName: "A", variables: { name: "User" } })).toEqual({ errors })
       const started = yield* Effect.scoped(Gql.subscribe(compiled, { document, operationName: "A" }))

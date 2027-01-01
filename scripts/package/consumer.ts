@@ -48,7 +48,7 @@ const user = Gql.field({
 })
 const api = Gql.schema({ query: { user } })
 const needsUsers: Equal<typeof api, Gql.SchemaDefinition<Users>> = true
-const route = GqlHttp.route(api, { path: "/graphql", request: Layer.succeed(Users, { find: (id) => Effect.succeed({ id, name: "Ada" }) }) })
+const route = GqlHttp.route(api, { path: "/graphql", services: Layer.succeed(Users, { find: (id) => Effect.succeed({ id, name: "Ada" }) }) })
 const servesUsers: Equal<typeof route, Layer.Layer<never, Gql.InvalidSchemaError, HttpRouter.HttpRouter>> = true
 const { handler } = HttpRouter.toWebHandler(route, { disableLogger: true })
 const answer = await handler(new Request("http://localhost/graphql?query=" + encodeURIComponent("{ user(id: 1) { shout } }")))
@@ -77,6 +77,19 @@ const outcome = {
   graphql: await refused("graphql")
 }
 console.log(JSON.stringify(outcome))
+`
+
+/** Functions that a library of types can export. The compiler has to write their types with names that the package exports. */
+const helpers = `import * as Gql from "@nkootstra/effect-graphql"
+import { Schema } from "effect"
+
+type Members = ReadonlyArray<Gql.ObjectType<never, unknown>>
+type Fields<A> = Readonly<Record<string, Gql.Field<A, unknown>>>
+
+export const withTypes = <const T extends Members>(types: T) => Gql.schema({ query: {}, types })
+export const withRoots = <F extends Fields<unknown>, S extends Readonly<Record<string, Gql.SubscriptionField<unknown>>>>(query: F, subscription: S) => Gql.schema({ query, subscription })
+export const entity = <A, F extends Fields<A>, const Name extends string>(name: Name, domain: Schema.Schema<A>, fields: F) => Gql.object(name, domain, fields)
+export const anyOf = <const Name extends string, const M extends Members>(name: Name, members: M) => Gql.union(name, members)
 `
 
 const expected = {
@@ -132,11 +145,13 @@ export const checkConsumer = (tarball: string, versions: ConsumerVersions): void
         types: [],
         strict: true,
         exactOptionalPropertyTypes: true,
+        declaration: true,
         outDir: "out"
       },
-      files: ["main.ts", "readme.ts"]
+      files: ["main.ts", "helpers.ts", "readme.ts"]
     }))
     writeFileSync(join(directory, "main.ts"), program)
+    writeFileSync(join(directory, "helpers.ts"), helpers)
     writeFileSync(join(directory, "readme.ts"), example.program)
 
     run("npm", ["install", "--engine-strict", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"])
