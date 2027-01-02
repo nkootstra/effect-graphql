@@ -26,8 +26,9 @@
     "check:native-effect": "node scripts/check-native-effect.ts",
     "check:changeset": "node scripts/check-changeset.ts",
     "check:coverage": "node scripts/check-coverage.ts",
+    "check:docs": "pnpm run build && node scripts/check-docs.ts",
     "check:package": "node scripts/check-package.ts",
-    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run check:native-effect && pnpm run check:coverage && pnpm run check:package",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run check:native-effect && pnpm run check:coverage && pnpm run check:docs && pnpm run check:package",
     "pr:create": "node scripts/pr-create.ts"
   },
   "devDependencies": {

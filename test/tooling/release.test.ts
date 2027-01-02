@@ -145,6 +145,7 @@ describe("the publish workflow", () => {
       "pnpm run test",
       "pnpm run check:native-effect",
       "pnpm run check:coverage",
+      "pnpm run check:docs",
       `pnpm run check:package pack --out "$RUNNER_TEMP/release"`,
       `pnpm run check:package consume --from "$RUNNER_TEMP/release"`,
       `pnpm run check:package example --from "$RUNNER_TEMP/release"`

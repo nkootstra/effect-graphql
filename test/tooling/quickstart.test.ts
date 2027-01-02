@@ -12,7 +12,10 @@ ${fenced("sh", "npm install compiler\n")}
 ${fenced("json", "{ \"strict\": true }\n")}
 ## Run a query
 
-${fenced("ts", "const api = 1\n\nconst program = 2\n\nconst users = 3\n\nconst result = 4\nconsole.log(result)\n")}
+${fenced("ts", "// schema.ts\nexport const api = 1\n")}
+And this:
+
+${fenced("ts", "// main.ts\nconsole.log(4)\n")}
 This prints:
 
 ${fenced("json", "4\n")}
@@ -23,7 +26,7 @@ ${fenced("json", "4\n")}
 ${fenced("sh", "npm install platform\n")}
 Add this:
 
-${fenced("ts", "const server = [api, users]\n")}
+${fenced("ts", "// server.ts\nconst server = api\n")}
 Send this:
 
 ${fenced("sh", "curl http://127.0.0.1:4000/graphql\n")}
@@ -32,26 +35,28 @@ ${fenced("json", "{}\n")}
 `
 
 describe("the first program and the first server of the README", () => {
-  it("is the first example without its program, and with the server", () => {
+  it("has the files, the commands and the answers", () => {
     expect(readQuickstart(readme)).toEqual({
       tsconfig: "{ \"strict\": true }\n",
       install: "npm install library\nnpm install compiler\nnpm install platform\n",
-      main: "const api = 1\n\nconst program = 2\n\nconst users = 3\n\nconst result = 4\nconsole.log(result)\n",
+      schema: "// schema.ts\nexport const api = 1\n",
+      main: "// main.ts\nconsole.log(4)\n",
       output: "4\n",
-      program: "const api = 1\n\nconst users = 3\n\nconst server = [api, users]\n",
+      server: "// server.ts\nconst server = api\n",
       request: "curl http://127.0.0.1:4000/graphql\n",
       response: "{}\n"
     })
   })
 
   it("can be read from the README of the library", () => {
-    const { install, main, output, program, request, response } = readQuickstart(readFileSync(join(repositoryRoot, "packages/graphql/README.md"), "utf8"))
+    const { install, main, output, request, response, schema, server } = readQuickstart(readFileSync(join(repositoryRoot, "packages/graphql/README.md"), "utf8"))
 
     expect(install).toMatch(/^npm install --save-exact @nkootstra\/effect-graphql@beta .*\nnpm install --save-dev typescript @types\/node\nnpm install --save-exact @effect\/platform-node.*\n$/)
+    expect(schema).toContain("export const api")
     expect(main).toContain("Effect.runPromise")
     expect(output).toBe(response)
-    expect(program).toContain("NodeRuntime.runMain")
-    expect(program).not.toContain("Effect.runPromise")
+    expect(server).toContain("NodeRuntime.runMain")
+    expect(server).not.toContain("Effect.runPromise")
     expect(request).toMatch(/^curl http:\/\/127\.0\.0\.1:4000\/graphql /)
     expect(JSON.parse(response)).toEqual({ data: { user: { name: "Ada" } } })
   })
@@ -59,7 +64,9 @@ describe("the first program and the first server of the README", () => {
   it.each([
     ["the section about HTTP", "## Serve it over HTTP\n", "The README has no text from"],
     ["a response", "```json\n{}", "The README has no block of json"],
-    ["the program of the first example", "const program =", "The README has no text from"]
+    ["the schema", "// schema.ts\n", "The README has no schema.ts"],
+    ["the program of the first example", "// main.ts\n", "The README has no main.ts"],
+    ["the server", "// server.ts\n", "The README has no server.ts"]
   ])("cannot be read without %s", (_, text, problem) => {
     expect(() => readQuickstart(readme.replace(text, ""))).toThrow(problem)
   })

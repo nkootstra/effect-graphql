@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process"
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
+import { readBlocks } from "../docs/blocks.ts"
+import { printsText } from "../docs/check.ts"
 
 export interface ConsumerVersions {
   readonly effect: string
@@ -107,12 +109,15 @@ const expected = {
 }
 
 /** The first program in the README of the archive, and the output that the README promises. */
-const readmeExample = (tarball: string): { readonly program: string; readonly output: string } => {
+const readmeExample = (tarball: string): { readonly schema: string; readonly program: string; readonly output: string } => {
   const { status, stdout, stderr } = spawnSync("tar", ["-xzOf", tarball, "package/README.md"], { encoding: "utf8" })
   if (status !== 0) throw new Error(`The README cannot be read from ${tarball}\n${stderr}`)
-  const [, source, output] = /```ts\n(.*?)```\n\nThis prints:\n\n```json\n(.*?)```/s.exec(stdout) ?? []
-  if (source === undefined || output === undefined) throw new Error("The README has no program with its output")
-  return { program: source, output }
+  const blocks = readBlocks(stdout)
+  const schema = blocks.find(({ file }) => file === "schema.ts")
+  const main = blocks.find(({ file }) => file === "main.ts")
+  const output = blocks.find(({ introduction, previous }) => previous !== undefined && previous === main && introduction === printsText)
+  if (schema === undefined || main === undefined || output === undefined) throw new Error("The README has no program with its output")
+  return { schema: schema.text, program: main.text, output: output.text }
 }
 
 /**
@@ -146,12 +151,14 @@ export const checkConsumer = (tarball: string, versions: ConsumerVersions): void
         strict: true,
         exactOptionalPropertyTypes: true,
         declaration: true,
+        rewriteRelativeImportExtensions: true,
         outDir: "out"
       },
-      files: ["main.ts", "helpers.ts", "readme.ts"]
+      files: ["main.ts", "helpers.ts", "schema.ts", "readme.ts"]
     }))
     writeFileSync(join(directory, "main.ts"), program)
     writeFileSync(join(directory, "helpers.ts"), helpers)
+    writeFileSync(join(directory, "schema.ts"), example.schema)
     writeFileSync(join(directory, "readme.ts"), example.program)
 
     run("npm", ["install", "--engine-strict", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"])

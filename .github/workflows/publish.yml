@@ -40,6 +40,7 @@ jobs:
       - run: pnpm run test
       - run: pnpm run check:native-effect
       - run: pnpm run check:coverage
+      - run: pnpm run check:docs
       - run: pnpm run check:package pack --out "$RUNNER_TEMP/release"
       - run: pnpm run check:package consume --from "$RUNNER_TEMP/release"
       - run: pnpm run check:package example --from "$RUNNER_TEMP/release"

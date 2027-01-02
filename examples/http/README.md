@@ -104,7 +104,7 @@ curl -N http://127.0.0.1:4000/graphql \
 
 Rename Ada from another terminal, as above. The first one prints a line with only a colon at the start and every 15 seconds, and now also these events:
 
-```
+```text
 event: next
 data: {"data":{"userRenamed":{"name":"Ada L"}}}
 
