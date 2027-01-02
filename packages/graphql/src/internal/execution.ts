@@ -14,7 +14,7 @@ import { deliver, divideFields, type InitialResult, type ItemsResult, type Later
 import { stoppedByTime } from "./lifetime.ts"
 import type { Check, Location, Operation, Selection } from "./operation.ts"
 import { absentIn, argumentsOf, emptyRecord } from "./record.ts"
-import { type FieldPlan, resolvedField, rootNames } from "./registry.ts"
+import { type FieldPlan, type NamedPlan, resolvedField, rootNames } from "./registry.ts"
 import { encodedAtOnce, leafPlaceOf } from "./scalars.ts"
 import { type Group, type ItemPlace, scanGroup } from "./scan.ts"
 import { observeOperation, type Outcome } from "./telemetry.ts"
@@ -566,8 +566,23 @@ const run = Effect.fnUntraced(function*<R>(
       return catchNull(field.output, completion, position)
     }
 
-    const afterCheck = <A>(check: Check, position: Position, next: () => Effect.Effect<A, Propagated, R>): Effect.Effect<A, Propagated, R> =>
-      Effect.matchEffect(check, { onFailure: ({ location, message }) => fail(position, message, [location]), onSuccess: next })
+    const passes = (check: Check, position: Position) => Effect.catch(check, ({ location, message }) => fail(position, message, [location]))
+
+    const completeField = (type: NamedPlan<R> | undefined, typeName: string, parent: unknown, position: Position, selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
+      if (selection.field === "__typename") return Effect.succeed(typeName)
+      const field = type?.kind === "Object" ? resolvedField(type, selection.field) : undefined
+      if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
+      return executeField(field, parent, { path: [...position.path, selection.responseKey], selection, parent: typeName })
+    }
+
+    // Outside `completeFields`, because a function in there that uses the selection makes each field take memory for it, also without a check.
+    const completeChecked = (check: Check, type: NamedPlan<R> | undefined, typeName: string, parent: unknown, position: Position, selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
+      const output = type?.kind === "Object" ? resolvedField(type, selection.field)?.output : undefined
+      const fieldPosition = { path: [...position.path, selection.responseKey], selection, parent: typeName }
+      const checked = Effect.flatMap(passes(check, fieldPosition), () => completeField(type, typeName, parent, position, selection))
+      // `__typename` has no declaration, and may not be null.
+      return output === undefined ? checked : catchNull(output, checked, fieldPosition)
+    }
 
     /** Runs these fields of an object, and gives an object with only them. */
     const completeFields = (
@@ -578,21 +593,9 @@ const run = Effect.fnUntraced(function*<R>(
       isSerial = false
     ): Effect.Effect<ResponseMap, Propagated, R> => {
       const type = types.get(typeName)
-      const completeField = (selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
-        if (selection.field === "__typename") return Effect.succeed(typeName)
-        const field = type?.kind === "Object" ? resolvedField(type, selection.field) : undefined
-        if (field === undefined) return Effect.die(new Error(`${typeName} has no field ${selection.field}`))
-        return executeField(field, parent, { path: [...position.path, selection.responseKey], selection, parent: typeName })
-      }
-      const complete = (selection: Selection): Effect.Effect<ResponseValue, Propagated, R> => {
-        const { check } = selection
-        if (check === undefined) return completeField(selection)
-        const output = type?.kind === "Object" ? resolvedField(type, selection.field)?.output : undefined
-        const fieldPosition = { path: [...position.path, selection.responseKey], selection, parent: typeName }
-        const checked = afterCheck(check, fieldPosition, () => completeField(selection))
-        // `__typename` has no declaration, and may not be null.
-        return output === undefined ? checked : catchNull(output, checked, fieldPosition)
-      }
+      const complete = (selection: Selection) =>
+        selection.check === undefined ? completeField(type, typeName, parent, position, selection)
+          : completeChecked(selection.check, type, typeName, parent, position, selection)
       // Only fields that run at the same time get a fiber each from `Effect.forEach`.
       return Effect.map(isSerial ? Effect.forEach(selected, (selection) => inOwnFiber(complete(selection)))
         : Effect.forEach(selected, complete, { concurrency: "unbounded" }), (values) => objectOf(selected, values))
@@ -618,7 +621,7 @@ const run = Effect.fnUntraced(function*<R>(
       const work = Effect.flatMap(select(typeName, position), (selected) => {
         const guard = selected[0]?.guard
         return guard === undefined ? completeSelected(typeName, parent, position, selected, isSerial)
-          : afterCheck(guard, position, () => completeSelected(typeName, parent, position, selected.slice(1), isSerial))
+          : Effect.andThen(passes(guard, position), completeSelected(typeName, parent, position, selected.slice(1), isSerial))
       })
       return position.selection.using?.(typeName, work) ?? work
     }

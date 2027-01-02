@@ -302,7 +302,7 @@ const planSelections = <R>(
       },
       ...(place?.part && { later: place.part }),
       ...(streamed && { stream: streamed }),
-      ...(bindCheck === undefined ? {} : { check: bindCheck(values, budget) }),
+      ...(bindCheck && { check: bindCheck(values, budget) }),
       ...(bindArguments === undefined ? {} : { args: bindArguments(values, budget) }),
       ...(bindChildren === undefined ? {} : { most, ...bindChildren(values, budget) })
     })

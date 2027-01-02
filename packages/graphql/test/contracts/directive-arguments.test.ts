@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Deferred, Effect, Fiber, Logger, Result, Schema, SchemaGetter, Stream } from "effect"
 import * as Gql from "../../src/index.ts"
 import { definition } from "../../src/internal/definition.ts"
+import { executeIncrementally } from "../../src/internal/incremental-execution.ts"
 import { parseDocument } from "../../src/internal/language/parser.ts"
 import { planOperation } from "../../src/internal/plan.ts"
 
@@ -232,6 +233,52 @@ describe("a null from a variable in a directive of the application", () => {
         expect(yield* Gql.execute(compiled, { operation, variables: { x: 3 } })).toEqual({ data: { item: { id: 1, maybe: 1 } } })
         expect((yield* Gql.execute(compiled, { operation, variables: { x: null } })).data).toBeNull()
       }
+    }))
+})
+
+describe("the fields below a directive of the application with a variable", () => {
+  const Needs = Gql.directive("needs", { args: { n: Gql.withDefault(Gql.nonNull(Gql.Int), 1) }, locations: everywhere })
+
+  it.effect("still run one after another in a mutation", () =>
+    Effect.gen(function*() {
+      const events: Array<string> = []
+      const write = (name: string) => Gql.field({ output: Gql.Int, resolve: () => Effect.gen(function*() {
+        events.push(`${name} starts`)
+        yield* Effect.yieldNow
+        events.push(`${name} ends`)
+        return 1
+      }) })
+      const compiled = yield* Gql.compile(Gql.schema({ query: { a: write("a") }, mutation: { a: write("a"), b: write("b") }, directives: [Needs] }))
+      expect(yield* Gql.execute(compiled, { document: "mutation ($x: Int = 1) @needs(n: $x) { a b }" })).toEqual({ data: { a: 1, b: 1 } })
+      expect(events).toEqual(["a starts", "a ends", "b starts", "b ends"])
+    }))
+
+  const runInParts = Effect.fnUntraced(function*(document: string, x: number | null) {
+    const compiled = yield* Gql.compile(Gql.schema({
+      query: {
+        a: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(1) }),
+        b: Gql.field({ output: Gql.Int, resolve: () => Effect.succeed(2) }),
+        fails: Gql.field({ output: Gql.nonNull(Gql.Int), errors: () => ({ message: "It failed" }), resolve: () => Effect.fail("broken") })
+      },
+      directives: [Needs, Gql.defer]
+    }))
+    return yield* Stream.runCollect(executeIncrementally(compiled, { document, variables: { x } }))
+  })
+
+  it.effect("still come later when they have @defer", () =>
+    Effect.gen(function*() {
+      expect(yield* runInParts("query ($x: Int = 1) @needs(n: $x) { a ... @defer { b } }", 1)).toEqual([
+        { data: { a: 1 }, pending: [{ id: "0", path: [] }], hasNext: true },
+        { incremental: [{ id: "0", data: { b: 2 } }], completed: [{ id: "0" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("leave their error out of a part that fails as a whole for another reason", () =>
+    Effect.gen(function*() {
+      const results = yield* runInParts("query ($x: Int = 1) { a ... @defer { b @needs(n: $x) fails } }", null)
+      expect(results.slice(1)).toEqual([
+        { completed: [{ id: "0", errors: [{ message: "It failed", path: ["fails"], locations: [{ line: 1, column: 54 }] }] }], hasNext: false }
+      ])
     }))
 })
 
