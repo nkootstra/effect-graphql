@@ -91,6 +91,36 @@ describe("generated cases with parts", () => {
     for (const [id] of divided) expect(library.outcomes[id]).toMatchObject({ phase: "execute" })
   })
 
+  /** The responses that the library gives in parts, when it is asked for those. */
+  const dividedByLibrary = () =>
+    generated.flatMap((input) => {
+      const [divided, complete] = [library.outcomes[input.id]?.divided, outcomes[input.id]?.complete]
+      return divided === undefined || complete === undefined ? [] : [{ input, divided, complete }]
+    })
+
+  it("follow the protocol and give what is possible with the library, when it may send parts", () => {
+    const all = dividedByLibrary()
+    expect(all.filter(({ divided }) => divided.payloads !== undefined).length).toBeGreaterThan(150)
+    const found = all.flatMap(({ complete, divided, input: { document, id, variables } }) => {
+      const problems = responseProblems(id, divided, complete)
+      return problems.length === 0 ? [] : [{ id, document, variables, problems }]
+    })
+    expect(found).toEqual([])
+  })
+
+  it("are divided by the library as by GraphQL.js, when both act on the same directives", () => {
+    const comparable = dividedByLibrary().filter(({ divided }) => !divided.isMixed)
+    expect(comparable.length).toBeGreaterThan(150)
+    const reference = runReference(comparable.map(({ divided: { acted }, input }) => ({ ...input, acted }))).outcomes
+    const found = comparable.flatMap(({ divided, input: { document, id, variables } }) => {
+      const [ours, theirs] = [divided.payloads, reference[id]?.payloads]
+      if (ours === undefined && theirs === undefined) return []
+      const problems = ours === undefined || theirs === undefined ? ["only one of them gives parts"] : partDifferences(mergePayloads(id, ours).merged, mergePayloads(id, theirs).merged)
+      return problems.length === 0 ? [] : [{ id, document, variables, acted: divided.acted, problems }]
+    })
+    expect(found).toEqual([])
+  })
+
   it("run with the directives of the library only when their declaration is the one of the proposal", () => {
     const { outcomes: found } = runNative(["on FRAGMENT_SPREAD | INLINE_FRAGMENT", "on INLINE_FRAGMENT"].map((places) => ({
       id: places,

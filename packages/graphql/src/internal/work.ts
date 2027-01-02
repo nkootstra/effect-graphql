@@ -19,6 +19,10 @@ export const workOfLeaf = (json: unknown): number =>
 export const workOfError = ({ code = "", message }: PublicError, path: ReadonlyArray<string | number>, places: number): number =>
   path.reduce<number>((sum, part) => sum + (typeof part === "string" ? workOfField(part) : 1), 1 + workOfText(message) + workOfText(code) + places)
 
+/** The work of a part that comes later: saying where it will come with its label, and that it is complete. */
+export const workOfPart = (label: string | undefined, path: ReadonlyArray<string | number>): number =>
+  workOfError({ message: label ?? "" }, path, 1)
+
 /** Larger numbers are not exact. No limit is larger, and a sum of these stays finite. */
 const most = Number.MAX_SAFE_INTEGER
 const atMost = (work: number): number => Math.min(work, most)

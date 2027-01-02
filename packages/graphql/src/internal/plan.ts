@@ -1,12 +1,13 @@
 import { Array as Arr, Effect, identity } from "effect"
 import { Bound, decodeArgument, decodeVariable, type InputBudget, describeProblem, type InputContext, trusted, Written } from "./coercion.ts"
 import type { InputDefinition } from "./definition.ts"
-import { fieldsOf, type Fragments } from "./fragments.ts"
+import { type Budget, fieldsOf, type Fragments } from "./fragments.ts"
 import { findActive, hasIncremental, isIncremental } from "./incremental.ts"
 import type { ArgumentNode, DirectiveNode, FieldNode, FragmentNode, NameNode, OperationNode, SelectionNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
 import type { Problem } from "./language/source.ts"
 import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
 import type { ArgumentProblem, Check, Location, Operation, SelectedProperties, SelectedProperty, Selection } from "./operation.ts"
+import { divide } from "./parts.ts"
 import { recordOf } from "./record.ts"
 import { type FieldPlan, isComposite, namedType, type ObjectPlan, type Registry, resolvedField, rootNames, type SchemaPlan } from "./registry.ts"
 import { leafPlaceOf, sizeOf, sizeOfName, sizeOfText } from "./scalars.ts"
@@ -21,6 +22,9 @@ interface VariablePlan {
   readonly defaultValue?: ValueNode
 }
 
+/** Learns for a place of `@defer` in the document whether it is ignored for an object. */
+export type OnDecided = (offset: number, isIgnored: boolean) => void
+
 /** An operation that is valid for its schema and waits for its variables. */
 export interface OperationPlan extends Pick<Operation, "type"> {
   readonly name: string | undefined
@@ -29,6 +33,8 @@ export interface OperationPlan extends Pick<Operation, "type"> {
   readonly locate: (offset: number) => Location
   /** Puts the variables in the arguments. */
   readonly bind: (values: VariableValues, budget: InputBudget) => ReadonlyArray<Selection>
+  /** Does the same with the parts of `@defer`, or gives nothing when the operation has none. Parts may take `reading` more selections to plan. */
+  readonly bindParts: (values: VariableValues, budget: InputBudget, reading: number, onDecided?: OnDecided) => ReadonlyArray<Selection> | undefined
   /** Where the operation starts in the document. */
   readonly offset: number
   /** Estimates the work of the operation with these variables, if each list has as many items as the schema expects. */
@@ -53,8 +59,8 @@ export const planOperation = <R>(
   const planCheck = makeChecks(variables, directives, types, locate)
   const share = makeShared()
   const sizes = makeSizes(fragments)
-  const plan = (values: VariableValues) =>
-    root?.kind === "Object" ? planSelections([operation.selectionSet], { operation, fragments, types, locate, planArguments, planCheck, share, sizes, values }, root).bind : () => []
+  const plan = (values: VariableValues, parts?: PartsContext) =>
+    root?.kind === "Object" ? planSelections([operation.selectionSet], { operation, fragments, types, locate, planArguments, planCheck, share: parts === undefined ? share : makeShared(), sizes, values, parts }, root).bind : () => []
   // The fields of most operations do not depend on their variables, so these are collected once.
   const isFixed = ![operation, ...fragments.values()].some(({ selectionSet }) => hasCondition(selectionSet))
   const fixed = isFixed ? plan(noVariables) : undefined
@@ -63,11 +69,14 @@ export const planOperation = <R>(
     if (root?.kind !== "Object" || (isFixed && estimated !== undefined)) return estimated ?? 0
     return estimated = estimateWork(operation.selectionSet, root, { fragments, listSize, types, reads: (selection) => isRead(selection, values, () => {}) })
   }
-  const canPostpone = operation.type === "subscription" && [operation, ...fragments.values()].some(({ selectionSet }) => hasIncremental(selectionSet))
+  const canDivide = () => [operation, ...fragments.values()].some(({ selectionSet }) => hasIncremental(selectionSet))
+  const canPostpone = operation.type === "subscription" && canDivide()
   const findPostponed = (values: VariableValues) =>
     canPostpone ? findActive(operation.selectionSet, fragments, (selection) => isRead(selection, values, () => {}), (name) => values.get(name)?.decoded) : undefined
+  const bindParts: OperationPlan["bindParts"] = (values, budget, reading, onDecided) =>
+    canDivide() ? plan(values, { budget: { left: reading }, onDecided })(values, budget) : undefined
   const { offset, type } = operation
-  return { name: operation.name?.text, type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget), offset, estimate, findPostponed }
+  return { name: operation.name?.text, type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget), bindParts, offset, estimate, findPostponed }
 }
 
 /** Whether a variable decides about a selection or one below it. */
@@ -78,7 +87,7 @@ const hasCondition = ({ selections }: SelectionSetNode): boolean =>
   )
 
 interface Condition {
-  readonly name: "skip" | "include"
+  readonly name: "skip" | "include" | "defer"
   readonly value: ValueNode
 }
 
@@ -138,6 +147,13 @@ interface PlanContext<R> {
   readonly sizes: SizeOf
   /** For the conditions. These are the only variables that decide what a plan has. */
   readonly values: VariableValues
+  /** Present when `@defer` is not ignored. */
+  readonly parts: PartsContext | undefined
+}
+
+interface PartsContext {
+  readonly budget: Budget
+  readonly onDecided: OnDecided | undefined
 }
 
 /** Remembers what `make` returns for each name. */
@@ -184,7 +200,7 @@ const planSelections = <R>(
   /** Counts what this keeps, when it belongs to a request and not to the operation. */
   count?: (size: number) => void
 ): Planned => {
-  const { fragments, locate, operation, planArguments, planCheck, share, sizes, types, values: conditionValues } = context
+  const { fragments, locate, operation, planArguments, planCheck, parts, share, sizes, types, values: conditionValues } = context
   let refused: Condition | undefined
   let visited = 0
   /** What has directives that are about the whole object: the operation, and the fragments that apply to it. */
@@ -200,14 +216,30 @@ const planSelections = <R>(
         refused ??= condition
       })
       if (!reads || selection.kind === "Field") return reads
-      const parts = [selection, ...selection.kind === "FragmentSpread" ? Arr.fromNullishOr(fragments.get(selection.name)) : []]
-      if (parts.every((part) => !("typeCondition" in part) || within(part.typeCondition) !== undefined)) for (const part of parts) around.add(part)
+      const nodes = [selection, ...selection.kind === "FragmentSpread" ? Arr.fromNullishOr(fragments.get(selection.name)) : []]
+      if (nodes.every((part) => !("typeCondition" in part) || within(part.typeCondition) !== undefined)) for (const part of nodes) around.add(part)
       return reads
     })
     return groupBy(fields.map(({ node }) => node), responseKeyOf)
   }
   const groups = readGroups()
   const read = visited
+  const later = parts && divide(selectionSets, {
+    fragments,
+    applies: (condition) => within(condition) !== undefined,
+    reads: (selection) => isRead(selection, conditionValues, () => {}),
+    isActive: ({ arguments: args, name }) => {
+      if (name !== "defer") return false
+      const value = args.find((argument) => argument.name === "if")?.value
+      const decides = value?.kind === "Variable" ? conditionValues.get(value.name)?.decoded : value?.kind === "Boolean" ? value.value : true
+      if (decides === null && value !== undefined) refused ??= { name, value }
+      // A variable without a value leaves the argument out, which is then true.
+      return decides !== false
+    },
+    budget: parts.budget,
+    // A directive that refuses the object does something, also when nothing comes later.
+    onDecided: parts.onDecided && (({ offset }, isIgnored) => parts.onDecided?.(offset, isIgnored && refused === undefined))
+  })
   if (refused !== undefined) {
     const { name, value } = refused
     const none: Selection = { responseKey: "", field: "", guard: Effect.fail({ message: `The argument "if" of "@${name}" may not be null`, location: locate(value.offset) }) }
@@ -229,6 +261,7 @@ const planSelections = <R>(
     hasChecks ||= bindCheck !== undefined
     let located: ReadonlyArray<Location> | undefined
     const locations = () => located ??= offsetsOf(responseKey).map(locate)
+    const part = later?.get(responseKey)
 
     const named = namedType(declaration?.output)
     const children = group.flatMap(({ selectionSet }) => selectionSet === undefined ? [] : [selectionSet])
@@ -252,6 +285,7 @@ const planSelections = <R>(
       get locations() {
         return locations()
       },
+      ...(part === undefined ? {} : { later: part }),
       ...(bindCheck === undefined ? {} : { check: bindCheck(values, budget) }),
       ...(bindArguments === undefined ? {} : { args: bindArguments(values, budget) }),
       ...(bindChildren === undefined ? {} : { most, ...bindChildren(values, budget) })
@@ -261,7 +295,7 @@ const planSelections = <R>(
   return {
     bind: bindGuard === undefined ? bindFields : (values, budget) => [{ responseKey: "", field: "", guard: bindGuard(values, budget) }, ...bindFields(values, budget)],
     read,
-    properties: count === undefined && !hasChecks ? propertiesOf(parent, groups) : undefined
+    properties: count === undefined && !hasChecks && (later === undefined || later.size === 0) ? propertiesOf(parent, groups) : undefined
   }
 }
 

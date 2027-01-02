@@ -70,9 +70,19 @@ export interface Outcome {
   readonly origins?: ReadonlyArray<ReadonlyArray<number>>
   /** Only from the pinned GraphQL.js, for a request that runs and has no expected result. */
   readonly complete?: Complete
+  /** Only from the library, which gives one result unless the caller asks for parts: what it does then, when it acts on a directive. */
+  readonly divided?: Divided
 }
 
-export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete" | "stream" | "payloads"> {
+/** What an engine does that may ignore `@defer` and `@stream`. The response still comes at once when an error leaves nothing for its parts. */
+export interface Divided extends Outcome {
+  /** Where the directives are in the document that it acted on for every object, counted in characters. */
+  readonly acted: ReadonlyArray<number>
+  /** Whether it ignored one of the directives for some objects only, so that no document asks another engine for the same. */
+  readonly isMixed: boolean
+}
+
+export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete" | "stream" | "payloads" | "divided"> {
   readonly stream?: ResponseStream<ExpectedError>
   readonly errors: ReadonlyArray<ExpectedError>
   /** Resolvers in `calls` that an engine may cancel before they start, once for each call. */
@@ -105,6 +115,8 @@ export interface EngineInput {
   readonly document?: string
   readonly variables?: { readonly [key: string]: Json }
   readonly operationName?: string
+  /** The places in the document of the only uses of `@defer` and `@stream` that GraphQL.js may act on, as `Divided` has them. Without this it acts on all. */
+  readonly acted?: ReadonlyArray<number>
   /**
    * A schema coordinate to resolve, instead of a document to run. `data` is then
    * the kind and the names of what it finds, or null. The phase is `parse` for a
