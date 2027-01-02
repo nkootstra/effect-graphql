@@ -20,7 +20,7 @@ export interface Reply {
   readonly body: unknown
 }
 
-interface Sent {
+export interface Sent {
   readonly method?: string
   readonly headers?: Readonly<Record<string, string>>
   /** The path and the parameters of the URL. */

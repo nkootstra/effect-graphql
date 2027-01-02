@@ -64,11 +64,16 @@ These are the numbers behind the budgets, in milliseconds, on an Apple M1 Pro wi
 | Run a prepared operation, 1,000 objects | 9.7 | 7.0 | 7.7 | 8.6 | |
 | Run a prepared operation, 40,000 objects, over the default limits | 318 | 300 | 339 | 405 | |
 | 1,000 objects that need 50 keys | 53 | 32 | 37 | 51 | 4 and 50 |
+| 100 objects, each with a `@defer` | 416 | 7.1 | 45 | 184 | 4 and 50 |
+| 1,000 objects with `@stream`, of which 10 come first | 7.4 | 1.7 | 9.5 | 139 | |
 | 100 fields that wait 20 ms, 16 at a time | 152 | 146 | 157 | 196 | |
 | Interrupt an operation of 1,000 fields, 16 of them running | 18 | 5.4 | 7.1 | 15 | |
 | A request over HTTP, 10 objects | 48 | 0.84 | 1.3 | 2.5 | 1 and 10 |
+| The same request from a client that accepts parts | 5.4 | 1.1 | 4.8 | 78 | 1 and 10 |
 
-After thousands of requests of each kind, no fiber was left and the heap had grown by less than 2 MB. The kinds are requests that succeed, with and without HTTP or with 1,000 fields that have arguments, that are refused, whose resolver fails, and that are interrupted while they wait or during a batch. The heap was about 250 MB at most at the end of a round, before garbage collection. The numbers describe one machine, so do not use them to compare the library with another one.
+The three rows about parts were measured on another day, when the machine was much busier. The other request over HTTP needed 1.2 ms at least then. So a document without `@defer` and `@stream` costs about the same for a client that accepts parts. A test also counts that it starts no more fibers.
+
+After thousands of requests of each kind, no fiber was left and the heap had grown by less than 2 MB. The kinds are requests that succeed, with and without HTTP or with 1,000 fields that have arguments, that are refused, whose resolver fails, that are interrupted while they wait or during a batch, and that have a response in parts, also when the client leaves after the first one. The heap was about 250 MB at most at the end of a round, before garbage collection. The numbers describe one machine, so do not use them to compare the library with another one.
 
 ## Comparing the behavior of two builds
 

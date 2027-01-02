@@ -77,6 +77,7 @@ const sources = { opened: 0, released: 0, pulled: 0 }
 const eventText = "x".repeat(100_000)
 
 const api = Gql.schema({
+  directives: [Gql.defer, Gql.stream],
   subscription: {
     /** Has as many events as a client takes. */
     ticks: Gql.subscription({
@@ -119,6 +120,11 @@ const api = Gql.schema({
 const repeated = (field: string, length: number) => `{ ${Array.from({ length }, (_, index) => `f${index}: ${field}(id: "${index}")`).join(" ")} }`
 const page = "query Page($first: Int!) { posts(first: $first) { id title } }"
 const pageWithAuthors = "query Page($first: Int!) { posts(first: $first) { id title author { id } } }"
+/** One part for each object. */
+const pageWithDefer = "query Page($first: Int!) { posts(first: $first) { id ... @defer { title author { id } } } }"
+const pageWithStream = "query Page($first: Int!) { posts(first: $first) @stream(initialCount: 10) { id title } }"
+/** What a client sends that also takes a response in parts. */
+const acceptsParts = "multipart/mixed;incrementalSpec=v0.2,application/graphql-response+json,application/json;q=0.9"
 /** Three fields for each part, and four in the fragment. */
 const documentOf = (parts: number) => `{ ${Array.from({ length: parts }, (_, index) => `p${index}: posts(first: ${index}) { ...Card author { id } }`).join(" ")} } fragment Card on Post { id title author { id } }`
 
@@ -226,6 +232,29 @@ const program = Effect.gen(function*() {
   const fails = Effect.flatMap(Gql.execute(compiled, { document: "{ broken }" }), ({ errors }) => expect(errors?.length === 1, "the resolver did not fail")).pipe(authors)
   const request = HttpClientRequest.post("/graphql").pipe(HttpClientRequest.bodyJsonUnsafe({ query: pageWithAuthors, variables: { first: 10 } }))
   const overHttp = Effect.flatMap(HttpClient.execute(request), (response) => Effect.andThen(expect(response.status === 200, `status ${response.status}`), response.json))
+  const withParts = HttpClientRequest.setHeader("accept", acceptsParts)
+  const atOnce = Effect.flatMap(HttpClient.execute(withParts(request)), (response) =>
+    Effect.andThen(expect(response.headers["content-type"]?.startsWith("application/graphql-response+json") === true, `a response as ${response.headers["content-type"]}`), response.json))
+  const deferring = yield* Gql.prepare(compiled, { document: pageWithDefer })
+  const streaming = yield* Gql.prepare(compiled, { document: pageWithStream })
+  /** Takes all parts of a response, and checks how many there are, and how many items of a list they bring. */
+  const inParts = (operation: Gql.PreparedOperation, first: number, parts: number, late = 0) => Effect.gen(function*() {
+    let completed = 0
+    let items = 0
+    yield* Stream.runForEach(Gql.executeIncrementally(compiled, { operation, variables: { first } }), (result) => {
+      const ended = "completed" in result ? result.completed ?? [] : []
+      completed += ended.length
+      for (const brought of "incremental" in result ? result.incremental ?? [] : []) if ("items" in brought) items += brought.items.length
+      return expect(!("errors" in result) && ended.every(({ errors }) => errors === undefined), JSON.stringify(result))
+    })
+    yield* expect(completed === parts && items === late, `${completed} of ${parts} parts are complete, with ${items} of ${late} items`)
+  })
+  /** Takes the first part of a response and leaves. The other part never comes. */
+  const leavesEarly = Effect.scoped(Effect.gen(function*() {
+    const response = yield* HttpClient.execute(withParts(HttpClientRequest.post("/graphql").pipe(HttpClientRequest.bodyJsonUnsafe({ query: "{ fast ... @defer { wait } }" }))))
+    yield* expect(response.headers["content-type"]?.startsWith("multipart/mixed") === true, `a response as ${response.headers["content-type"]}`)
+    yield* Stream.runDrain(Stream.take(Stream.filter(Stream.splitLines(Stream.decodeText(response.stream)), (line) => line.includes(`"hasNext":true`)), 1))
+  }))
 
   const refused = Effect.flatMap(
     HttpClient.execute(HttpClientRequest.post("/graphql").pipe(HttpClientRequest.bodyJsonUnsafe({ query: "{ missing }" }))),
@@ -256,9 +285,12 @@ const program = Effect.gen(function*() {
     "run a prepared operation, 1,000 objects": measure(100, authors(run(small, 1_000))),
     "run a prepared operation, 40,000 objects": measure(10, authors(Effect.flatMap(Gql.execute(unlimited, { operation: long, variables: { first: 40_000 } }), succeeds))),
     "1,000 objects that need 50 keys": measure(100, authors(run(joined, 1_000))),
+    "100 objects with a @defer each": measure(100, authors(inParts(deferring, 100, 100))),
+    "1,000 objects with @stream": measure(100, authors(inParts(streaming, 1_000, 1, 990))),
     "100 fields that wait 20 ms": measure(20, authors(run(slow))),
     "interrupt an operation of 1,000 fields, 16 of them running": measure(100, cancel),
-    "a request over HTTP, 10 objects": measure(1_000, overHttp)
+    "a request over HTTP, 10 objects": measure(1_000, overHttp),
+    "the same request from a client that accepts parts": measure(1_000, atOnce)
   })
   const left = yield* inOrder({
     "without HTTP": leftBy(2_000, 10, authors(run(joined, 20))),
@@ -268,10 +300,14 @@ const program = Effect.gen(function*() {
     "a resolver that fails": leftBy(2_000, 10, fails),
     "refused over HTTP": leftBy(2_000, 10, refused),
     "over HTTP": leftBy(2_000, 10, overHttp),
+    "a response in parts": leftBy(2_000, 10, authors(inParts(deferring, 20, 20))),
+    "a response in parts over HTTP, whose client leaves after the first": leftBy(400, 10, leavesEarly),
     // The first round and the five that count are more than 10,000 subscriptions.
     "a subscription that ends after three events": leftBy(2_000, 10, takeThree),
     "a subscription over HTTP, whose client leaves after three events": leftBy(400, 10, overEvents)
   })
+  // `cancel` starts again at zero, so these are of the last one and of the clients that leave after the first part.
+  yield* expect(started === waiters + 2_400 && started === released, `${started} resolvers waited, and ${released} were interrupted`)
   yield* expect(sources.opened > 14_000 && sources.opened === sources.released, `${sources.opened} sources were opened, and ${sources.released} released`)
 
   const quiet = yield* Gql.prepare(compiled, { document: "subscription { quiet }" })
