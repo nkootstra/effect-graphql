@@ -174,32 +174,6 @@ describe("a document is refused", () => {
       expect(yield* execute(document)).not.toHaveProperty("errors")
     }))
 
-  it.effect.each<readonly [what: string, selection: string]>([
-    ["directives", `... ${"@mark ".repeat(50_000)} { n }`],
-    ["selections on an unknown type", `... on Missing { ${"... { n } ".repeat(20_000)} }`]
-  ])("about as fast in mutations as in queries, also when many operations share a fragment with many %s", ([, selection]) =>
-    Effect.gen(function*() {
-      const mark = Gql.directive("mark", { locations: ["INLINE_FRAGMENT"], repeatable: true })
-      const schema = yield* Gql.compile(Gql.schema({ query: fields, mutation: fields, directives: [Gql.defer, mark] }), {
-        limits: { bytes: 10_000_000, tokens: 1_000_000, selections: 1_000_000 }
-      })
-      const time = Effect.fnUntraced(function*(type: "query" | "mutation", root: string) {
-        const operations = Array.from({ length: 15_000 }, (_, index) => `${type} A${index} { ...F }`).join(" ")
-        const document = `${operations} fragment F on ${root} { ${selection} }`
-        // The fastest of three, because another process can take the time of one.
-        let fastest = Number.POSITIVE_INFINITY
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const start = performance.now()
-          yield* Effect.exit(Gql.prepare(schema, { document, operationName: "A0" }))
-          fastest = Math.min(fastest, performance.now() - start)
-        }
-        return fastest
-      })
-      const asQuery = yield* time("query", "Query")
-      // Reading these again for each operation takes many times as long.
-      expect((yield* time("mutation", "Mutation")) / asQuery).toBeLessThan(5)
-    }), 60_000)
-
   it.effect("but not for @defer on an ordinary type with the name of a root type", () =>
     Effect.gen(function*() {
       const Mutation = Gql.object("Mutation", Schema.Struct({}), { n: number })

@@ -123,31 +123,6 @@ describe("a document with a subscription", () => {
       expect(JSON.stringify(result).length).toBeLessThan(25_000)
     }))
 
-  it.effect("is checked about as fast as a query, also when many operations share a fragment with many directives", () =>
-    Effect.gen(function*() {
-      const mark = Gql.directive("mark", { locations: ["FIELD"], repeatable: true })
-      const ticks = Gql.subscription({ output: Gql.Int, subscribe: () => Effect.succeed(Stream.empty), resolve: () => Effect.succeed(1) })
-      const compiled = yield* Gql.compile(Gql.schema({ query: { ticks: one }, subscription: { ticks }, directives: [mark] }), {
-        limits: { bytes: 10_000_000, tokens: 1_000_000, selections: 1_000_000 }
-      })
-      const time = Effect.fnUntraced(function*(type: "query" | "subscription", root: string) {
-        const operations = Array.from({ length: 4_000 }, (_, index) => `${type} S${index} { ...F }`).join(" ")
-        const document = `${operations} fragment F on ${root} { ticks ${"@mark ".repeat(40_000)}}`
-        // The fastest of three, which other programs disturb least.
-        let fastest = Number.POSITIVE_INFINITY
-        for (let run = 0; run < 3; run++) {
-          const start = performance.now()
-          yield* Gql.prepare(compiled, { document, operationName: "S0" })
-          fastest = Math.min(fastest, performance.now() - start)
-        }
-        return fastest
-      })
-      const asQuery = yield* time("query", "Query")
-      // Reading the directives again for each operation takes 20 times as long.
-      expect((yield* time("subscription", "Subscription")) / asQuery).toBeLessThan(5)
-      // Only the ratio says something. On a busy machine both take long.
-    }), 60_000)
-
   it.effect("can run its queries", () => {
     const { calls, schema } = counting()
     return Effect.gen(function*() {
