@@ -22,6 +22,8 @@ export interface Part {
   readonly first?: number
   /** Why it did not arrive. A stream can have given items before that. Absent when all of it arrived. */
   readonly errors?: ReadonlyArray<ErrorPosition>
+  /** Present when it arrived and no fields came with it, because other parts brought all of them. */
+  readonly isEmpty?: true
 }
 
 /** A response when its last payload has arrived. */
@@ -30,6 +32,8 @@ export interface Merged {
   /** The errors of values that are `null` in `data`. Those of a part that did not arrive are with that part. */
   readonly errors: ReadonlyArray<ErrorPosition>
   readonly parts: ReadonlyArray<Part>
+  /** The data of the first payload, before any part. Absent when nothing says what came first. */
+  readonly start?: Json
 }
 
 const text = (value: unknown): string => JSON.stringify(value)
@@ -57,6 +61,8 @@ export const mergePayloads = (id: string, payloads: ReadonlyArray<Json>): { read
   if (first === undefined) problems.push("there are no payloads")
   const errors: Array<ErrorPosition> = []
   const parts = new Map<string, { part: Part; isOpen: boolean }>()
+  /** The parts that fields or items came with. */
+  const brought = new Set<string>()
   /** Reads the errors of an entry, which have the same shape as those of a response. */
   const errorsOf = (entry: { readonly [key: string]: Json }): ReadonlyArray<ErrorPosition> =>
     "errors" in entry ? readResponse(id, { errors: entry["errors"] }).errors : []
@@ -108,6 +114,7 @@ export const mergePayloads = (id: string, payloads: ReadonlyArray<Json>): { read
       onlyHas(entry, ["id", "errors", ..."items" in entry ? ["items"] : ["data", "subPath"]], "incremental")
       const known = openPart(entry.id)
       if (known === undefined) continue
+      brought.add(entry.id)
       errors.push(...errorsOf(entry))
       const { data: fields, items, subPath = [] } = entry
       if (!isPath(subPath)) {
@@ -142,10 +149,11 @@ export const mergePayloads = (id: string, payloads: ReadonlyArray<Json>): { read
       if (known === undefined) continue
       known.isOpen = false
       if ("errors" in notice) known.part = { ...known.part, errors: errorsOf(notice) }
+      else if (known.part.kind === "defer" && !brought.has(notice.id)) known.part = { ...known.part, isEmpty: true }
     }
   }
   for (const [key, { isOpen }] of parts) if (isOpen) problems.push(`nothing has completed ${text(key)}`)
-  return { merged: { data, errors, parts: [...parts.values()].map(({ part }) => part) }, problems }
+  return { merged: { data, errors, parts: [...parts.values()].map(({ part }) => part), start: isObject(first) ? first["data"] ?? null : null }, problems }
 }
 
 /** An error at one place, for a comparison. A fragment that is used with `@defer` and then again can give the same location more than once. */
@@ -248,15 +256,40 @@ export const responseProblems = (id: string, outcome: Outcome, complete: Complet
   return outcomeProblems({ ...outcome, errors }, complete)
 }
 
+/** Where two first results differ. An engine may send more first items of a list, so only those that both have are compared. */
+const startDifferences = (ours: Json, reference: Json, path: Path = []): ReadonlyArray<string> => {
+  if (isList(ours) && isList(reference)) return ours.slice(0, reference.length).flatMap((item, index) => startDifferences(item, reference[index] ?? null, [...path, index]))
+  if (!isObject(ours) || !isObject(reference)) return text(ours) === text(reference) ? [] : [`start: ${text(path)} is ${text(ours)} instead of ${text(reference)}`]
+  return [...new Set([...Object.keys(ours), ...Object.keys(reference)])].flatMap((key) => {
+    const [one, other] = [ours[key], reference[key]]
+    if (one === undefined || other === undefined) return [`start: ${text([...path, key])} comes ${one === undefined ? "later" : "at once"}`]
+    return startDifferences(one, other, [...path, key])
+  })
+}
+
+/** Names a part by what has to be the same in both engines. */
+const describe = ({ errors, kind, label, path }: Part): string => text([kind, path, label ?? null, errors === undefined ? "arrived" : "failed"])
+
 /**
  * Describes how an engine divides a response differently than the reference,
  * when both act on the same directives. Each is right by itself when
- * `incrementalProblems` finds nothing. Three differences are allowed: a stream
+ * `incrementalProblems` finds nothing. Four differences are allowed: a stream
  * that fails may have given any number of items before that, a part that fails
  * may have reported other errors than the first one, and more items of a list
- * may come first. The reference gives exactly as many first items as the
- * document asks for. What is inside items that only one of them has is not
- * compared.
+ * may come first. And when two parts need the same fields, the second one is
+ * only announced if the part around it arrives before the first one does. This
+ * is why an engine may have as many other parts at a place as are empty there.
+ * The reference gives exactly as many first items as the document asks for.
+ * What is inside items that only one of them has is not compared.
+ *
+ * It does not know the document, so it does not see an extra part without
+ * fields that the document does not ask for, or fields that come with the wrong
+ * one of two parts at a place. The contract tests have cases for these.
+ *
+ * One difference that it reports is not a fault of the library. When two parts
+ * share a field with a `@defer` below it, GraphQL.js 17.2.0 gives that one to the
+ * first of these only, and loses it when the first one fails. The proposal
+ * collects the fields below each of them apart.
  */
 export const partDifferences = (ours: Merged, reference: Merged): ReadonlyArray<string> => {
   const failedStreams = ours.parts.filter((part) => part.kind === "stream" && part.errors !== undefined)
@@ -266,10 +299,24 @@ export const partDifferences = (ours: Merged, reference: Merged): ReadonlyArray<
       const lengths = [ours, reference].map(({ data }) => valueAt(data, stream.path)).map((list) => isList(list) ? list.length : 0)
       return !startsWith(path, stream.path) || typeof index !== "number" || index < Math.min(...lengths)
     })
-  const describe = ({ parts }: Merged) =>
-    parts.filter(({ path }) => isShared(path)).map(({ errors, kind, label, path }) => text([kind, path, label ?? null, errors === undefined ? "arrived" : "failed"])).toSorted()
-  const [left, right] = [describe(ours), describe(reference)]
-  if (text(left) !== text(right)) return [`parts: ${left.join(" ")} and ${right.join(" ")}`]
+  const [left = [], right = []] = [ours, reference].map(({ parts }) => parts.filter(({ path }) => isShared(path)).toSorted((one, other) => describe(one).localeCompare(describe(other))))
+  /** Whether the first of these has parts that the other one does not have. At one place it may have as many as are empty there. */
+  const hasOthers = (parts: ReadonlyArray<Part>, others: ReadonlyArray<Part>): boolean => {
+    const rest = others.map(describe)
+    const extra = parts.filter((part) => {
+      const index = rest.indexOf(describe(part))
+      if (index !== -1) rest.splice(index, 1)
+      return index === -1
+    })
+    return extra.some(({ errors, path }) => {
+      const isHere = (part: Part) => text(part.path) === text(path)
+      return errors !== undefined || extra.filter(isHere).length > parts.filter((part) => isHere(part) && part.isEmpty).length
+    })
+  }
+  if (hasOthers(left, right) || hasOthers(right, left)) return [`parts: ${left.map(describe).join(" ")} and ${right.map(describe).join(" ")}`]
+  // A field of a part that comes at once, or the other way around, gives the same in the end. But its error then belongs to another place.
+  const differences = ours.start === undefined || reference.start === undefined ? [] : startDifferences(ours.start, reference.start)
+  if (differences.length > 0) return differences
   return ours.parts.flatMap(({ first = 0, path }) => {
     const { first: least = 0 } = reference.parts.find((part) => part.kind === "stream" && text(part.path) === text(path)) ?? {}
     return first < least ? [`parts: ${text(path)} has ${first} first items instead of ${least}`] : []

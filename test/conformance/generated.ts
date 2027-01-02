@@ -73,7 +73,7 @@ const isAbstract = (type: string) => type === "Node" || type === "Subject"
 type Use = (type: string, isOneOf?: boolean, isInDirective?: boolean, isExact?: boolean) => string | undefined
 
 /** A small generator of numbers from 0 up to 1 (mulberry32). The same seed gives the same cases on every machine. */
-const randomFrom = (seed: number): () => number => {
+export const randomFrom = (seed: number): () => number => {
   let state = seed >>> 0
   return () => {
     state = (state + 0x6d2b79f5) >>> 0

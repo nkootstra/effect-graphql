@@ -65,19 +65,19 @@ const runCase = Effect.fn(function*({ coordinate, document = "", id, operationNa
     onDecided: (offset, isIgnored) => decided.set(offset, (decided.get(offset) ?? new Set()).add(isIgnored))
   }))
   const ranInParts = recorder.take()
-  const acted = [...decided].flatMap(([offset, answers]) => answers.has(true) ? [] : [offset])
-  const isMixed = [...decided.values()].some(({ size }) => size > 1)
+  // It may do this when planning reads too much, which no case does. Otherwise it would have nothing to compare.
+  for (const [offset, answers] of decided) if (answers.has(true)) return yield* Effect.die(new Error(`${id} ignored the @defer at ${offset}`))
+  const acted = [...decided.keys()]
   const [only, ...others] = payloads
-  // When it ignores every directive, it has to do the same as `execute`.
-  if (acted.length === 0 && !isMixed && JSON.stringify([payloads, ranInParts]) !== JSON.stringify([[result], ran])) {
+  // Without a directive to act on, it has to do the same as `execute`.
+  if (acted.length === 0 && JSON.stringify([payloads, ranInParts]) !== JSON.stringify([[result], ran])) {
     return yield* Effect.die(new Error(`${id} gave ${JSON.stringify([result, ran])} at once, but ${JSON.stringify([payloads, ranInParts])} when it may come in parts`))
   }
-  const divided: Divided | undefined = only === undefined || (acted.length === 0 && !isMixed) ? undefined : {
+  const divided: Divided | undefined = only === undefined || acted.length === 0 ? undefined : {
     phase: "execute",
     ...(others.length === 0 && !("hasNext" in only) ? readResponse(id, only) : { errors: [], payloads: payloads as unknown as ReadonlyArray<Json> }),
     ...ranInParts,
-    acted,
-    isMixed
+    acted
   }
   if (Result.isFailure(prepared)) {
     const { errors: refused, message, phase } = prepared.failure

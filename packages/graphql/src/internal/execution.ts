@@ -303,6 +303,22 @@ export const executeInParts = <R>(schema: CompiledSchema<R>, operation: Operatio
   observeOperation({ name: options.name, type: operation.type }, Effect.scopedWith((scope) =>
     Effect.map(run(schema, operation, options, scope, parts), ([outcome]) => [outcome, undefined] as const)))
 
+/** What an operation in parts remembers while it completes values. */
+const makeKept = () => ({
+  /** The objects that have more fields in a later part. One of them can still be lost, when a null replaces a value around it. */
+  unfinished: [] as Array<LaterObject>,
+  /** Where a null stops a failure, also when another failure interrupts it before that. An error at or below one of these is not why a part fails. */
+  nulls: [] as Array<Position["path"]>
+})
+type Kept = ReturnType<typeof makeKept>
+
+const undoneBy = (type: Operation["type"]) => type === "mutation" ? ". What it wrote before that is not undone" : ""
+const tooMuch = (type: Operation["type"], work: number) => `The operation was stopped, because it needs more work than the limit of ${work}${undoneBy(type)}`
+
+const outcomeOf = (data: ResponseMap | null, errors: ReadonlyArray<ResponseError>, stopped: string | undefined): readonly [Outcome, ExecutionResult] =>
+  stopped !== undefined ? ["stopped", { errors: [...errors, { message: stopped }], data: null }]
+    : errors.length === 0 ? ["success", { data }] : [data === null ? "failed" : "partial", { errors, data }]
+
 const run = Effect.fnUntraced(function*<R>(
   schema: CompiledSchema<R>,
   operation: Operation,
@@ -362,16 +378,12 @@ const run = Effect.fnUntraced(function*<R>(
   }
 
   /** Completes values into one result, and records its errors. All that is outside of this belongs to the request, also the work that the errors count for. */
-  const makeCompletion = () => {
+  const makeCompletion = (kept: Kept | undefined) => {
     const errors: Array<ResponseError> = []
-    /** The objects that have more fields in a later part. One of them can still be lost, when a null replaces a value around it. */
-    const unfinished: Array<LaterObject> = []
-    /** Where a null stops a failure, also when another failure interrupts it before that. An error at or below one of these is not why a part fails. */
-    const nulls: Array<Position["path"]> = []
-    const catchInPart = (type: OutputDefinition<R>, completion: Effect.Effect<ResponseValue, Propagated, R>, position: Position) =>
-      catchAtNullable(type, type.kind === "NonNull" ? completion : Effect.onError(completion, () => Effect.sync(() => nulls.push(position.path))))
-    // Chosen once, so that other operations do not remember this.
-    const catchNull: typeof catchInPart = parts === undefined ? catchAtNullable : catchInPart
+    // Every request comes here, so one without parts does not make the functions that only parts need.
+    const catchNull = kept === undefined ? catchAtNullable
+      : (type: OutputDefinition<R>, completion: Effect.Effect<ResponseValue, Propagated, R>, position: Position) =>
+        catchAtNullable(type, type.kind === "NonNull" ? completion : Effect.onError(completion, () => Effect.sync(() => kept.nulls.push(position.path))))
 
     const record = ({ path, selection }: Position, places?: ReadonlyArray<Location>) => (error: PublicError) => {
       const locations = places ?? selection.locations
@@ -537,17 +549,15 @@ const run = Effect.fnUntraced(function*<R>(
     }
 
     /** Leaves out the fields that come later, and remembers the object for them. */
-    const completeFirst: typeof completeFields = (typeName, parent, position, selected, isSerial) => {
+    const completeSelected: typeof completeFields = kept === undefined ? completeFields : (typeName, parent, position, selected, isSerial) => {
       const { later, now } = divideFields(selected)
       const completion = completeFields(typeName, parent, position, now, isSerial)
-      if (later.size === 0) return completion
+      if (later.length === 0) return completion
       return Effect.map(completion, (object) => {
-        unfinished.push({ typeName, value: parent, path: position.path, later })
+        kept.unfinished.push({ typeName, value: parent, path: position.path, later })
         return object
       })
     }
-    // Chosen once, so that other operations do not look at each object for it.
-    const completeSelected = parts === undefined ? completeFields : completeFirst
 
     const executeSelections = (
       typeName: string,
@@ -563,7 +573,7 @@ const run = Effect.fnUntraced(function*<R>(
       return position.selection.using?.(typeName, work) ?? work
     }
 
-    return { completeFields, errors, executeSelections, nulls, unfinished }
+    return { completeFields, errors, executeSelections }
   }
 
   // The fibers of nested values start inside each other, so none of them runs long enough for Effect to let others go first.
@@ -625,23 +635,21 @@ const run = Effect.fnUntraced(function*<R>(
       return selected
     })
 
-  const { errors, executeSelections, unfinished } = makeCompletion()
+  const keptFirst = parts && makeKept()
+  const { errors, executeSelections } = makeCompletion(keptFirst)
   const first = catchPropagated(executeSelections(
     rootNames[operation.type],
     operation.event,
     { path: [], parent: "", selection: { responseKey: "", field: "", selections: () => operation.selections } },
     operation.type === "mutation"
   ), Effect.succeed(null))
-  const undone = operation.type === "mutation" ? ". What it wrote before that is not undone" : ""
-  const tooMuch = () => `The operation was stopped, because it needs more work than the limit of ${options.work}${undone}`
-  const firstResult = Effect.map(first, (data): readonly [Outcome, ExecutionResult] =>
-    isStopped() ? ["stopped", { errors: [...errors, { message: tooMuch() }], data: null }]
-      : errors.length === 0 ? ["success", { data }] : [data === null ? "failed" : "partial", { errors, data }])
-  if (parts === undefined) return yield* firstResult
+  if (parts === undefined || keptFirst === undefined) return outcomeOf(yield* first, errors, isStopped() ? tooMuch(operation.type, options.work) : undefined)
 
+  const findStopped = () => isStopped() ? tooMuch(operation.type, options.work) : undefined
   /** Completes the fields of one part, which arrive together or not at all. */
   const completePart = ({ path, typeName, value }: LaterObject, selected: ReadonlyArray<Selection>): Effect.Effect<PartResult, never, R> => {
-    const completion = makeCompletion()
+    const kept = makeKept()
+    const completion = makeCompletion(kept)
     // The object counted its fields for the limit of work, but they run in this turn.
     const fields = Effect.andThen(
       takeTurn(path.length, selected.length),
@@ -649,23 +657,22 @@ const run = Effect.fnUntraced(function*<R>(
     )
     return Effect.map(catchPropagated(fields, Effect.succeed(null)), (data) => ({
       data,
-      errors: data === null ? outside(completion.errors, completion.nulls) : completion.errors,
-      unfinished: completion.unfinished
+      errors: data === null ? outside(completion.errors, kept.nulls) : completion.errors,
+      unfinished: kept.unfinished
     }))
   }
   return yield* deliver({
     send: parts.send,
     left: parts.left,
-    first: firstResult,
-    unfinished,
+    first: Effect.map(first, (data) => outcomeOf(data, errors, findStopped())),
+    unfinished: keptFirst.unfinished,
     complete: completePart,
     concurrency: options.concurrency,
     scope,
-    stoppedByTime: `The operation was stopped, because it took longer than ${Duration.format(parts.timeout)}${undone}`,
-    /** Counts the work of saying that a part will come, and gives the message when the request has needed too much. */
-    findStopped: (label, path) => {
-      if (path !== undefined) left -= workOfPart(label, path)
-      return isStopped() ? tooMuch() : undefined
+    stoppedByTime: `The operation was stopped, because it took longer than ${Duration.format(parts.timeout)}${undoneBy(operation.type)}`,
+    findStopped,
+    countPart: (label, path) => {
+      left -= workOfPart(label, path)
     }
   })
 })

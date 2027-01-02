@@ -7,7 +7,7 @@ import type { ArgumentNode, DirectiveNode, FieldNode, FragmentNode, NameNode, Op
 import type { Problem } from "./language/source.ts"
 import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
 import type { ArgumentProblem, Check, Location, Operation, SelectedProperties, SelectedProperty, Selection } from "./operation.ts"
-import { divide } from "./parts.ts"
+import { type Deferred, divide, makeDeferUses } from "./parts.ts"
 import { recordOf } from "./record.ts"
 import { type FieldPlan, isComposite, namedType, type ObjectPlan, type Registry, resolvedField, rootNames, type SchemaPlan } from "./registry.ts"
 import { leafPlaceOf, sizeOf, sizeOfName, sizeOfText } from "./scalars.ts"
@@ -33,7 +33,7 @@ export interface OperationPlan extends Pick<Operation, "type"> {
   readonly locate: (offset: number) => Location
   /** Puts the variables in the arguments. */
   readonly bind: (values: VariableValues, budget: InputBudget) => ReadonlyArray<Selection>
-  /** Does the same with the parts of `@defer`, or gives nothing when the operation has none. Parts may take `reading` more selections to plan. */
+  /** Does the same with the parts of `@defer`, or gives nothing when the operation has none. After `reading` selections it ignores every other `@defer`, and those around an object that it did not read yet. */
   readonly bindParts: (values: VariableValues, budget: InputBudget, reading: number, onDecided?: OnDecided) => ReadonlyArray<Selection> | undefined
   /** Where the operation starts in the document. */
   readonly offset: number
@@ -74,7 +74,7 @@ export const planOperation = <R>(
   const findPostponed = (values: VariableValues) =>
     canPostpone ? findActive(operation.selectionSet, fragments, (selection) => isRead(selection, values, () => {}), (name) => values.get(name)?.decoded) : undefined
   const bindParts: OperationPlan["bindParts"] = (values, budget, reading, onDecided) =>
-    canDivide() ? plan(values, { budget: { left: reading }, onDecided })(values, budget) : undefined
+    canDivide() ? plan(values, { budget: { left: reading }, onDecided, useOf: makeDeferUses() })(values, budget) : undefined
   const { offset, type } = operation
   return { name: operation.name?.text, type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget), bindParts, offset, estimate, findPostponed }
 }
@@ -154,6 +154,7 @@ interface PlanContext<R> {
 interface PartsContext {
   readonly budget: Budget
   readonly onDecided: OnDecided | undefined
+  readonly useOf: ReturnType<typeof makeDeferUses>
 }
 
 /** Remembers what `make` returns for each name. */
@@ -198,7 +199,9 @@ const planSelections = <R>(
   parent: ObjectPlan<R>,
   depth = 0,
   /** Counts what this keeps, when it belongs to a request and not to the operation. */
-  count?: (size: number) => void
+  count?: (size: number) => void,
+  /** The same selection sets with the uses of `@defer` that they are in. Absent when none of them is in one. */
+  deferred?: Deferred
 ): Planned => {
   const { fragments, locate, operation, planArguments, planCheck, parts, share, sizes, types, values: conditionValues } = context
   let refused: Condition | undefined
@@ -223,8 +226,8 @@ const planSelections = <R>(
     return groupBy(fields.map(({ node }) => node), responseKeyOf)
   }
   const groups = readGroups()
-  const read = visited
-  const later = parts && divide(selectionSets, {
+  const divided = parts && divide(deferred ?? { sources: selectionSets.map((node) => ({ node, use: undefined })), given: new Set() }, {
+    depth,
     fragments,
     applies: (condition) => within(condition) !== undefined,
     reads: (selection) => isRead(selection, conditionValues, () => {}),
@@ -237,9 +240,11 @@ const planSelections = <R>(
       return decides !== false
     },
     budget: parts.budget,
-    // A directive that refuses the object does something, also when nothing comes later.
-    onDecided: parts.onDecided && (({ offset }, isIgnored) => parts.onDecided?.(offset, isIgnored && refused === undefined))
+    useOf: parts.useOf,
+    onDecided: parts.onDecided && (({ offset }, isIgnored) => parts.onDecided?.(offset, isIgnored))
   })
+  // With parts a fragment can be read once for each of them.
+  const read = Math.max(visited, divided?.read ?? 0)
   if (refused !== undefined) {
     const { name, value } = refused
     const none: Selection = { responseKey: "", field: "", guard: Effect.fail({ message: `The argument "if" of "@${name}" may not be null`, location: locate(value.offset) }) }
@@ -261,13 +266,13 @@ const planSelections = <R>(
     hasChecks ||= bindCheck !== undefined
     let located: ReadonlyArray<Location> | undefined
     const locations = () => located ??= offsetsOf(responseKey).map(locate)
-    const part = later?.get(responseKey)
+    const place = divided?.fields.get(responseKey)
 
     const named = namedType(declaration?.output)
     const children = group.flatMap(({ selectionSet }) => selectionSet === undefined ? [] : [selectionSet])
     const planBelow = (name: string, countBelow?: (size: number) => void) => {
       const type = types.get(name)
-      return type?.kind === "Object" ? planSelections(children, context, type, depth + 1, countBelow) : { bind: () => [], read: 0 }
+      return type?.kind === "Object" ? planSelections(children, context, type, depth + 1, countBelow, place?.below) : { bind: () => [], read: 0 }
     }
     // Every object of a response asks for this, and a document can select one field very often.
     let size: number | undefined
@@ -277,7 +282,7 @@ const planSelections = <R>(
     // Each request plans the others, and values below different types that have the same selections share these.
     const bindChildren = !isComposite(named) ? undefined
       : named.kind === "Object" && count === undefined ? bindOnce(memoized((name) => planBelow(name)), most)
-      : share(children, depth, most, planBelow)
+      : share(children, depth, most, planBelow, place?.below)
 
     return (values: VariableValues, budget: InputBudget): Selection => ({
       responseKey,
@@ -285,7 +290,7 @@ const planSelections = <R>(
       get locations() {
         return locations()
       },
-      ...(part === undefined ? {} : { later: part }),
+      ...(place?.part && { later: place.part }),
       ...(bindCheck === undefined ? {} : { check: bindCheck(values, budget) }),
       ...(bindArguments === undefined ? {} : { args: bindArguments(values, budget) }),
       ...(bindChildren === undefined ? {} : { most, ...bindChildren(values, budget) })
@@ -295,7 +300,7 @@ const planSelections = <R>(
   return {
     bind: bindGuard === undefined ? bindFields : (values, budget) => [{ responseKey: "", field: "", guard: bindGuard(values, budget) }, ...bindFields(values, budget)],
     read,
-    properties: count === undefined && !hasChecks && (later === undefined || later.size === 0) ? propertiesOf(parent, groups) : undefined
+    properties: count === undefined && !hasChecks && (divided === undefined || [...divided.fields.values()].every(({ part }) => part === undefined)) ? propertiesOf(parent, groups) : undefined
   }
 }
 
@@ -352,7 +357,8 @@ type ShareSelections = (
   children: ReadonlyArray<SelectionSetNode>,
   depth: number,
   most: () => number,
-  plan: (type: string, count: (size: number) => void) => Planned
+  plan: (type: string, count: (size: number) => void) => Planned,
+  deferred?: Deferred
 ) => BindBelow
 
 /** For what the operation itself has planned, and never drops. */
@@ -384,9 +390,10 @@ const makeShared = (): ShareSelections => {
     return number
   }
   const requests = new WeakMap<InputBudget, ReturnType<typeof makeSharedPlans>>()
-  return (children, depth, most, plan) => {
+  return (children, depth, most, plan, deferred) => {
     // Fragments bring the same selections to several depths, and these wait for each other.
-    const id = `${depth}: ${children.map(numberOf).join(" ")}`
+    const id = deferred === undefined ? `${depth}: ${children.map(numberOf).join(" ")}`
+      : `${depth}: ${deferred.sources.map(({ node, use }) => `${numberOf(node)}@${use?.number ?? ""}`).join(" ")} in ${[...deferred.given].map(({ number }) => number).join(" ")}`
     return (values, budget) => {
       const plans = requests.get(budget) ?? makeSharedPlans()
       requests.set(budget, plans)
