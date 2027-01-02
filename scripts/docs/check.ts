@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Block, readBlocks } from "./blocks.ts"
+import { readLinks } from "./links.ts"
 
 /** The blocks that this check knows. It compiles `ts` only, so a block with another name for TypeScript would be skipped. */
 const languages = ["ts", "sh", "json", "graphql", "text"]
@@ -29,7 +30,7 @@ const programBefore = (previous: Block | undefined): Block | undefined => {
 const isRequest = ({ language, text }: Block): boolean => language === "graphql" && /^(?:\s|#.*\n)*(?:\{|query\b|mutation\b|subscription\b|fragment\b)/.test(text)
 
 interface Program {
-  readonly path: string
+  readonly document: string
   readonly block: Block
   /** What the document says that the program prints. */
   readonly output: Block | undefined
@@ -57,6 +58,9 @@ const readPrograms = (document: string, markdown: string): { readonly programs: 
       if (name !== undefined && files.has(name)) report(block, `Another block is ${file} too`)
       if (name !== undefined) files.add(name)
       if (name !== undefined && /^line-\d+\.ts$/.test(name)) report(block, `This check uses ${file} for a block without a name`)
+      if (file?.endsWith(".test.ts") !== true && /\bfrom\s*["'](?:vitest|@effect\/vitest)["']/.test(block.text)) {
+        report(block, "Nothing runs this test. Write a name such as `// schema.test.ts` in its first line")
+      }
       if (/@ts-(?:nocheck|ignore|expect-error)\b/.test(block.text)) report(block, "The block turns off the compiler")
       if (/^[^/\n]*\bdeclare\s+global\s*\{/m.test(block.text)) report(block, "The block declares names for other blocks, which then do not have to import them")
     } else if (introduction === printsText) {
@@ -72,15 +76,41 @@ const readPrograms = (document: string, markdown: string): { readonly programs: 
     }
   }
   const programs = blocks.filter(({ language }) => language === "ts")
-    .map((block) => ({ path: `${document}/${block.file ?? `line-${block.line}.ts`}`, block, output: outputs.get(block) }))
+    .map((block) => ({ document, block, output: outputs.get(block) }))
   return { programs, problems }
 }
 
+/** The files that a block imports from the directory that it is in. */
+const importsOf = ({ text }: Block): ReadonlyArray<string> => [...text.matchAll(/\b(?:from|import)\s*\(?\s*["']\.\/([^"']+)["']/g)].map(([, file = ""]) => file)
+
+/** What keeps the documents that build one application from sharing their files. */
+const checkShared = (programs: ReadonlyArray<Program>, documents: Readonly<Record<string, string>>): ReadonlyArray<string> => {
+  const problems: Array<string> = []
+  const files = new Map<string, string>()
+  for (const { block, document } of programs) {
+    const name = block.file?.toLowerCase()
+    if (name === undefined) continue
+    const other = files.get(name)
+    if (other !== undefined && other !== document) problems.push(`${document}:${block.line}: A block of ${other} is ${block.file} too`)
+    files.set(name, document)
+  }
+  for (const { block, document } of programs) {
+    for (const file of importsOf(block)) {
+      const other = files.get(file.toLowerCase())
+      if (other === undefined || other === document) continue
+      if (!readLinks(document, documents[document] ?? "").some((link) => link.file === other)) {
+        problems.push(`${document}:${block.line}: The reader cannot find ${file}. Link to ${other}, which shows it`)
+      }
+    }
+  }
+  return problems
+}
+
 /**
- * Compiles every TypeScript block of the documents, and runs each one that is followed by its output.
+ * Compiles every TypeScript block of the documents, runs each one that is followed by its output, and runs the tests.
  *
- * A block is a module of its own. It can import another block of the same document only by the name that the
- * reader sees in its first line, so nothing that a block uses is hidden.
+ * A block is a module of its own. It can import another block only by the name that the reader sees in its first line,
+ * so nothing that a block uses is hidden. That block is in the same document, or in one of `shared` that this one links to.
  */
 export const checkDocuments = (
   documents: Readonly<Record<string, string>>,
@@ -89,15 +119,31 @@ export const checkDocuments = (
     readonly tsconfig: string
     /** The `tsc` to check with. */
     readonly compiler: string
+    /** The command of Vitest, for the blocks with a name such as `schema.test.ts`. */
+    readonly vitest: string
+    /** The documents that build one application together, so that a block can import a named one of the others. */
+    readonly shared?: ReadonlyArray<string>
     /** The packages that a block can import, and where they are. */
     readonly packages: Readonly<Record<string, string>>
   }
-): { readonly compiled: number; readonly ran: number; readonly problems: ReadonlyArray<string> } => {
+): { readonly compiled: number; readonly ran: number; readonly tested: number; readonly problems: ReadonlyArray<string> } => {
   const read = Object.entries(documents).map(([document, markdown]) => readPrograms(document, markdown))
-  const programs = read.flatMap((document) => document.programs)
-  const problems = read.flatMap((document) => document.problems)
+  const isShared = (document: string) => options.shared?.includes(document) === true
+  const programs = read.flatMap((document) => document.programs).map((program) => {
+    const { block, document } = program
+    // No block can have a name with this dot, so the blocks without a name keep apart too.
+    const path = isShared(document)
+      ? `shared/${block.file ?? `${document.replaceAll(/\W/g, "-")}.line-${block.line}.ts`}`
+      : `${document}/${block.file ?? `line-${block.line}.ts`}`
+    return { ...program, path }
+  })
+  const problems = [
+    ...read.flatMap((document) => document.problems),
+    ...checkShared(programs.filter(({ document }) => isShared(document)), documents)
+  ]
   // Without a file, the compiler only says that there is none.
-  if (programs.length === 0) return { compiled: 0, ran: 0, problems }
+  if (programs.length === 0) return { compiled: 0, ran: 0, tested: 0, problems }
+  const tests = programs.filter(({ block }) => block.file?.endsWith(".test.ts"))
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "effect-graphql-docs-")))
   const run = (file: string, args: ReadonlyArray<string>) => {
     const { error, status, stderr, stdout } = spawnSync(process.execPath, [file, ...args], {
@@ -122,22 +168,28 @@ export const checkDocuments = (
     }
     const compilation = run(options.compiler, ["--pretty", "false"])
     if (!compilation.ok) {
-      const inDocument = compilation.stdout.trim().replace(/^(.+)\/[\w-]+\.ts\((\d+),(\d+)\)/gm, "$1:$2:$3")
+      const documentOf = new Map(programs.map(({ document, path }) => [path, document]))
+      const inDocument = compilation.stdout.trim()
+        .replace(/^(.+\.ts)\((\d+),(\d+)\)/gm, (_, path: string, line: string, column: string) => `${documentOf.get(path) ?? path}:${line}:${column}`)
       problems.push(`${inDocument}\n${compilation.stderr}`.trim())
     }
-    for (const { block, output, path } of programs) {
+    for (const { block, document, output, path } of programs) {
       if (output === undefined) continue
       const { ok, stderr, stdout } = run(path, [])
-      if (!ok) problems.push(`${path.slice(0, path.lastIndexOf("/"))}:${block.line}: The program fails\n${stderr}`.trim())
+      if (!ok) problems.push(`${document}:${block.line}: The program fails\n${stderr}`.trim())
       // A reader cannot see how many empty lines there are at the end.
       else if (stdout.trimEnd() !== output.text.trimEnd()) {
-        problems.push(`${path.slice(0, path.lastIndexOf("/"))}:${output.line}: The program prints something else\n  actual:   ${stdout.trimEnd()}\n  expected: ${output.text.trimEnd()}`)
+        problems.push(`${document}:${output.line}: The program prints something else\n  actual:   ${stdout.trimEnd()}\n  expected: ${output.text.trimEnd()}`)
       }
+    }
+    if (tests.length > 0) {
+      const { ok, stderr, stdout } = run(options.vitest, ["run", "--no-color", "--reporter=dot"])
+      if (!ok) problems.push(`${[...new Set(tests.map(({ document }) => document))].join(", ")}: A test fails\n${stdout}\n${stderr}`.trim())
     }
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
-  return { compiled: programs.length, ran: programs.filter(({ output }) => output !== undefined).length, problems }
+  return { compiled: programs.length, ran: programs.filter(({ output }) => output !== undefined).length, tested: tests.length, problems }
 }
 
 /** The `tsconfig.json` in the installation instructions of a README. */

@@ -210,10 +210,10 @@ const labels: Readonly<Record<Status, string>> = { unimplemented: "Not implement
 /** The capability table in SUPPORT.md. */
 export const capabilityTable = (coverage: Coverage): string =>
   [
-    "| Capability | Status | Planned for |",
-    "|---|---|---|",
+    "| Capability | Status |",
+    "|---|---|",
     ...coverage.capabilities.map(({ title, status, milestone }) =>
-      `| ${title} | ${labels[status]} | ${milestone} |`
+      `| ${title} | ${labels[status]}${status === "supported" ? "" : `, planned for ${milestone}`} |`
     )
   ].join("\n")
 

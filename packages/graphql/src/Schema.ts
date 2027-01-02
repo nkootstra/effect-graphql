@@ -39,8 +39,9 @@ export type RecordSharedServices<Fields> = Fields extends unknown ? SharedServic
  * the other: each is complete, with everything below it, before the next one
  * starts.
  *
- * `R` comes from the types of the records, so write them in the call. The README
- * says why, under "Write records in the call".
+ * `R` comes from the types of the records, so write them in the call.
+ * [The documentation](https://github.com/nkootstra/effect-graphql/blob/main/docs/schema.md#write-records-in-the-call)
+ * says why.
  *
  * `types` is for object types that no field refers to, because only an
  * interface leads to them. `directives` is for those that clients can use. A

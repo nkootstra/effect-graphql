@@ -211,8 +211,8 @@ type ValueOf<V> = V extends unknown ? V[keyof V] : never
  * An enum. Its keys are the names that clients see, and its values are what
  * resolvers return and receive. Two names cannot have the same value.
  *
- * Write the record in the call. The README says why, under "Write records in
- * the call".
+ * Write the record in the call. [The documentation](https://github.com/nkootstra/effect-graphql/blob/main/docs/schema.md#write-records-in-the-call)
+ * says why.
  */
 const enumType = <const V extends Readonly<Record<string, string | number | boolean>>>(
   name: string,
@@ -295,8 +295,8 @@ export function annotate(
  * later, or to the type itself. TypeScript cannot infer such a type from
  * itself, so annotate its constant with `InputObjectType<Value>`.
  *
- * Write the fields in the call. The README says why, under "Write records in
- * the call".
+ * Write the fields in the call. [The documentation](https://github.com/nkootstra/effect-graphql/blob/main/docs/schema.md#write-records-in-the-call)
+ * says why.
  */
 export const input = <F extends Arguments>(name: string, fields: F | (() => F), options?: Annotations<"INPUT_OBJECT">): InputObjectType<DecodedArguments<F>> => ({
   [definition]: { kind: "InputObject", name, isOneOf: false, fields: () => typeof fields === "function" ? fields() : fields, ...annotationsOf(options) }
@@ -318,8 +318,8 @@ export type DecodedOneOf<F extends Arguments> = F extends unknown ? {
  * An input object of which a client gives exactly one field. No field can be
  * `nonNull` or have a default, and the one that is given cannot be `null`.
  *
- * Write the fields in the call. The README says why, under "Write records in
- * the call".
+ * Write the fields in the call. [The documentation](https://github.com/nkootstra/effect-graphql/blob/main/docs/schema.md#write-records-in-the-call)
+ * says why.
  */
 export const oneOf = <F extends Readonly<Record<string, NullableArgumentType<unknown>>>>(
   name: string,

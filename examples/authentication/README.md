@@ -111,7 +111,7 @@ npm install
 
 - **Authentication** is the `services` layer of the route. When it fails, its error is the response.
 - **Authorization** is a check in each field that needs it. A check on `users` alone would not hold for another field that returns a user.
-- **The route builds the viewer after it checked the document.** So someone without a session can learn from the errors which fields exist. [The README of the library](../../packages/graphql/README.md#authenticate-before-anything-else) shows a middleware that refuses the request before that.
+- **The route builds the viewer after it checked the document.** So someone without a session can learn from the errors which fields exist. [Authenticate before anything else](../../docs/http.md#authenticate-before-anything-else) shows a middleware that refuses the request before that.
 
 ## Test it
 

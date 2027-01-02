@@ -17,9 +17,17 @@ export interface Block {
 const startsComment = (line: string): boolean =>
   /^ {0,3}<!--/.test(line) || /^(?! {4}|\t).*<!--(?!.*-->)/.test(line.replaceAll(/(`+)(?!`).*?(?<!`)\1(?!`)/g, ""))
 
-/** Reads the fenced blocks of a Markdown file. An open block at the end is an error, because the rest of the text would be in it. */
-export const readBlocks = (markdown: string): ReadonlyArray<Block> => {
+/** A line of text that the reader sees, outside the blocks. */
+export interface Line {
+  readonly text: string
+  /** Counted from 1. */
+  readonly line: number
+}
+
+/** Reads the fenced blocks of a Markdown file and the text around them. An open block at the end is an error, because the rest of the text would be in it. */
+export const readMarkdown = (markdown: string): { readonly blocks: ReadonlyArray<Block>; readonly text: ReadonlyArray<Line> } => {
   const blocks: Array<Block> = []
+  const text: Array<Line> = []
   const lines = markdown.split(/\r?\n/)
   let previous: Block | undefined
   let introduction = ""
@@ -35,6 +43,7 @@ export const readBlocks = (markdown: string): ReadonlyArray<Block> => {
     // Also in a list or a quote, where a block has something in front of it.
     const [, before = "", fence, info = ""] = /^([\s>]*(?:(?:[-*+]|\d+[.)])\s+)*)(`{3,}|~{3,})(.*)$/.exec(line) ?? []
     if (fence === undefined || (fence.startsWith("`") && info.includes("`"))) {
+      text.push({ text: line, line: index + 1 })
       if (/^ {0,3}#{1,6}\s/.test(line)) [previous, introduction] = [undefined, ""]
       else if (line.trim() !== "") introduction = line.trim()
       continue
@@ -48,7 +57,7 @@ export const readBlocks = (markdown: string): ReadonlyArray<Block> => {
       language: info.trim(),
       text: content.map((next) => `${next}\n`).join(""),
       line: index + 1,
-      file: /^\/\/ ([\w-]+\.ts)$/.exec(content[0] ?? "")?.[1],
+      file: /^\/\/ ([\w-]+(?:\.test)?\.ts)$/.exec(content[0] ?? "")?.[1],
       introduction,
       previous
     }
@@ -57,5 +66,8 @@ export const readBlocks = (markdown: string): ReadonlyArray<Block> => {
     index += length + 1
   }
   if (commentStart > 0) throw new Error(`The comment at line ${commentStart} does not end`)
-  return blocks
+  return { blocks, text }
 }
+
+/** The fenced blocks of a Markdown file. */
+export const readBlocks = (markdown: string): ReadonlyArray<Block> => readMarkdown(markdown).blocks
