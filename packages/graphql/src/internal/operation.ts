@@ -51,6 +51,15 @@ export interface Part {
   readonly uses: ReadonlyArray<DeferUse>
 }
 
+/** An active `@stream` of a list field. */
+export interface StreamUse {
+  /** How many items come with the field. */
+  readonly initialCount: number
+  readonly label?: string
+  /** Why its arguments cannot be used. That is the error of the field, when it has a list. Without a location it is at the field. */
+  readonly problem?: { readonly message: string; readonly location?: Location }
+}
+
 /**
  * A selected field, after validation and with fragments, directives and
  * variables already applied.
@@ -87,6 +96,8 @@ export interface Selection {
   readonly guard?: Check
   /** The part that this field belongs to, when it comes later. Only a plan with parts has any. */
   readonly later?: Part
+  /** Says that more items of the list come later. Only a plan with parts has any. */
+  readonly stream?: StreamUse
 }
 
 /** An operation with its response keys merged, in the order in which they appear in the response. */

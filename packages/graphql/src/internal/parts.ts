@@ -21,6 +21,8 @@ export interface Source {
 export interface Deferred {
   readonly sources: ReadonlyArray<Source>
   readonly given: ReadonlySet<DeferUse>
+  /** Whether the object comes with a part whose place can be further up, so that it needs a `subPath`. */
+  readonly isMoved?: boolean
 }
 
 /** Finds the uses of `@defer` of one request. Objects of different types with the same selections get the same ones, so that they can share a plan. */
@@ -74,7 +76,7 @@ const keyOf = (uses: Iterable<DeferUse>): string => [...uses].map(({ number }) =
 
 /** Divides the fields of an object by their response keys, and says how many selections it read. */
 export const divide = (
-  { given, sources }: Deferred,
+  { given, isMoved = false, sources }: Deferred,
   { applies, budget, depth, fragments, isActive, onDecided, reads, useOf }: DivideOptions
 ): { readonly fields: ReadonlyMap<string, DividedField>; readonly read: number } => {
   /** The nodes of each field in each use. Two fields above can bring the same one, and reading it again would double at each level. */
@@ -138,6 +140,7 @@ export const divide = (
       ...(known === undefined ? {} : { part: known.part }),
       below: {
         given: known?.uses ?? given,
+        isMoved: known === undefined ? isMoved : own.some((use) => use.depth !== depth),
         sources: [...nodes].flatMap(([use, same]) => [...same].flatMap(({ selectionSet }) => selectionSet === undefined ? [] : [{ node: selectionSet, use }]))
       }
     })

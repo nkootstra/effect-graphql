@@ -2,11 +2,11 @@ import { Array as Arr, Effect, identity } from "effect"
 import { Bound, decodeArgument, decodeVariable, type InputBudget, describeProblem, type InputContext, trusted, Written } from "./coercion.ts"
 import type { InputDefinition } from "./definition.ts"
 import { type Budget, fieldsOf, type Fragments } from "./fragments.ts"
-import { findActive, hasIncremental, isIncremental } from "./incremental.ts"
+import { findActive, hasIncremental, isIncremental, readStream } from "./incremental.ts"
 import type { ArgumentNode, DirectiveNode, FieldNode, FragmentNode, NameNode, OperationNode, SelectionNode, SelectionSetNode, ValueNode } from "./language/ast.ts"
 import type { Problem } from "./language/source.ts"
 import { noVariables, sentAs, type VariableValue, type VariableValues, writtenIn } from "./literal.ts"
-import type { ArgumentProblem, Check, Location, Operation, SelectedProperties, SelectedProperty, Selection } from "./operation.ts"
+import type { ArgumentProblem, Check, DeferUse, Location, Operation, SelectedProperties, SelectedProperty, Selection } from "./operation.ts"
 import { type Deferred, divide, makeDeferUses } from "./parts.ts"
 import { recordOf } from "./record.ts"
 import { type FieldPlan, isComposite, namedType, type ObjectPlan, type Registry, resolvedField, rootNames, type SchemaPlan } from "./registry.ts"
@@ -22,7 +22,7 @@ interface VariablePlan {
   readonly defaultValue?: ValueNode
 }
 
-/** Learns for a place of `@defer` in the document whether it is ignored for an object. */
+/** Learns for a place of `@defer` or `@stream` in the document whether it is ignored for an object. */
 export type OnDecided = (offset: number, isIgnored: boolean) => void
 
 /** An operation that is valid for its schema and waits for its variables. */
@@ -267,12 +267,20 @@ const planSelections = <R>(
     let located: ReadonlyArray<Location> | undefined
     const locations = () => located ??= offsetsOf(responseKey).map(locate)
     const place = divided?.fields.get(responseKey)
+    const divides = place?.below
+    const stream = divides && readStream(group[0], (name) => conditionValues.get(name)?.decoded, locate)
+    // Some clients lose the items of a list that came with a `subPath`, so that one comes whole.
+    const isIgnored = divides?.isMoved === true && stream?.use.problem === undefined
+    if (stream !== undefined) parts?.onDecided?.(stream.directive.offset, isIgnored)
+    const streamed = isIgnored ? undefined : stream?.use
+    // An item comes alone, so what is in it waits for that item, and not for a `@defer` around the list.
+    const below = streamed === undefined ? divides : { given: new Set<DeferUse>(), sources: group.flatMap(({ selectionSet }) => selectionSet === undefined ? [] : [{ node: selectionSet, use: undefined }]) }
 
     const named = namedType(declaration?.output)
     const children = group.flatMap(({ selectionSet }) => selectionSet === undefined ? [] : [selectionSet])
     const planBelow = (name: string, countBelow?: (size: number) => void) => {
       const type = types.get(name)
-      return type?.kind === "Object" ? planSelections(children, context, type, depth + 1, countBelow, place?.below) : { bind: () => [], read: 0 }
+      return type?.kind === "Object" ? planSelections(children, context, type, depth + 1, countBelow, below) : { bind: () => [], read: 0 }
     }
     // Every object of a response asks for this, and a document can select one field very often.
     let size: number | undefined
@@ -282,7 +290,7 @@ const planSelections = <R>(
     // Each request plans the others, and values below different types that have the same selections share these.
     const bindChildren = !isComposite(named) ? undefined
       : named.kind === "Object" && count === undefined ? bindOnce(memoized((name) => planBelow(name)), most)
-      : share(children, depth, most, planBelow, place?.below)
+      : share(children, depth, most, planBelow, below)
 
     return (values: VariableValues, budget: InputBudget): Selection => ({
       responseKey,
@@ -291,6 +299,7 @@ const planSelections = <R>(
         return locations()
       },
       ...(place?.part && { later: place.part }),
+      ...(streamed && { stream: streamed }),
       ...(bindCheck === undefined ? {} : { check: bindCheck(values, budget) }),
       ...(bindArguments === undefined ? {} : { args: bindArguments(values, budget) }),
       ...(bindChildren === undefined ? {} : { most, ...bindChildren(values, budget) })
@@ -393,7 +402,7 @@ const makeShared = (): ShareSelections => {
   return (children, depth, most, plan, deferred) => {
     // Fragments bring the same selections to several depths, and these wait for each other.
     const id = deferred === undefined ? `${depth}: ${children.map(numberOf).join(" ")}`
-      : `${depth}: ${deferred.sources.map(({ node, use }) => `${numberOf(node)}@${use?.number ?? ""}`).join(" ")} in ${[...deferred.given].map(({ number }) => number).join(" ")}`
+      : `${depth}: ${deferred.sources.map(({ node, use }) => `${numberOf(node)}@${use?.number ?? ""}`).join(" ")} ${deferred.isMoved === true ? "moved " : ""}in ${[...deferred.given].map(({ number }) => number).join(" ")}`
     return (values, budget) => {
       const plans = requests.get(budget) ?? makeSharedPlans()
       requests.set(budget, plans)

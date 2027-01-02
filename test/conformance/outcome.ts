@@ -70,17 +70,21 @@ export interface Outcome {
   readonly origins?: ReadonlyArray<ReadonlyArray<number>>
   /** Only from the pinned GraphQL.js, for a request that runs and has no expected result. */
   readonly complete?: Complete
+  /** The same for a response that may come in parts. Present when a `@stream` asks for a negative number of items, which is an error then. */
+  readonly completeInParts?: Complete
   /** Only from the library, which gives one result unless the caller asks for parts: what it does then, when it acts on a directive. */
   readonly divided?: Divided
 }
 
 /** What an engine does that may ignore `@defer` and `@stream`. The response still comes at once when an error leaves nothing for its parts. */
 export interface Divided extends Outcome {
-  /** Where the directives are in the document that it acted on, counted in characters. */
+  /** Where the directives are in the document that it acted on for every object, counted in characters. */
   readonly acted: ReadonlyArray<number>
+  /** Whether it ignored one of the directives for some objects only, so that no document asks another engine for the same. */
+  readonly isMixed: boolean
 }
 
-export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete" | "stream" | "payloads" | "divided"> {
+export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete" | "completeInParts" | "stream" | "payloads" | "divided"> {
   readonly stream?: ResponseStream<ExpectedError>
   readonly errors: ReadonlyArray<ExpectedError>
   /** Resolvers in `calls` that an engine may cancel before they start, once for each call. */

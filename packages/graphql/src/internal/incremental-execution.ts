@@ -12,15 +12,15 @@ export interface IncrementalOptions<Services = never, E = never, Needs = never> 
   readonly services?: Layer.Layer<Services, E, Needs> | undefined
   /** How long the whole response may take, with the building of the services. It ends nothing while the client has a result that it did not take yet. By default there is no limit. */
   readonly timeout?: Duration.Input | undefined
-  /** Learns for each `@defer` that is planned whether it is ignored. A test needs it to compare with another engine. */
+  /** Learns for each `@defer` and `@stream` that is planned whether it is ignored. A test needs it to compare with another engine. */
   readonly onDecided?: OnDecided | undefined
 }
 
 /**
- * Runs a query or a mutation, and gives the parts that `@defer` asks for when
- * they are ready. The first element is the only one when nothing comes later,
- * and has no `hasNext` then. Each run of the stream is a new execution, and
- * ending it interrupts what still runs and releases the services.
+ * Runs a query or a mutation, and gives the parts that `@defer` and `@stream`
+ * ask for when they are ready. The first element is the only one when nothing
+ * comes later, and has no `hasNext` then. Each run of the stream is a new
+ * execution, and ending it interrupts what still runs and releases the services.
  *
  * Not public: the library does not promise parts before clients can get them
  * over HTTP.

@@ -180,7 +180,7 @@ export const generateCases = (seed: number, count: number, { isDivided = false }
       ...chance(0.5) ? [`label: "${name}${chance(0.01) ? "" : labels++}"`] : [],
       // An engine may choose what a null means here, so a variable never is one.
       ...chance(0.25) ? [`if: ${(chance(0.5) ? use("Boolean!", false, false, true) : undefined) ?? pick(["true", "false"])}`] : [],
-      ...name === "stream" && chance(0.5) ? [`initialCount: ${pick(["0", "1", "1", "2"])}`] : []
+      ...name === "stream" && chance(0.5) ? [`initialCount: ${(chance(0.1) ? use("Int!", false, false, true) : undefined) ?? pick(["0", "1", "1", "2", "2", "-1"])}`] : []
     ]
     return ` @${name}${args.length > 0 ? `(${args.join(", ")})` : ""}`
   }

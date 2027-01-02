@@ -40,20 +40,35 @@ const makeApi = (options: Gql.CompileOptions = {}, size = 3) => {
     friend: Gql.field({ output: User, resolve: () => Effect.as(note("friend"), { id: "2", name: "Bo" }) }),
     member: Gql.field({ output: Gql.union("Self", [User]), resolve: (value) => Effect.succeed(Gql.as(User, value)) }),
     fails: Gql.field({ output: Gql.String, ...fails }),
-    failsAll: Gql.field({ output: Gql.nonNull(Gql.String), ...fails })
+    failsAll: Gql.field({ output: Gql.nonNull(Gql.String), ...fails }),
+    /** Fails for the first user, and waits for the others. */
+    fragile: Gql.field({ output: Gql.nonNull(Gql.String), errors: () => ({ message: "It failed" }), resolve: ({ id }) =>
+      id === "0" ? Effect.andThen(Effect.yieldNow, Effect.fail("broken")) : Effect.onInterrupt(Effect.as(Deferred.await(gate), id), () => note(`${id} is interrupted`)) }),
+    friends: Gql.field({ output: Gql.list(User), resolve: () => Effect.as(note("friends"), [{ id: "2", name: "Bo" }, { id: "3", name: "Cy" }]) }),
+    /** Waits for the second user, and fails for the third. */
+    slow: Gql.field({ output: Gql.nonNull(Gql.String), errors: () => ({ message: "It failed" }), resolve: ({ id }) =>
+      id === "1" ? Effect.as(Deferred.await(gate), id) : id === "2" ? Effect.fail("broken") : Effect.succeed(id) })
   }))
+  const Named = Gql.object("Named", Schema.Struct({ id: Schema.String, name: Schema.String }), { id: Gql.property("id", Gql.nonNull(Gql.ID)), name: Gql.property("name", Gql.nonNull(Gql.String)) })
   const Member = Gql.union("Member", [User, Bot])
   const members = Gql.field({ output: Gql.list(Member), resolve: () => Effect.succeed([Gql.as(User, { id: "1", name: "Ann" }), Gql.as(Bot, { serial: "b" })]) })
   const user = Gql.field({ output: User, resolve: () => Effect.as(note("user"), { id: "1", name: "Ann" }) })
   const users = Gql.field({ output: Gql.list(User), resolve: () => Effect.succeed(Array.from({ length: size }, (_, index) => ({ id: `${index}`, name: `n${index}` }))) })
+  /** Without nulls between them, and the third one has no name. */
+  const strict = Gql.field({ output: Gql.list(Gql.nonNull(Named)), resolve: () => Effect.succeed(Array.from({ length: size }, (_, index) => ({ id: `${index}`, name: index === 2 ? null as unknown as string : `n${index}` }))) })
+  const all = Gql.field({ output: Gql.list(Gql.nonNull(User)), resolve: () => Effect.succeed(Array.from({ length: size }, (_, index) => ({ id: `${index}`, name: `n${index}` }))) })
+  const numbers = Gql.field({ output: Gql.list(Gql.Int), resolve: () => Effect.succeed(Array.from({ length: size }, (_, index) => index)) })
+  /** Two of these may not be null, and are. */
+  const gaps = Gql.field({ output: Gql.list(Gql.nonNull(Gql.Int)), resolve: () => Effect.succeed([0, 1, null as unknown as number, 3, null as unknown as number]) })
+  const nothing = Gql.field({ output: Gql.list(Gql.Int), resolve: () => Effect.succeed(null) })
   const pairs = Gql.field({ output: Gql.list(Gql.list(User)), resolve: () => Effect.succeed([["a", "b"], ["c"]].map((ids) => ids.map((id) => ({ id, name: id.toUpperCase() })))) })
-  const schema = Gql.schema({ query: { user, users, pairs, members }, mutation: { user, last: Gql.field({ output: Gql.String, resolve: () => Effect.as(note("last"), "last") }) }, subscription: { ticks: Gql.subscription({ output: User, subscribe: () => Effect.as(note("source"), Stream.empty), resolve: Effect.succeed }) }, directives: [Gql.defer, Gql.stream] })
+  const schema = Gql.schema({ query: { user, users, pairs, members, strict, all, numbers, gaps, nothing }, mutation: { user, last: Gql.field({ output: Gql.String, resolve: () => Effect.as(note("last"), "last") }) }, subscription: { ticks: Gql.subscription({ output: User, subscribe: () => Effect.as(note("source"), Stream.empty), resolve: Effect.succeed }) }, directives: [Gql.defer, Gql.stream] })
   const stream = <Services = never, E = never, Needs = never>(document: string, more: IncrementalOptions<Services, E, Needs> & { readonly variables?: Gql.Variables } = {}) =>
     Stream.unwrap(Effect.map(Gql.compile(schema, options), (compiled) => executeIncrementally(compiled, { document, variables: more.variables }, more)))
   return { events, note, state, stream, open: Deferred.succeed(gate, undefined), run: (document: string, variables: Gql.Variables = {}) => Stream.runCollect(stream(document, { variables })) }
 }
 
-const error = (...path: ReadonlyArray<string>) => expect.objectContaining({ message: "It failed", path }) as unknown
+const error = (...path: ReadonlyArray<string | number>) => expect.objectContaining({ message: "It failed", path }) as unknown
 const tooMuch = (limit: number) => `The operation was stopped, because it needs more work than the limit of ${limit}`
 
 /** Two parts can use H, which has a part inside a field that they then share. */
@@ -352,6 +367,296 @@ describe("fields of a @defer that are inside an object that comes earlier", () =
     }))
 })
 
+describe("a @stream", () => {
+  it.effect("sends the first items with the list and the others after it, with its label and place", () =>
+    Effect.gen(function*() {
+      expect(yield* makeApi().run(`{ users @stream(initialCount: 1, label: "more") { id } }`)).toEqual([
+        { data: { users: [{ id: "0" }] }, pending: [{ id: "0", path: ["users"], label: "more" }], hasNext: true },
+        { incremental: [{ id: "0", items: [{ id: "1" }, { id: "2" }] }], completed: [{ id: "0" }], hasNext: false }
+      ])
+      // Without a number the list starts empty.
+      expect(yield* makeApi().run("{ numbers @stream }")).toEqual([
+        { data: { numbers: [] }, pending: [{ id: "0", path: ["numbers"] }], hasNext: true },
+        { incremental: [{ id: "0", items: [0, 1, 2] }], completed: [{ id: "0" }], hasNext: false }
+      ])
+    }))
+
+  it.effect.each([
+    ["has all items already", "{ numbers @stream(initialCount: 3) }", { numbers: [0, 1, 2] }],
+    ["asks for more items than there are", "{ numbers @stream(initialCount: 9) }", { numbers: [0, 1, 2] }],
+    ["is not active", "{ numbers @stream(if: false, initialCount: -1) }", { numbers: [0, 1, 2] }],
+    ["has no list", "{ nothing @stream(initialCount: -1) }", { nothing: null }]
+  ] as const)("gives one result when it %s", ([, document, data]) =>
+    Effect.gen(function*() {
+      expect(yield* makeApi().run(document)).toEqual([{ data }])
+    }))
+
+  it.effect("reads its arguments from variables, and one without a value is as left out", () =>
+    Effect.gen(function*() {
+      const document = "query ($if: Boolean = true, $count: Int = 1) { numbers @stream(if: $if, initialCount: $count) }"
+      const first = (variables: Gql.Variables) => Effect.map(makeApi().run(document, variables), ([result]) => result !== undefined && "data" in result ? result.data : undefined)
+      expect(yield* first({})).toEqual({ numbers: [0] })
+      expect(yield* first({ count: 2 })).toEqual({ numbers: [0, 1] })
+      expect(yield* first({ if: false })).toEqual({ numbers: [0, 1, 2] })
+    }))
+
+  it.effect.each([
+    ["a negative number of items", { count: -1 }, `The argument "initialCount" of "@stream" may not be negative`, 60],
+    ["null as the number of items", { count: null }, `The argument "initialCount" of "@stream" may not be null`, 99],
+    ["null as its condition", { if: null }, `The argument "if" of "@stream" may not be null`, 80]
+  ] as const)("with %s is an error of its field, and leaves the others", ([, variables, message, column]) =>
+    Effect.gen(function*() {
+      const document = "query ($if: Boolean = true, $count: Int = 1) { user { id } numbers @stream(if: $if, initialCount: $count) }"
+      const [result, ...others] = yield* makeApi().run(document, variables)
+      expect(others).toEqual([])
+      expect(result).toEqual({ data: { user: { id: "1" }, numbers: null }, errors: [{ message, path: ["numbers"], locations: [{ line: 1, column }] }] })
+    }))
+
+  it.effect("has the items that the resolver gave, also when the application changes its list after that", () =>
+    Effect.gen(function*() {
+      const kept = [1, 2, 3, 4]
+      const query = {
+        kept: Gql.field({ output: Gql.list(Gql.nonNull(Gql.Int)), resolve: () => Effect.succeed(kept) }),
+        change: Gql.field({ output: Gql.Boolean, resolve: () => Effect.sync(() => kept.splice(1, 1, 9).length === 1) })
+      }
+      const compiled = yield* Gql.compile(Gql.schema({ query, directives: [Gql.stream] }))
+      const empty = Effect.sync(() => {
+        kept.length = 0
+      })
+      const results = yield* Stream.runCollect(Stream.tap(executeIncrementally(compiled, { document: "{ kept @stream(initialCount: 1) change }" }), () => empty))
+      expect(results).toEqual([
+        { data: { kept: [1], change: true }, pending: [{ id: "0", path: ["kept"] }], hasNext: true },
+        { incremental: [{ id: "0", items: [2, 3, 4] }], completed: [{ id: "0" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("loses only the item that cannot be read", () =>
+    Effect.gen(function*() {
+      const list = Object.defineProperty([1, 2, 3], 1, {
+        get: () => {
+          throw new Error("No item here")
+        }
+      })
+      const compiled = yield* Gql.compile(Gql.schema({ query: { list: Gql.field({ output: Gql.list(Gql.Int), resolve: () => Effect.succeed(list) }) }, directives: [Gql.stream] }))
+      const results = yield* Stream.runCollect(executeIncrementally(compiled, { document: "{ list @stream(initialCount: 1) }" })).pipe(Effect.provide(Logger.layer([])))
+      expect(results.slice(1)).toMatchObject([
+        { incremental: [{ id: "0", items: [null, 3], errors: [{ message: "Internal error", path: ["list", 1] }] }], completed: [{ id: "0" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("starts nothing for the other items before the client has the first ones", () =>
+    Effect.gen(function*() {
+      const { events, note, stream } = makeApi()
+      yield* Stream.runForEach(stream("{ all @stream(initialCount: 1) { friends { id } } }"), (result) => note(`a result comes, ${"hasNext" in result && result.hasNext ? "and not the last" : "the last"}`))
+      expect(events).toEqual(["friends", "a result comes, and not the last", "friends", "friends", "a result comes, the last"])
+    }))
+
+  it.effect("sends items when they are ready, and never before one that is in front of them", () =>
+    Effect.gen(function*() {
+      const { open, stream } = makeApi({}, 2)
+      const { fiber, results } = yield* reading(stream("{ all @stream { id slow } }"))
+      expect(results.slice(1)).toEqual([{ incremental: [{ id: "0", items: [{ id: "0", slow: "0" }] }], hasNext: true }])
+      yield* open
+      yield* Fiber.join(fiber)
+      expect(results.slice(2)).toEqual([{ incremental: [{ id: "0", items: [{ id: "1", slow: "1" }] }], completed: [{ id: "0" }], hasNext: false }])
+    }))
+
+  it.effect("ends at an item that may not be null, after the items before it", () =>
+    Effect.gen(function*() {
+      const { open, stream } = makeApi({}, 4)
+      const { fiber, results } = yield* reading(stream("{ all @stream { id slow } }"))
+      yield* open
+      yield* Fiber.join(fiber)
+      expect(results.at(-1)).toEqual({ incremental: [{ id: "0", items: [{ id: "1", slow: "1" }] }], completed: [{ id: "0", errors: [{ message: "It failed", path: ["all", 2, "slow"], locations: [{ line: 1, column: 20 }] }] }], hasNext: false })
+      // These are read together.
+      expect((yield* makeApi({}, 4).run("{ strict @stream(initialCount: 1) { id name } }")).slice(1)).toEqual([
+        { incremental: [{ id: "0", items: [{ id: "1", name: "n1" }] }], completed: [{ id: "0", errors: [{ message: "The value of this field may not be null", path: ["strict", 2, "name"], locations: [{ line: 1, column: 40 }] }] }], hasNext: false }
+      ])
+    }))
+
+  it.effect("interrupts its other items when one of them ends it", () =>
+    Effect.gen(function*() {
+      // Another part still runs, so the end of the response is not what interrupts them.
+      const { events, open, stream } = makeApi()
+      const { fiber, results } = yield* reading(stream("{ user { id ... @defer { waits } } all @stream { fragile } }"))
+      expect(results.slice(1)).toMatchObject([{ completed: [{ id: "1", errors: [{ path: ["all", 0, "fragile"] }] }], hasNext: true }])
+      expect(events.filter((event) => event.endsWith("is interrupted")).toSorted()).toEqual(["1 is interrupted", "2 is interrupted"])
+      yield* open
+      yield* Fiber.join(fiber)
+    }))
+
+  it.effect("starts nothing behind an item that ends it, while one in front of that still runs", () =>
+    Effect.gen(function*() {
+      const { events, open, stream } = makeApi({ concurrency: 5 }, 30)
+      const { fiber, results } = yield* reading(stream("{ all @stream { slow waits } }"))
+      // The third item has failed, and the first two wait.
+      expect(events.filter((event) => event === "waits starts")).toHaveLength(5)
+      expect(events.filter((event) => event === "waits is interrupted")).toHaveLength(3)
+      expect(results).toHaveLength(1)
+      yield* open
+      yield* Fiber.join(fiber)
+      expect(results.slice(1)).toEqual([
+        { incremental: [{ id: "0", items: [{ slow: "0", waits: "waits" }, { slow: "1", waits: "waits" }] }], completed: [{ id: "0", errors: [{ message: "It failed", path: ["all", 2, "slow"], locations: [{ line: 1, column: 17 }] }] }], hasNext: false }
+      ])
+      expect(events.filter((event) => event === "waits starts")).toHaveLength(5)
+    }))
+
+  it.effect("ends at the first of two items that may not be null, with the error of that one", () =>
+    Effect.gen(function*() {
+      const completed = [{ id: "0", errors: [{ message: "The value of this field may not be null", path: ["gaps", 2], locations: [{ line: 1, column: 3 }] }] }]
+      expect((yield* makeApi().run("{ gaps @stream(initialCount: 1) }")).slice(1)).toEqual([{ incremental: [{ id: "0", items: [1] }], completed, hasNext: false }])
+      expect((yield* makeApi().run("{ gaps @stream(initialCount: 2) }")).slice(1)).toEqual([{ completed, hasNext: false }])
+    }))
+
+  it.effect("ends without the errors that a null stopped inside the item that ends it", () =>
+    Effect.gen(function*() {
+      expect((yield* makeApi().run("{ all @stream { failsAll friend { failsAll } } }")).slice(1)).toEqual([
+        { completed: [{ id: "0", errors: [{ message: "It failed", path: ["all", 0, "failsAll"], locations: [{ line: 1, column: 17 }] }] }], hasNext: false }
+      ])
+    }))
+
+  it.effect("leaves out the parts inside an item that an error makes null", () =>
+    Effect.gen(function*() {
+      const { events, stream } = makeApi({}, 1)
+      // What `waits` would wait for never comes, so this does not wait for the end.
+      const { results } = yield* reading(stream("{ users @stream { failsAll friend { id ... @defer { waits } } friends @stream { id } } }"))
+      expect(results.slice(1)).toEqual([{ incremental: [{ id: "0", items: [null], errors: [expect.objectContaining({ path: ["users", 0, "failsAll"] })] }], completed: [{ id: "0" }], hasNext: false }])
+      expect(events).not.toContain("waits starts")
+    }))
+
+  it.effect("completes items together that only need what a resolver returned", () =>
+    Effect.gen(function*() {
+      // One at a time, 100 items would need 100 results.
+      expect(yield* makeApi({ concurrency: 1 }, 100).run("{ numbers @stream all { id } }")).toHaveLength(3)
+    }))
+
+  it.effect("keeps an item that an error makes null, with that error", () =>
+    Effect.gen(function*() {
+      expect((yield* makeApi({}, 2).run("{ users @stream(initialCount: 1) { id failsAll } }")).slice(1)).toEqual([
+        { incremental: [{ id: "0", items: [null], errors: [{ message: "It failed", path: ["users", 1, "failsAll"], locations: [{ line: 1, column: 39 }] }] }], completed: [{ id: "0" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("is for the list of its field, and not for the lists in that one", () =>
+    Effect.gen(function*() {
+      expect(yield* makeApi().run("{ pairs @stream(initialCount: 1) { id } }")).toEqual([
+        { data: { pairs: [[{ id: "a" }, { id: "b" }]] }, pending: [{ id: "0", path: ["pairs"] }], hasNext: true },
+        { incremental: [{ id: "0", items: [[{ id: "c" }]] }], completed: [{ id: "0" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("announces what is inside an item with that item", () =>
+    Effect.gen(function*() {
+      expect(yield* makeApi({}, 2).run(`{ users @stream(initialCount: 1) { id friends @stream(initialCount: 1) { id } ... @defer { name } } }`)).toEqual([
+        { data: { users: [{ id: "0", friends: [{ id: "2" }] }] }, pending: [{ id: "0", path: ["users", 0] }, { id: "1", path: ["users", 0, "friends"] }, { id: "2", path: ["users"] }], hasNext: true },
+        expect.objectContaining({
+          pending: [{ id: "3", path: ["users", 1] }, { id: "4", path: ["users", 1, "friends"] }],
+          incremental: expect.arrayContaining([{ id: "0", data: { name: "n0" } }, { id: "1", items: [{ id: "3" }] }, { id: "2", items: [{ id: "1", friends: [{ id: "2" }] }] }])
+        }),
+        { incremental: [{ id: "3", data: { name: "n1" } }, { id: "4", items: [{ id: "3" }] }], completed: [{ id: "3" }, { id: "4" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("inside a @defer starts when that one arrives, and never when it fails", () =>
+    Effect.gen(function*() {
+      const inside = "friends @stream(initialCount: 1) { id ... @defer { name } }"
+      expect((yield* makeApi().run(`{ user { id ... @defer { ${inside} } } }`)).slice(1)).toEqual([
+        { pending: [{ id: "1", path: ["user", "friends", 0] }, { id: "2", path: ["user", "friends"] }], incremental: [{ id: "0", data: { friends: [{ id: "2" }] } }], completed: [{ id: "0" }], hasNext: true },
+        { pending: [{ id: "3", path: ["user", "friends", 1] }], incremental: [{ id: "1", data: { name: "Bo" } }, { id: "2", items: [{ id: "3" }] }], completed: [{ id: "1" }, { id: "2" }], hasNext: true },
+        { incremental: [{ id: "3", data: { name: "Cy" } }], completed: [{ id: "3" }], hasNext: false }
+      ])
+      expect((yield* makeApi().run(`{ user { id ... @defer { failsAll ${inside} } } }`)).slice(1)).toEqual([
+        { completed: [{ id: "0", errors: [error("user", "failsAll")] }], hasNext: false }
+      ])
+    }))
+
+  it.effect("that two parts share starts once, with the first of these that arrives", () =>
+    Effect.gen(function*() {
+      const document = "{ user { id ... @defer { ...F failsAll } ... @defer { ...F } } } fragment F on User { friends @stream { id ... @defer { name } } }"
+      const results = yield* makeApi().run(document)
+      expect(results.flatMap((result) => "pending" in result ? result.pending ?? [] : []).map(({ path }) => path)).toEqual([["user"], ["user"], ["user", "friends"], ["user", "friends", 0], ["user", "friends", 1]])
+      expect(results.at(-1)).toMatchObject({ incremental: [{ data: { name: "Bo" } }, { data: { name: "Cy" } }], hasNext: false })
+      // What is in an item waits for the item, and not for these parts, so it does not come for each of them.
+      const both = yield* makeApi().run(document.replace(" failsAll", ""))
+      expect(both.flatMap((result) => "pending" in result ? result.pending ?? [] : [])).toHaveLength(5)
+    }))
+
+  it.effect("sends the whole list when that belongs below the place of its part, because clients lose items there", () =>
+    Effect.gen(function*() {
+      const decided: Array<boolean> = []
+      const results = yield* Stream.runCollect(makeApi().stream("{ user { friend { id } ... @defer { friend { friends @stream(label: \"more\") { id } } } } }", { onDecided: (_, isIgnored) => decided.push(isIgnored) }))
+      expect(results.slice(1)).toEqual([{ incremental: [{ id: "0", subPath: ["friend"], data: { friends: [{ id: "2" }, { id: "3" }] } }], completed: [{ id: "0" }], hasNext: false }])
+      expect(decided.filter((isIgnored) => isIgnored)).toHaveLength(1)
+      expect((yield* makeApi().run("{ user { friend { id } ... @defer { friend { friend { friends @stream { id } } } } } }")).slice(1)).toHaveLength(1)
+      // An error is not left out.
+      expect((yield* makeApi().run("{ user { friend { id } ... @defer { friend { friends @stream(initialCount: -1) { id } } } } }")).slice(1)).toMatchObject([
+        { incremental: [{ data: { friends: null }, errors: [{ path: ["user", "friend", "friends"] }] }] }
+      ])
+    }))
+
+  it.effect("is ignored only where its list belongs below the place of a part, also when another place has the same selections", () =>
+    Effect.gen(function*() {
+      const document = `{ user { early: member { ... on User { id } } ... @defer { early: member { ...F } late: member { ...F } } } }
+        fragment F on Self { ... on User { member { ... on User { friends @stream { id } } } } }`
+      const friends = [{ id: "2" }, { id: "3" }]
+      expect((yield* makeApi().run(document)).slice(1)).toEqual([
+        {
+          pending: [{ id: "1", path: ["user", "late", "member", "friends"] }],
+          incremental: [
+            { id: "0", subPath: ["early"], data: { member: { friends } } },
+            { id: "0", data: { late: { member: { friends: [] } } } }
+          ],
+          completed: [{ id: "0" }],
+          hasNext: true
+        },
+        { incremental: [{ id: "1", items: friends }], completed: [{ id: "1" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("sends the errors of all items that come together", () =>
+    Effect.gen(function*() {
+      const errors = [error("all", 0, "fails"), error("all", 1, "fails"), error("all", 2, "fails")]
+      expect((yield* makeApi().run("{ all @stream { fails } }")).slice(1)).toEqual([
+        { incremental: [{ id: "0", items: [{ fails: null }, { fails: null }, { fails: null }], errors }], completed: [{ id: "0" }], hasNext: false }
+      ])
+    }))
+
+  it.effect("is not announced when a null takes the place of its list", () =>
+    Effect.gen(function*() {
+      expect(yield* makeApi().run("{ user { friends @stream { id } failsAll } }")).toEqual([{ data: { user: null }, errors: [error("user", "failsAll")] }])
+    }))
+
+  it.effect("gives every item of a long list once and in order, and lets another list have its turn", () =>
+    Effect.gen(function*() {
+      const { run } = makeApi({ concurrency: 2 }, 260)
+      const results = yield* run("{ numbers @stream(initialCount: 3) more: numbers @stream all @stream(initialCount: 120) { id friend { id } } }")
+      const itemsOf = (id: string) => results.flatMap((result) => "incremental" in result ? result.incremental ?? [] : []).flatMap((entry) => entry.id === id && "items" in entry ? entry.items : [])
+      const indexes = Array.from({ length: 260 }, (_, index) => index)
+      expect(itemsOf("0")).toEqual(indexes.slice(3))
+      expect(itemsOf("1")).toEqual(indexes)
+      expect(itemsOf("2")).toEqual(indexes.slice(120).map((index) => ({ id: `${index}`, friend: { id: "2" } })))
+      // The second list does not wait for the end of the first one.
+      expect(results[1]).toMatchObject({ incremental: [{ id: "0" }, { id: "1" }] })
+    }))
+
+  it.effect("fails when its items are too much work, and the client keeps those that it has", () =>
+    Effect.gen(function*() {
+      const results = yield* makeApi({ concurrency: 1, limits: { work: 200, listSize: 1 } }, 400).run("{ numbers @stream(initialCount: 1) }")
+      expect(results[0]).toMatchObject({ data: { numbers: [0] } })
+      expect(results.at(-1)).toEqual({ completed: [{ id: "0", errors: [{ message: tooMuch(200) }] }], hasNext: false })
+      expect(results.length).toBeGreaterThan(2)
+    }))
+
+  it.effect("fails when the announcements inside an item are too much work, and then does not give that item", () =>
+    Effect.gen(function*() {
+      const { run } = makeApi({ limits: { work: 300, listSize: 1 } })
+      const results = yield* run(`{ users @stream(initialCount: 3) { id } all @stream { id ... @defer(label: "${"b".repeat(60_000)}") { name } } }`)
+      expect(results.slice(1)).toEqual([{ completed: [{ id: "0", errors: [{ message: tooMuch(300) }] }], hasNext: false }])
+      const others = yield* run(`{ all @stream { friends @stream(label: "${"b".repeat(60_000)}") { id } } }`)
+      expect(others.slice(1)).toEqual([{ completed: [{ id: "0", errors: [{ message: tooMuch(300) }] }], hasNext: false }])
+    }))
+})
+
 describe("planning a document with @defer", () => {
   it.effect("ignores the uses that it finds after it has read more than the limit of selections, and refuses nothing", () =>
     Effect.gen(function*() {
@@ -519,9 +824,13 @@ describe("the parts of a request", () => {
       expect(second).toMatchObject({ incremental: [{ data: { friend: { id: "2" } } }], hasNext: false })
     }))
 
-  it.effect("count for the outcome of the operation, which is counted once", () =>
+  it.effect.each([
+    ["a field of a @defer", "{ user { id ... @defer { fails } } }"],
+    ["an item of a @stream", "{ users @stream { fails } }"],
+    ["the end of a @stream", "{ all @stream { failsAll } }"]
+  ] as const)("count for the outcome of the operation, which is counted once, with an error in %s", ([, document]) =>
     Effect.gen(function*() {
-      const metrics = yield* Effect.provideService(Effect.andThen(makeApi().run("{ user { id ... @defer { fails } } }"), Metric.snapshot), Metric.MetricRegistry, new Map())
+      const metrics = yield* Effect.provideService(Effect.andThen(makeApi().run(document), Metric.snapshot), Metric.MetricRegistry, new Map())
       const outcomes = metrics.flatMap(({ attributes = {}, state }) => "outcome" in attributes && "count" in state ? [[attributes["outcome"], Number(state.count)]] : [])
       expect(outcomes).toEqual([["partial", 1]])
     }))
@@ -597,6 +906,7 @@ describe("the arguments of a request in parts", () => {
     ["1,000 values in one part with many objects", `{ root { ... @defer { items { ${long} } } } }`, 300, 300, 10],
     ["1,000 values in many parts", `{ root { items { ... @defer { ${twenty(long)} } } } }`, 15, 300, 10],
     ["1,000 values of the schema in many parts", `{ root { items { ... @defer { ${twenty("usual")} } } } }`, 15, 300, 10],
+    ["1,000 values in the items of a @stream", `{ root { items @stream { ${twenty(long)} } } }`, 15, 300, 10],
     ["1,000 fields in many parts", `{ root { items { ... @defer { ${twenty("first")} } } } }`, 100, 2_000, 1_020]
   ] as const)("gives others a turn after at most about %s", ([, document, length, expected, highest]) =>
     Effect.gen(function*() {
