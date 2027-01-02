@@ -648,6 +648,13 @@ describe("the limit of work", () => {
       ])
     }))
 
+  it.effect("says in a part of a mutation that nothing is undone", () =>
+    Effect.gen(function*() {
+      const document = `mutation { user { id ... @defer { name ... @defer(label: "${"b".repeat(60_000)}") { friend { id } } } } }`
+      const errors = [{ message: `${tooMuch(300)}. What it wrote before that is not undone` }]
+      expect((yield* makeApi({ limits: { work: 300 } }).run(document)).slice(1)).toEqual([{ completed: [{ id: "0", errors }], hasNext: false }])
+    }))
+
   it.effect("counts what a document repeats: the parts that share a field, the places below a part, and the reading for each part", () =>
     Effect.gen(function*() {
       const limit = Effect.fnUntraced(function*(document: string) {

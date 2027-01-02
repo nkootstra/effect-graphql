@@ -266,13 +266,13 @@ const planSelections = <R>(
     hasChecks ||= bindCheck !== undefined
     let located: ReadonlyArray<Location> | undefined
     const locations = () => located ??= offsetsOf(responseKey).map(locate)
-    const { below, part } = divided?.fields.get(responseKey) ?? {}
+    const place = divided?.fields.get(responseKey)
 
     const named = namedType(declaration?.output)
     const children = group.flatMap(({ selectionSet }) => selectionSet === undefined ? [] : [selectionSet])
     const planBelow = (name: string, countBelow?: (size: number) => void) => {
       const type = types.get(name)
-      return type?.kind === "Object" ? planSelections(children, context, type, depth + 1, countBelow, below) : { bind: () => [], read: 0 }
+      return type?.kind === "Object" ? planSelections(children, context, type, depth + 1, countBelow, place?.below) : { bind: () => [], read: 0 }
     }
     // Every object of a response asks for this, and a document can select one field very often.
     let size: number | undefined
@@ -282,7 +282,7 @@ const planSelections = <R>(
     // Each request plans the others, and values below different types that have the same selections share these.
     const bindChildren = !isComposite(named) ? undefined
       : named.kind === "Object" && count === undefined ? bindOnce(memoized((name) => planBelow(name)), most)
-      : share(children, depth, most, planBelow, below)
+      : share(children, depth, most, planBelow, place?.below)
 
     return (values: VariableValues, budget: InputBudget): Selection => ({
       responseKey,
@@ -290,7 +290,7 @@ const planSelections = <R>(
       get locations() {
         return locations()
       },
-      ...(part === undefined ? {} : { later: part }),
+      ...(place?.part && { later: place.part }),
       ...(bindCheck === undefined ? {} : { check: bindCheck(values, budget) }),
       ...(bindArguments === undefined ? {} : { args: bindArguments(values, budget) }),
       ...(bindChildren === undefined ? {} : { most, ...bindChildren(values, budget) })
@@ -300,7 +300,7 @@ const planSelections = <R>(
   return {
     bind: bindGuard === undefined ? bindFields : (values, budget) => [{ responseKey: "", field: "", guard: bindGuard(values, budget) }, ...bindFields(values, budget)],
     read,
-    properties: count === undefined && !hasChecks && [...divided?.fields.values() ?? []].every(({ part }) => part === undefined) ? propertiesOf(parent, groups) : undefined
+    properties: count === undefined && !hasChecks && (divided === undefined || [...divided.fields.values()].every(({ part }) => part === undefined)) ? propertiesOf(parent, groups) : undefined
   }
 }
 
