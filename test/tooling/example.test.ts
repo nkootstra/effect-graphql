@@ -91,7 +91,7 @@ const fixture = (files: Readonly<Record<string, string>> = {}) => {
   const projects = temporaryDirectory()
   vi.stubEnv("TMPDIR", projects)
   onTestFinished(() => void vi.unstubAllEnvs())
-  const input = [join(root, "library.tgz"), join(root, "example"), repositoryRoot] as const
+  const input = [join(root, "library.tgz"), join(root, "example"), repositoryRoot, "http"] as const
   return { input, pid, projects, check: () => checkExample(...input) }
 }
 
@@ -136,6 +136,16 @@ cd ../my-api
     expect(exchanges.map(({ status }) => status)).toEqual(["200", "294", "200", "200", "422"])
     // The HTTP specification requires this of a client. The route ignores it, so no response shows that it is missing.
     for (const { command } of exchanges) expect(command).toContain("-H 'Accept: application/graphql-response+json'")
+  })
+
+  it.each([
+    ["database", ["200", "200", "294", "200"]],
+    ["authentication", ["401", "294", "294", "200"]],
+    ["subscriptions", ["200", "200"]]
+  ])("covers every request in the README of examples/%s", (name, statuses) => {
+    const { copy, exchanges } = readInstructions(readFileSync(join(repositoryRoot, "examples", name, "README.md"), "utf8"))
+    expect(copy).toContain(`cp -R examples/${name}/src `)
+    expect(exchanges.map(({ status }) => status)).toEqual(statuses)
   })
 
   it.each([

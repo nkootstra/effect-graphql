@@ -12,13 +12,13 @@ The second command enables the commit message hook. If you already use local hoo
 | Command | What it does |
 |---|---|
 | `pnpm run lint` | Lints everything |
-| `pnpm run typecheck` | Checks the library, its type contracts, the example and the scripts |
+| `pnpm run typecheck` | Checks the library, its type contracts, the examples and the scripts |
 | `pnpm run test` | Runs all tests |
 | `pnpm run build` | Builds ESM and declarations into `packages/graphql/dist` |
 | `pnpm run check:native-effect` | Checks that the library stays a native Effect library |
 | `pnpm run check:coverage` | Runs the conformance cases and compares them with the list of rules |
 | `pnpm run check:docs` | Builds the library, compiles every TypeScript block of the documents with it, and runs the blocks whose output is shown |
-| `pnpm run check:package` | Packs the library, inspects the archive, and uses it from a new project and from a copy of `examples/http`. Needs the npm registry, and Node 22.19 or later in the 22 line |
+| `pnpm run check:package` | Packs the library, inspects the archive, and uses it from a new project and from a copy of each example. Needs the npm registry, and Node 22.19 or later in the 22 line |
 | `pnpm run check` | Runs all of the above |
 | `pnpm run measure` | Measures the library and compares the result with its budgets. Needs Node 22.19 or later in the 22 line, and is not part of `check` |
 | `pnpm run nightly` | Compares the library, the pinned GraphQL.js and its newest commit. Needs the network, and is not part of `check` |
@@ -122,7 +122,7 @@ A test must fail when the behavior it names breaks. Break the code, see the test
 - **Each `ts` block is a module of its own.** It imports what it uses, as the reader has to do.
 - **A block that others import has its name in the first line,** such as `// schema.ts`. Blocks of the same document can then import `./schema.ts`.
 - **A function that the reader has to write** is a `declare const` with a comment that says so. Write it out when the example runs.
-- **Write "This prints:" right before the output of a program.** The check then runs the program and compares. It refuses an output after a `ts` block, or after a command such as `node main.ts`, without that line, because nothing would check it. A GraphQL request after a program is no output. It does not run other commands. `check:package` does that for the first server of the package README and for `examples/http`.
+- **Write "This prints:" right before the output of a program.** The check then runs the program and compares. It refuses an output after a `ts` block, or after a command such as `node main.ts`, without that line, because nothing would check it. A GraphQL request after a program is no output. It does not run other commands. `check:package` does that for the first server of the package README and for the examples.
 - **Write TypeScript in a `ts` block,** also when it is short. Every block needs a language that the check knows, and starts at the beginning of its line, also below a list. There is no way to exempt a `ts` block that the reader sees.
 
 ### Conformance cases
