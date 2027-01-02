@@ -1,7 +1,7 @@
 /**
  * Runs cases with this library in a process of its own, and prints an
  * EngineReport. All of it goes through the public API, except for responses in
- * parts, which that does not give yet.
+ * parts, which the library also has to say which directives it ignores for.
  *
  * Usage: run.ts < cases.json
  */

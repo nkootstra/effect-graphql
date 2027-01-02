@@ -111,13 +111,13 @@ To answer requests of clients, [serve it over HTTP](#serve-it-over-http). The re
 
 | Supported | Not supported yet |
 |---|---|
-| Queries and mutations with names, more than one operation in a document, aliases | Responses in parts |
-| [Subscriptions](#subscriptions), after 0.1.0-beta.0, in your own process or as server-sent events | Subscriptions over WebSocket |
+| Queries and mutations with names, more than one operation in a document, aliases | Subscriptions over WebSocket |
+| [Subscriptions](#subscriptions), after 0.1.0-beta.0, in your own process or as server-sent events | |
 | Arguments with literals, lists, input objects and variables, and defaults of all of these | |
 | Objects, interfaces, unions, lists, enums, the five built-in scalars and your own | |
 | Merging of fields with the same response key, fragments, and `__typename` | |
 | `@skip`, `@include`, and directives of your own | |
-| [`@defer` and `@stream`](#defer-and-stream), experimental and after 0.1.0-beta.0, which change nothing in the response yet | |
+| [`@defer` and `@stream`](#defer-and-stream), with a response in parts, experimental and after 0.1.0-beta.0 | |
 | Introspection with `__schema` and `__type` | |
 
 The whole document is checked before anything runs.
@@ -222,7 +222,7 @@ curl http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -d '{"que
 | `path` | | The path of the endpoint |
 | `services` | None | A layer with the services of one request, such as the viewer and the loaders. Its name is `request` in 0.1.0-beta.0 |
 | `maxBodySize` | 256 KiB | The largest body. The bytes are counted while they arrive, whatever `Content-Length` says, and nothing of a larger body is parsed |
-| `timeout` | 30 seconds | How long the body may take to arrive, and then how long the operation may run |
+| `timeout` | 30 seconds | How long the body may take to arrive, and then how long the operation may run, with [all its parts](#parts-over-http) |
 | `keepAlive` | 15 seconds | How often [a subscription](#subscriptions-over-http) sends a line that says nothing, so that no proxy closes the connection. After 0.1.0-beta.0 |
 | `maxSubscriptionDuration` | None | How long a subscription may stay open. After 0.1.0-beta.0 |
 | `allowedOrigins` | None | The [other websites](#requests-from-browsers) that may use the endpoint, or `"*"` for all of them |
@@ -328,7 +328,8 @@ The last column says who decides that: the specification with a *must* or a *sho
 | `POST` with a query or a mutation as `application/json` | Runs it. 200 without errors | Must, and should for the status |
 | The same, and a field fails or the operation is stopped by a limit or the deadline | 294, also when `data` is `null` | Should. 200 is an option for clients or proxies that do not know 294 |
 | `GET` with a query in the parameters of the URL | As for `POST` | Library: `GET` is optional |
-| `HEAD` | As for `GET`, without the body. It runs the query | HTTP |
+| A query or a mutation with an active `@defer` or `@stream`, whose `Accept` has `multipart/mixed;incrementalSpec=v0.2`, after 0.1.0-beta.0 | 200 with [the parts](#parts-over-http), also when some have errors. Without that in `Accept`, one complete response | Library: the specification has no responses in parts |
+| `HEAD` | As for `GET`, without the body. It runs the query, and nothing after the first result when that comes in parts | HTTP |
 | `GET` or `HEAD` with a mutation | 405 with `Allow: POST` | Must not run. Should for the status |
 | A subscription, in a schema that has these, after 0.1.0-beta.0 | 200 with [server-sent events](#subscriptions-over-http). 406 when `Accept` does not allow `text/event-stream`, and 405 for `HEAD` | Library: the specification has no subscriptions |
 | `OPTIONS` | 204 with `Allow`, and the headers of CORS for `allowedOrigins` | Library |
@@ -377,7 +378,7 @@ The library uses the spans, metrics and logs of Effect. Your application chooses
 |---|---|
 | `GraphQL.compile` | Compiling a schema |
 | `GraphQL.prepare` | Parsing and checking a document |
-| `GraphQL.operation` | Running an operation, with the attributes `graphql.operation.type`, `graphql.operation.outcome` and, if the client gave one, `graphql.operation.name` |
+| `GraphQL.operation` | Running an operation, also with [all its parts](#defer-and-stream), with the attributes `graphql.operation.type`, `graphql.operation.outcome` and, if the client gave one, `graphql.operation.name` |
 | `GraphQL.execute` | All of `Gql.execute`, around the two before |
 | `GraphQL.subscribe` | Starting a subscription. It ends when the stream is there, and each event then has a `GraphQL.operation`. After 0.1.0-beta.0 |
 
@@ -393,6 +394,7 @@ A field has no span of its own, because a response can have thousands of them. G
 
 - `type` is `query`, `mutation` or, after 0.1.0-beta.0, `subscription`. An operation of the last one is one event.
 - `outcome` of an operation is `success`, `partial` (data with errors), `failed` (no data left), `stopped` (by `limits.work`), `interrupted` (by a client that left, or a deadline) or `defect`.
+- **An operation with parts** is counted once, with the outcome of all parts together: `partial` when one of them has an error, `stopped` when `limits.work` ended it, and `interrupted` when the `timeout` did. Its span and its duration last until the last part is ready. They include the time in which the client has not taken an earlier result, because nothing new starts then. So a slow client makes them longer, up to the `timeout`. The time for the last part, and for a response without parts, is not in them. For `HEAD` only the first result runs, so the outcome is that of the first result.
 - `outcome` of a subscription is `complete` (its source ended), `failed` (its source or its services failed), `interrupted` (its client left or did not read, or its longest duration was over) or `defect` (the services of an event died). A source that dies is `failed`, because its stream then fails with a `SubscriptionError`. When you run the stream yourself, how you end it counts too: `interrupted` when you take no more results, and `failed` or `defect` when what you do with a result fails or dies. The operations of the events have their own outcomes.
 - `reason` is `parse`, `validate`, `select`, `variables`, `work` or, after 0.1.0-beta.0, `operation` for one of a type that does not run there: a subscription for `execute`, and a query or a mutation for `subscribe`. What the HTTP route refuses for another reason, such as the origin or the method, is not in it. The span of the request has its status.
 
@@ -921,7 +923,7 @@ const user = Gql.field({
 
 **These are experimental, and exist after 0.1.0-beta.0.** They come from [a proposal](https://github.com/graphql/graphql-spec/pull/1110) that is not in the GraphQL specification yet. They can change in a minor version when the proposal does.
 
-With them, a client says which fields of a fragment or items of a list may come later than the rest. **The library does not send anything later yet.** It accepts the directives, checks how they are used, and gives one complete response. The proposal allows that, so clients have to accept it. So for now they only let your server take documents that are written for servers that do send parts.
+With them, a client says which fields of a fragment or items of a list may come later than the rest. So a page can show what is there, and add what is slow.
 
 They are off until your schema lists them, and it can list one without the other:
 
@@ -929,11 +931,86 @@ They are off until your schema lists them, and it can list one without the other
 const api = Gql.schema({ query, directives: [Gql.defer, Gql.stream] })
 ```
 
-Introspection and `toSDL` then have them too. Without that, a document that uses one is not valid. No directive of your own can have the name `defer` or `stream`.
+**Listing them is the only switch in your server.** Clients can then also ask for [parts over HTTP](#parts-over-http), and a proxy in front of it has to pass these on. Leave a directive out of the list to turn its parts off. That also refuses every document that uses it, because such a document is then not valid. Introspection and `toSDL` have the directives that you list. No directive of your own can have the name `defer` or `stream`.
+
+`Gql.executeIncrementally` gives the parts in your own process, as a `Stream`. Here `compiled` is the compiled `api`, and `users` the layer from [the first example](#run-a-query):
+
+```ts
+import { Console, Stream } from "effect"
+
+const document = `{ user(id: "1") { id ... @defer { name } } }`
+
+const program = Gql.executeIncrementally(compiled, { document }, { services: users, timeout: "30 seconds" }).pipe(
+  Stream.runForEach((result) => Console.log(JSON.stringify(result)))
+)
+```
+
+```json
+{"data":{"user":{"id":"1"}},"pending":[{"id":"0","path":["user"]}],"hasNext":true}
+{"incremental":[{"id":"0","data":{"name":"Ada"}}],"completed":[{"id":"0"}],"hasNext":false}
+```
+
+The first result has the fields that do not wait, and `pending` says which parts will come. Each later result has fields or items in `incremental`, and `completed` says for which parts that was all. When nothing comes later, or the request cannot run, there is one result without `hasNext`. `Gql.execute` never divides a response: it gives the same document one complete result, which the proposal allows.
+
+- **Give the services of the request as the option `services`.** They live until the last part. `Stream.provide` can share them with another request, when your application has built the same layer. Each run of the stream is a new execution, and ending it early interrupts the parts that still run.
+- **An error in a part stays in that part.** A field that may not be `null` and fails takes only its part with it: `completed` then has the `errors`, and what the client already has stays. A list keeps the items before one that fails in this way, and the rest of it does not come.
+- **What the library does not postpone.** A directive only *allows* it. A list with `@stream` comes whole when it can belong to an object that the client already has without it, because some clients lose its items there. In a document that would take too much reading to divide, above the limit `selections`, the uses after that are ignored.
+- **`@stream` postpones the work below the items.** The resolver of the list still returns all of them at once, so a slow query for the list itself does not get faster.
+- **A part reads the objects that your resolvers returned when it runs,** which is after the client has the first result. If your application changes such an object before that, the part has the new values. The library copies a list with `@stream`, but not the objects in it.
+- **Parts of a mutation run after all its root fields,** so they can see what later ones wrote.
+- **A null `if` or `initialCount`, or a negative `initialCount`,** is an error of its field when the response can come in parts. `execute` does not read these and gives no error.
+- **The limits are those of the whole request.** All parts share its permits and its [work](#work), and each announced part counts as work too. When that is too much, each part that did not arrive gets the error.
+- **A slow client holds up the parts.** Nothing new starts while a result waits to be taken. After the `timeout` the execution ends, and its services are released, also when nobody reads. Whoever reads on then gets the result that waited and a last one with the error.
+- **Items come in the order of the list.** Those that are ready wait in memory behind a slow one, as they do for a response at once. Only `limits.work` bounds how many.
 
 - A document is also not valid when it uses one at the root of a mutation or a subscription, `@stream` on a field that is not a list, a label twice, or a variable as a label. Neither is one that selects a field with `@stream` and another one with the same key.
 - A subscription can only have them with an argument `if` that is `false`, because each event has one response. With a variable that is something else, the subscription does not start, also when no event would reach the directive. What `@skip` or `@include` leaves out does not count.
-- The library reads the arguments `if` and `initialCount` nowhere else, so a value such as `-1` or a variable that is `null` is no error yet.
+
+#### Parts over HTTP
+
+The [HTTP route](#serve-it-over-http) sends parts to a client that asks for version 0.2 of [the format](https://specs.apollo.dev/incremental/v0.2/). Every other client gets one complete JSON response for the same document:
+
+```sh
+curl -N http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' \
+  -H 'Accept: multipart/mixed;incrementalSpec=v0.2, application/json' \
+  -d '{"query":"{ user(id: 1) { id ... @defer { name } } }"}'
+```
+
+```
+
+---
+content-type: application/json; charset=utf-8
+
+{"data":{"user":{"id":"1"}},"pending":[{"id":"0","path":["user"]}],"hasNext":true}
+---
+content-type: application/json; charset=utf-8
+
+{"incremental":[{"id":"0","data":{"name":"Ada"}}],"completed":[{"id":"0"}],"hasNext":false}
+-----
+```
+
+These clients were tried with it:
+
+| Client | What it gets |
+|---|---|
+| Apollo Client 4.3.12 with `incrementalHandler: new GraphQL17Alpha9Handler()` from `@apollo/client/incremental` | Parts. When a part fails, `dataState` stays `"streaming"` after the last one, so look at `error` and `networkStatus` |
+| The same with `Defer20220824Handler` | One complete response |
+| `@urql/core` 6.0.4 | One complete response, because its `Accept` has no version |
+
+- **The client also has to accept JSON,** and not prefer it. A response without parts is JSON, so a client that accepts only `multipart/mixed` gets 406. In a schema with subscriptions, it can accept `text/event-stream` in the place of JSON.
+- **The status is 200 for every response in parts,** because it is sent before the parts have run. So look for errors in the response, or at [the outcome of the operation](#observe-requests), and not at the status.
+- **`timeout` is for all parts together,** and also holds while the client does not read. What did not arrive gets an error. The connection of a client that does not read stays open until your server closes it, [as for every response](#deadlines).
+- **A response that is cut off** has no `-----` at its end.
+
+The library has no test with a proxy. This is what one has to do for a body that comes in parts:
+
+| The route sends | The proxy has to |
+|---|---|
+| Each part when it is ready, and `x-accel-buffering: no` | Pass it on at once. Nginx does that because of this header, unless `proxy_ignore_headers` names it. Turn off buffering yourself in a proxy that does not know the header, because the client otherwise gets all parts at the end |
+| `content-type: multipart/mixed` without compression | Not compress this type, or send what it has after each part |
+| Nothing between two parts, which can take as long as `timeout` | Wait longer than that for the next bytes. In Nginx that is `proxy_read_timeout` |
+
+It also has to close its connection to your server when the client leaves. Otherwise the parts run on, until the `timeout` at the latest.
 
 ### Introspection
 

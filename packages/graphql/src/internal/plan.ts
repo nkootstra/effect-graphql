@@ -35,6 +35,8 @@ export interface OperationPlan extends Pick<Operation, "type"> {
   readonly bind: (values: VariableValues, budget: InputBudget) => ReadonlyArray<Selection>
   /** Does the same with the parts of `@defer`, or gives nothing when the operation has none. After `reading` selections it ignores every other `@defer`, and those around an object that it did not read yet. */
   readonly bindParts: (values: VariableValues, budget: InputBudget, reading: number, onDecided?: OnDecided) => ReadonlyArray<Selection> | undefined
+  /** Whether the document uses `@defer` or `@stream` at all. It can only do that when the schema has them. */
+  readonly canDivide: () => boolean
   /** Where the operation starts in the document. */
   readonly offset: number
   /** Estimates the work of the operation with these variables, if each list has as many items as the schema expects. */
@@ -76,7 +78,7 @@ export const planOperation = <R>(
   const bindParts: OperationPlan["bindParts"] = (values, budget, reading, onDecided) =>
     canDivide() ? plan(values, { budget: { left: reading }, onDecided, useOf: makeDeferUses() })(values, budget) : undefined
   const { offset, type } = operation
-  return { name: operation.name?.text, type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget), bindParts, offset, estimate, findPostponed }
+  return { name: operation.name?.text, type, types, variables, locate, bind: (values, budget) => (fixed ?? plan(values))(values, budget), bindParts, canDivide, offset, estimate, findPostponed }
 }
 
 /** Whether a variable decides about a selection or one below it. */

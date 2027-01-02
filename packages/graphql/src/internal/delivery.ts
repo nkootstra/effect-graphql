@@ -7,36 +7,56 @@ import type { Outcome } from "./telemetry.ts"
 
 export type Path = ReadonlyArray<string | number>
 
-/** Says that a part of the response will come, and where. */
+/**
+ * Says that a part of the response will come, and where.
+ *
+ * @experimental
+ */
 export interface PendingPart {
   readonly id: string
-  readonly path: Path
+  readonly path: ReadonlyArray<string | number>
   readonly label?: string
 }
 
-/** Fields for the object at the path of a part, or for one below it. */
+/**
+ * Fields for the object at the path of a part, or for one below it.
+ *
+ * @experimental
+ */
 export interface PartData {
   readonly id: string
   /** Where the object is below the path of the part. */
-  readonly subPath?: Path
+  readonly subPath?: ReadonlyArray<string | number>
   readonly data: ResponseMap
   readonly errors?: ReadonlyArray<ResponseError>
 }
 
-/** More items for the list at the path of a part. */
+/**
+ * More items for the list at the path of a part.
+ *
+ * @experimental
+ */
 export interface PartItems {
   readonly id: string
   readonly items: ReadonlyArray<ResponseValue>
   readonly errors?: ReadonlyArray<ResponseError>
 }
 
-/** Says that nothing more comes for a part. Without `errors` all of it has arrived. With them, only fields that other parts also have can come, with one of those or earlier with this one, and a list keeps the items that came before. */
+/**
+ * Says that nothing more comes for a part. Without `errors` all of it has arrived. With them, only fields that other parts also have can come, with one of those or earlier with this one, and a list keeps the items that came before.
+ *
+ * @experimental
+ */
 export interface CompletedPart {
   readonly id: string
   readonly errors?: ReadonlyArray<ResponseError>
 }
 
-/** The first result, when more comes after it. */
+/**
+ * The first result, when more comes after it.
+ *
+ * @experimental
+ */
 export interface InitialResult {
   readonly errors?: ReadonlyArray<ResponseError>
   readonly data: ResponseMap
@@ -44,7 +64,11 @@ export interface InitialResult {
   readonly hasNext: true
 }
 
-/** What comes after the first result. */
+/**
+ * What comes after the first result.
+ *
+ * @experimental
+ */
 export interface UpdateResult {
   readonly pending?: ReadonlyArray<PendingPart>
   readonly incremental?: ReadonlyArray<PartData | PartItems>
@@ -130,10 +154,13 @@ interface DeliverOptions<R> {
   /** What the first result leaves for later. It is complete when `first` has ended. */
   readonly unfinished: Unfinished<R>
   readonly complete: (object: LaterObject, selected: ReadonlyArray<Selection>) => Effect.Effect<PartResult<R>, never, R>
-  readonly send: (result: ExecutionResult | InitialResult | UpdateResult) => Effect.Effect<void>
+  /** Hands over a result, and gives an effect that ends when the client has taken it. */
+  readonly send: (result: ExecutionResult | InitialResult | UpdateResult) => Effect.Effect<Effect.Effect<void>>
   /** How many parts and groups of items may run at the same time. */
   readonly concurrency: number
   readonly scope: Scope.Scope
+  /** Whether nobody wants what comes after the first result, which then ends as if nothing did. */
+  readonly onlyFirst: boolean
   /** How long the response may still take. */
   readonly left: Duration.Duration
   readonly stoppedByTime: string
@@ -150,9 +177,13 @@ const withErrors = (errors: ReadonlyArray<ResponseError>) => errors.length === 0
  * are there, and the items of a list in order, as soon as they are ready. What
  * is ready at the same time comes together, and nothing starts while the client
  * has not taken what was sent before. `makeGroups` knows what is in each part.
+ *
+ * It waits for the client no longer than the response may take, and never for
+ * the last result. What it holds for the request can then be released, also
+ * when a client does not read on.
  */
 export const deliver = Effect.fnUntraced(function*<R>(
-  { complete, concurrency, countPart, findStopped, first, left, scope, send, stoppedByTime, unfinished }: DeliverOptions<R>
+  { complete, concurrency, countPart, findStopped, first, left, onlyFirst, scope, send, stoppedByTime, unfinished }: DeliverOptions<R>
 ): Effect.fn.Return<readonly [Outcome, ExecutionResult], never, R> {
   const end = (yield* Clock.currentTimeMillis) + Duration.toMillis(left)
   const inTime = <A, R2>(effect: Effect.Effect<A, never, R2>) =>
@@ -160,7 +191,7 @@ export const deliver = Effect.fnUntraced(function*<R>(
   const sendOnly = (outcome: Outcome, result: ExecutionResult) => Effect.as(send(result), [outcome, result] as const)
 
   const begun = yield* inTime(first)
-  if (Option.isNone(begun)) return yield* sendOnly("stopped", { errors: [{ message: stoppedByTime }], data: null })
+  if (Option.isNone(begun)) return yield* sendOnly("interrupted", { errors: [{ message: stoppedByTime }], data: null })
   const [firstOutcome, result] = begun.value
   const { data, errors = [] } = result
   if (data === null || data === undefined) return yield* sendOnly(firstOutcome, result)
@@ -177,7 +208,12 @@ export const deliver = Effect.fnUntraced(function*<R>(
   })
   if (!groups.begin(unfinished, data)) return yield* sendOnly("stopped", { errors: [...errors, { message: findStopped() ?? "" }], data: null })
   if (!groups.hasOpen()) return yield* sendOnly(firstOutcome, result)
-  yield* send({ ...withErrors(errors), data, pending: groups.takeUpdate().pending, hasNext: true })
+  const isTaken = yield* send({ ...withErrors(errors), data, pending: groups.takeUpdate().pending, hasNext: true })
+  if (onlyFirst) return [firstOutcome, result]
+  // Nobody runs this without asking for the first result, so that one does not wait long.
+  yield* isTaken
+  /** Whether the client took the last result before the time was over. */
+  let isInTime = true
 
   const running = yield* Scope.fork(scope)
   /** What a task gave. `finish` is for the groups, and says whether the request may do what follows. */
@@ -193,14 +229,14 @@ export const deliver = Effect.fnUntraced(function*<R>(
   let outcome = firstOutcome
   while (groups.hasOpen()) {
     while (fibers.size < concurrency) {
-      const task = groups.next()
+      const task = isInTime ? groups.next() : undefined
       if (task === undefined) break
       fibers.set(task, yield* Effect.forkIn(Effect.flatMap(
         Effect.exit(run(task)),
         (exit) => Queue.offer(results, [task, exit])
       ), running))
     }
-    const ready = yield* inTime(Queue.take(results))
+    const ready = isInTime ? yield* inTime(Queue.take(results)) : Option.none()
     // Others can be ready in the same turn.
     yield* Effect.yieldNow
     const done = [...Option.toArray(ready), ...yield* Queue.clear(results)]
@@ -228,14 +264,15 @@ export const deliver = Effect.fnUntraced(function*<R>(
     const { completed, incremental, pending } = groups.takeUpdate()
     // A part can be ready while the groups that need it still wait for another one.
     if (pending.length + incremental.length + completed.length > 0) {
-      yield* send({
+      const taken = yield* send({
         ...(pending.length === 0 ? {} : { pending }),
         ...(incremental.length === 0 ? {} : { incremental }),
         ...(completed.length === 0 ? {} : { completed }),
         hasNext: groups.hasOpen()
       })
+      if (groups.hasOpen()) isInTime = Option.isSome(yield* inTime(taken))
     }
-    if (stopped !== undefined) return ["stopped", result]
+    if (stopped !== undefined) return [findStopped() === undefined ? "interrupted" : "stopped", result]
   }
   return [outcome, result]
 })
