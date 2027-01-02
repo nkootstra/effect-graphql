@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process"
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import process, { env, execPath, kill } from "node:process"
 import { integrityOf } from "./tarball.ts"
 
@@ -57,13 +57,13 @@ export const inTemporaryDirectory = async (name: string, use: (directory: string
  * Follows the README of the example from a checkout with only the example and the packed library:
  * copies it to a directory outside, installs the archive there, starts the server and sends each documented request.
  */
-export const checkExample = (tarball: string, example: string, repository: string): Promise<void> =>
+export const checkExample = (tarball: string, example: string, repository: string, name = basename(example)): Promise<void> =>
   inTemporaryDirectory("example", async (root) => {
     const { copy, exchanges, install } = readInstructions(readFileSync(join(example, "README.md"), "utf8"))
     const checkout = join(root, "checkout")
     const library = join(root, "library")
     mkdirSync(library)
-    for (const file of ["src", "package.json"]) cpSync(join(example, file), join(checkout, "examples/http", file), { recursive: true })
+    for (const file of ["src", "package.json"]) cpSync(join(example, file), join(checkout, "examples", name, file), { recursive: true })
     runIn(root)("tar", ["-xzf", tarball, "--strip-components=1", "-C", library])
     cpSync(library, join(checkout, "packages/graphql"), { recursive: true })
 

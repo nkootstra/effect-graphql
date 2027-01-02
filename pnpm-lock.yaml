@@ -36,7 +36,67 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
 
+  examples/authentication:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 4.2.3
+        version: 4.2.3(effect@4.2.3)(redis@6.4.0)
+      '@nkootstra/effect-graphql':
+        specifier: workspace:*
+        version: link:../../packages/graphql
+      effect:
+        specifier: 4.2.3
+        version: 4.2.3
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.2.3
+        version: 4.2.3(effect@4.2.3)(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1)))
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1))
+
+  examples/database:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 4.2.3
+        version: 4.2.3(effect@4.2.3)(redis@6.4.0)
+      '@effect/sql-sqlite-node':
+        specifier: 4.2.3
+        version: 4.2.3(effect@4.2.3)
+      '@nkootstra/effect-graphql':
+        specifier: workspace:*
+        version: link:../../packages/graphql
+      effect:
+        specifier: 4.2.3
+        version: 4.2.3
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.2.3
+        version: 4.2.3(effect@4.2.3)(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1)))
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1))
+
   examples/http:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 4.2.3
+        version: 4.2.3(effect@4.2.3)(redis@6.4.0)
+      '@nkootstra/effect-graphql':
+        specifier: workspace:*
+        version: link:../../packages/graphql
+      effect:
+        specifier: 4.2.3
+        version: 4.2.3
+    devDependencies:
+      '@effect/vitest':
+        specifier: 4.2.3
+        version: 4.2.3(effect@4.2.3)(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1)))
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1))
+
+  examples/subscriptions:
     dependencies:
       '@effect/platform-node':
         specifier: 4.2.3
@@ -178,6 +238,11 @@ packages:
     peerDependencies:
       effect: ^4.2.3
       redis: '>=5.1.0 <7.0.0'
+
+  '@effect/sql-sqlite-node@4.2.3':
+    resolution: {integrity: sha512-BQQ59X8XMFA15JVlrf7whiIuPs+3Wb4ry6mVTMoS3zKcKEGWOPP/CZijO9zHeqK4eAboBoz1wDJcfkIGnlZPSw==}
+    peerDependencies:
+      effect: ^4.2.3
 
   '@effect/vitest@4.2.3':
     resolution: {integrity: sha512-+CUFXhWGzpPxSqjBW+crPtbHO8DhjcjJJQY98I7wySjGnd/utzj02K2NkyD6aEmjitvtPejDdv0FYTXkFLZ5pw==}
@@ -1362,6 +1427,10 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
+
+  '@effect/sql-sqlite-node@4.2.3(effect@4.2.3)':
+    dependencies:
+      effect: 4.2.3
 
   '@effect/vitest@4.2.3(effect@4.2.3)(vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1)))':
     dependencies:

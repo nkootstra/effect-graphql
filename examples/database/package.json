@@ -1,0 +1,21 @@
+{
+  "name": "effect-graphql-example-database",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.19.0 || ^24.11.0 || ^26.0.0"
+  },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@effect/platform-node": "4.2.3",
+    "@effect/sql-sqlite-node": "4.2.3",
+    "@nkootstra/effect-graphql": "workspace:*",
+    "effect": "4.2.3"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.2.3",
+    "vitest": "5.1.2"
+  }
+}

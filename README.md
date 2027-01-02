@@ -16,6 +16,9 @@ It is not a GraphQL client. To call an existing GraphQL API from Effect, use the
 |---|---|
 | `packages/graphql` | The library, `@nkootstra/effect-graphql` |
 | `examples/http` | An HTTP server with one GraphQL route, to run and to read. It has a query, a mutation and a subscription |
+| `examples/database` | SQL tables with a loader and a transaction |
+| `examples/authentication` | A viewer for each request, authorization in the fields, and tests of a schema with replaced layers |
+| `examples/subscriptions` | Messages in rooms, sent to the clients that subscribe |
 | `scripts` | Repository checks and the pull request command |
 | `test/conformance` | GraphQL cases, and the list of specification sections they cover |
 | `test/tooling` | Tests that prove those checks can fail |

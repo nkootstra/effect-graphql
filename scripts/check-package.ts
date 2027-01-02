@@ -5,10 +5,10 @@
  *   check-package.ts                      pack, inspect and consume
  *   check-package.ts pack --out <dir>     pack and inspect; keeps the archive and its record
  *   check-package.ts consume --from <dir> consume an archive that `pack` kept
- *   check-package.ts example --from <dir> run examples/http and the server of the README with an archive that `pack` kept
+ *   check-package.ts example --from <dir> run the examples and the server of the README with an archive that `pack` kept
  */
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -74,7 +74,10 @@ const consume = (directory: string): void => {
 
 const runExample = async (directory: string): Promise<void> => {
   const tarball = packedTarball(directory)
-  await checkExample(tarball, join(root, "examples/http"), root)
+  for (const manifest of globSync("examples/*/package.json", { cwd: root }).toSorted()) {
+    await checkExample(tarball, join(root, manifest, ".."), root)
+    console.log(`PASS ${manifest}`)
+  }
   await checkQuickstart(tarball, effectVersions().at(-1) ?? "")
   console.log(`PASS example with Node ${process.version}`)
 }

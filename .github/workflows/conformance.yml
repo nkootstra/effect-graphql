@@ -215,10 +215,10 @@ jobs:
           name: package
           path: ${{ runner.temp }}/package
       - run: pnpm run test:http-conformance
-      # Real requests to the route of the library, and to the example that uses it.
+      # Real requests to the route of the library, and to the examples that use it.
       - run: pnpm run test:http
       - run: pnpm run test:example
-      # The commands in the README of that example and in the README of the library, with the packed library and outside the workspace.
+      # The commands in the READMEs of the examples and in the README of the library, with the packed library and outside the workspace.
       - run: pnpm run check:package example --from "$RUNNER_TEMP/package"
 
   # Reads of the backend, fibers and memory that are left, and times that are far above what they should be.
