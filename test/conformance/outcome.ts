@@ -72,8 +72,32 @@ export interface Outcome {
   readonly complete?: Complete
   /** The same for a response that may come in parts. Present when a `@stream` asks for a negative number of items, which is an error then. */
   readonly completeInParts?: Complete
+  /** Only for an input with `isExplained`. */
+  readonly explanation?: Explanation
   /** Only from the library, which gives one result unless the caller asks for parts: what it does then, when it acts on a directive. */
   readonly divided?: Divided
+}
+
+/** One use of `@defer`, where the fragment around it is used. A fragment that is used twice has its directives twice. */
+export interface DeferUse {
+  /** Where the directive is in the document, counted in characters. */
+  readonly offset: number
+  readonly label?: string
+  /** The use around it, as its index in the list. */
+  readonly around?: number
+  /**
+   * What GraphQL.js sends for it when the document has no other use but those
+   * around it. So these are all fields that it asks for and the ones around it
+   * do not, also those that another part could bring.
+   */
+  readonly parts: ReadonlyArray<{ readonly path: ReadonlyArray<string | number>; readonly fields: ReadonlyArray<ReadonlyArray<string | number>>; readonly hasFailed: boolean }>
+}
+
+/** What tells a right division of a response from a wrong one, when two engines divide it differently. */
+export interface Explanation {
+  readonly uses: ReadonlyArray<DeferUse>
+  /** The response to the same document with its fragments in place. GraphQL.js 17.2.0 then loses no part. */
+  readonly inPlace: Outcome
 }
 
 /** What an engine does that may ignore `@defer` and `@stream`. The response still comes at once when an error leaves nothing for its parts. */
@@ -84,7 +108,7 @@ export interface Divided extends Outcome {
   readonly isMixed: boolean
 }
 
-export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete" | "completeInParts" | "stream" | "payloads" | "divided"> {
+export interface ExpectedOutcome extends Omit<Outcome, "errors" | "origins" | "complete" | "completeInParts" | "stream" | "payloads" | "divided" | "explanation"> {
   readonly stream?: ResponseStream<ExpectedError>
   readonly errors: ReadonlyArray<ExpectedError>
   /** Resolvers in `calls` that an engine may cancel before they start, once for each call. */
@@ -119,6 +143,8 @@ export interface EngineInput {
   readonly operationName?: string
   /** The places in the document of the only uses of `@defer` and `@stream` that GraphQL.js may act on, as `Divided` has them. Without this it acts on all. */
   readonly acted?: ReadonlyArray<number>
+  /** Asks GraphQL.js for an `Explanation`, which takes one more execution for each use of `@defer`. */
+  readonly isExplained?: boolean
   /**
    * A schema coordinate to resolve, instead of a document to run. `data` is then
    * the kind and the names of what it finds, or null. The phase is `parse` for a

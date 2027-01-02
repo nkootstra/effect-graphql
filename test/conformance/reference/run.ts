@@ -10,7 +10,8 @@ import { createRequire } from "node:module"
 import { dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 import type * as GraphQL from "graphql"
-import { type Complete, type EngineInput, type EngineReport, type ErrorPosition, type Json, type Outcome, readResponse, type ResponseStream } from "../outcome.ts"
+import { type Complete, type DeferUse, type EngineInput, type EngineReport, type ErrorPosition, type Explanation, type Json, type Outcome, readResponse, type ResponseStream } from "../outcome.ts"
+import { readDeliveries } from "../deliveries.ts"
 import { makeRecorder } from "../recorder.ts"
 
 const [, , directory] = process.argv
@@ -200,7 +201,8 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
     }
     return { ...recorder.take(), paths, returned, response: readResponse(input.id, given), payloads: undefined, reason: messages(given.errors ?? []) }
   }
-  const { calls, origins, payloads, reason, response } = await execute(input.acted === undefined ? document : withoutParts(document, input.acted))
+  const acted = input.acted === undefined ? document : withoutParts(document, input.acted)
+  const { calls, origins, payloads, reason, response } = await execute(acted)
   if (payloads === undefined && !("data" in response)) return { ...response, phase: "request", reason, calls }
   const outcome: Outcome = { ...response, phase: "execute", calls, origins, ...(payloads === undefined ? {} : { payloads }) }
   // A newer version may drop this experiment, so only the pinned one says what is possible.
@@ -219,10 +221,27 @@ const runCase = async (input: EngineInput): Promise<Outcome> => {
       })
     }
   }
+  const answer = async (executed: GraphQL.OperationDefinitionNode): Promise<Outcome> => {
+    const all = await execute({ kind: graphql.Kind.DOCUMENT, definitions: [executed] })
+    return { ...all.response, ...(all.payloads === undefined ? {} : { payloads: all.payloads }), phase: "execute", calls: all.calls }
+  }
+  const explain = async (): Promise<Explanation> => {
+    const given = graphql.getOperationAST(acted, input.operationName)
+    if (given == null) throw new Error("There is no operation to explain")
+    const whole = withFragments(acted, given)
+    const uses: Array<DeferUse> = []
+    for (const { around, label, offset, only } of usesOfDefer(whole)) {
+      const { parts } = readDeliveries(input.id, (await answer(only)).payloads ?? [])
+      const own = parts.filter((part) => part.label === wantedLabel).map(({ fields, hasFailed, path }) => ({ path, fields: fields.filter((field) => !field.includes(conditionKey)), hasFailed }))
+      uses.push({ offset, ...(label === undefined ? {} : { label }), ...(around === undefined ? {} : { around }), parts: own })
+    }
+    return { uses, inPlace: await answer(whole) }
+  }
   const wrong = canDivide && operation !== undefined && operation !== null ? wrongStreams(schema, document, operation, input.variables) : []
   return {
     ...outcome,
     complete: await completeOf(canDivide ? withoutParts(document) : document),
+    ...(input.isExplained === true ? { explanation: await explain() } : {}),
     ...(wrong.length === 0 ? {} : { completeInParts: await completeOf(withoutParts(document, wrong)) })
   }
 }
@@ -360,9 +379,79 @@ const withFragments = (document: GraphQL.DocumentNode, operation: GraphQL.Operat
   const fragments = new Map(document.definitions.flatMap((node) => node.kind === graphql.Kind.FRAGMENT_DEFINITION ? [[node.name.value, node] as const] : []))
   // The visitor also reads what it puts in place, so this reaches the fragments inside fragments.
   return graphql.visit(operation, {
-    FragmentSpread: ({ name }) => {
+    FragmentSpread: ({ directives, name }) => {
       const fragment = fragments.get(name.value)
-      return fragment && { kind: graphql.Kind.INLINE_FRAGMENT, typeCondition: fragment.typeCondition, selectionSet: fragment.selectionSet }
+      return fragment && { kind: graphql.Kind.INLINE_FRAGMENT, typeCondition: fragment.typeCondition, directives, selectionSet: fragment.selectionSet }
+    }
+  })
+}
+
+/** Names the part that is asked for. No generated label is the same. */
+const wantedLabel = "the wanted part"
+
+const deferOf = (node: GraphQL.InlineFragmentNode) => node.directives?.find(({ name }) => name.value === "defer")
+
+/** The response key of a field that only has the conditions of another one. */
+const conditionKey = "conditionOfAnother"
+
+/**
+ * What is left of a fragment that another `@defer` postpones: its conditions
+ * that read a variable. A wrong value in one of them is an error of the object,
+ * also when the fields come later.
+ */
+const conditionsOf = ({ selectionSet }: GraphQL.InlineFragmentNode): ReadonlyArray<GraphQL.SelectionNode> =>
+  selectionSet.selections.flatMap((selection): ReadonlyArray<GraphQL.SelectionNode> => {
+    if (selection.kind === graphql.Kind.FRAGMENT_SPREAD) throw new Error("The fragment is not in place")
+    const directives = (selection.directives ?? []).filter(({ name }) => name.value === "skip" || name.value === "include")
+    const canBeWrong = directives.some(({ arguments: [only] = [] }) => only?.value.kind === graphql.Kind.VARIABLE)
+    if (selection.kind === graphql.Kind.FIELD) {
+      const named = (value: string) => ({ kind: graphql.Kind.NAME, value } as const)
+      return canBeWrong ? [{ kind: graphql.Kind.FIELD, alias: named(conditionKey), name: named("__typename"), directives }] : []
+    }
+    const inside = conditionsOf(selection)
+    // A fragment without any selection still reads its own conditions.
+    return inside.length === 0 && !canBeWrong ? [] : [{ ...selection, directives, selectionSet: { ...selection.selectionSet, selections: inside } }]
+  })
+
+/** Each use of `@defer` in an operation without named fragments, with the operation that has only that use and those around it. Of what the others postpone it only has the conditions. */
+const usesOfDefer = (operation: GraphQL.OperationDefinitionNode) => {
+  const found: Array<{ readonly place: string; readonly node: GraphQL.DirectiveNode; readonly chain: ReadonlyArray<string> }> = []
+  const open: Array<string> = []
+  graphql.visit(operation, {
+    InlineFragment: {
+      enter: (node, _key, _parent, path) => {
+        const directive = deferOf(node)
+        if (directive === undefined) return
+        found.push({ place: JSON.stringify(path), node: directive, chain: [...open] })
+        open.push(JSON.stringify(path))
+      },
+      leave: (node) => {
+        if (deferOf(node) !== undefined) open.pop()
+      }
+    }
+  })
+  return found.map(({ chain, node, place }) => {
+    const label = node.arguments?.find(({ name }) => name.value === "label")?.value
+    const around = found.findIndex((other) => other.place === chain.at(-1))
+    return {
+      offset: node.loc?.start ?? -1,
+      label: label?.kind === graphql.Kind.STRING ? label.value : undefined,
+      around: around === -1 ? undefined : around,
+      only: graphql.visit(operation, {
+        InlineFragment: (each, _key, _parent, path) => {
+          const directive = deferOf(each)
+          if (directive === undefined) return undefined
+          const isWanted = JSON.stringify(path) === place
+          if (!isWanted && !chain.includes(JSON.stringify(path))) {
+            const selections = conditionsOf(each)
+            const directives = each.directives?.filter((one) => one !== directive && one.name.value !== "stream") ?? []
+            return selections.length + directives.length === 0 ? null : { ...each, directives, selectionSet: { ...each.selectionSet, selections } }
+          }
+          // Each of them is active, so nothing else in its arguments matters.
+          const args = isWanted ? [{ kind: graphql.Kind.ARGUMENT, name: { kind: graphql.Kind.NAME, value: "label" }, value: { kind: graphql.Kind.STRING, value: wantedLabel } } as const] : []
+          return { ...each, directives: each.directives?.map((one) => one === directive ? { ...one, arguments: args } : one) }
+        }
+      })
     }
   })
 }

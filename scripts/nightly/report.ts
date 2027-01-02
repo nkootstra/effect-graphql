@@ -16,8 +16,8 @@ import { env } from "node:process"
 import { parseArgs } from "node:util"
 import { loadExceptions, loadReasons } from "../../test/conformance/exceptions.ts"
 import type { Coverage } from "../conformance/coverage.ts"
-import { nightlyCases, parseSeed } from "./cases.ts"
-import { type CaseResult, compareCorpus, compareGenerated, type Expectations, parseEngineReport } from "./compare.ts"
+import { nightlyCases, parseSeed, partsCases } from "./cases.ts"
+import { type CaseResult, compareCorpus, compareGenerated, type Expectations, parseEngineReport, parseParts } from "./compare.ts"
 import { parseStandards } from "./editions.ts"
 
 const { values } = parseArgs({ options: { results: { type: "string" }, out: { type: "string" } } })
@@ -44,12 +44,14 @@ const read = <A>(name: string, parse: (text: string) => A): A | undefined =>
   attempt(`${name}.json`, () => parse(readFileSync(join(directory, name, `${name}.json`), "utf8")))
 const seed = attempt("seed", () => parseSeed(env["SEED"]))
 const { corpus, generated } = attempt("corpus", () => nightlyCases(seed ?? 0)) ?? { corpus: [], generated: [] }
+const inParts = attempt("cases for parts", () => partsCases(seed ?? 0)) ?? []
 const expectations = attempt("expectations", (): Expectations => ({
   exceptions: loadExceptions(),
   reasons: { native: loadReasons("native"), reference: loadReasons() },
   outside: (JSON.parse(readFileSync("test/conformance/coverage.json", "utf8")) as Coverage).outside
 }))
 const native = read("native", parseEngineReport("effect-graphql"))
+const parts = native === undefined ? undefined : read("native", parseParts)
 const pinned = read("pinned", parseEngineReport("graphql-js"))
 const upstream = read("upstream", parseEngineReport("graphql-js"))
 const standards = read("standards", parseStandards)
@@ -64,6 +66,7 @@ const commits = { native: sha("NATIVE_SHA"), upstream: sha("UPSTREAM_SHA") }
 const lockfile = attempt("lockfile", () => createHash("sha256").update(readFileSync("pnpm-lock.yaml")).digest("hex")) ?? null
 
 const cases = [...corpus, ...generated]
+const inputs = new Map([...cases, ...inParts].map((input) => [input.id, input]))
 const comparison: ReadonlyArray<CaseResult> =
   native === undefined || pinned === undefined || upstream === undefined || expectations === undefined || seed === undefined
     ? []
@@ -71,7 +74,9 @@ const comparison: ReadonlyArray<CaseResult> =
       const reports = { native, pinned, upstream }
       return [...compareCorpus(corpus, reports, expectations), ...compareGenerated(generated, reports)]
     }) ?? []
-const differing = comparison.filter((result) => [result.native, result.pinned, result.upstream, result.change].some((found) => found.length > 0))
+// The job that ran the library has compared these already.
+const divided = Object.entries(parts?.problems ?? {}).map(([id, problems]): CaseResult => ({ id, native: problems, pinned: [], upstream: [], change: [] }))
+const differing = [...comparison.filter((result) => [result.native, result.pinned, result.upstream, result.change].some((found) => found.length > 0)), ...divided]
 const status = failures.length > 0 ? "failed" : differing.length > 0 ? "different" : "agreed"
 
 const report = {
@@ -85,8 +90,9 @@ const report = {
   seed: seed ?? null,
   cases: comparison.length,
   generated: comparison.length === 0 ? 0 : generated.length,
+  parts: parts === undefined ? null : { cases: inParts.length, compared: parts.compared, mixed: parts.mixed, explained: parts.explained },
   refused: native?.refused ?? {},
-  differing: differing.map((result) => ({ ...result, input: cases.find(({ id }) => id === result.id) })),
+  differing: differing.map((result) => ({ ...result, input: inputs.get(result.id) })),
   failures,
   // Without both commits and the seed there is nothing exact to repeat.
   replay: Object.values(commits).includes("unknown") || seed === undefined
@@ -104,6 +110,10 @@ const summary = [
   `- GraphQL.js pinned ${code(pinned?.version ?? "unknown")}`,
   `- This library ${code(commits.native)}, without a feature that these cases need: ${Object.keys(report.refused).join(", ") || "none"}`,
   `- ${comparison.length} of ${cases.length} cases compared, of which ${report.generated} made with seed ${code(String(seed ?? "unknown"))}`,
+  ...parts === undefined ? [] : [
+    `- Responses in parts compared with pinned: ${parts.compared}, of which divided differently and right: ${parts.explained.length} (${parts.explained.map(code).join(", ") || "none"})`,
+    `- Responses in parts not compared with how pinned divides them: ${parts.mixed.length} (${parts.mixed.map(code).join(", ") || "none"})`
+  ],
   ...(standards ?? []).map(({ name, newest, adopted, draft }) =>
     `- ${name}: follows ${code(adopted)}, newest is ${code(newest)}, draft at ${code(draft)}`
   ),

@@ -1,5 +1,6 @@
 import { completeProblems, disagreements, outcomeProblems } from "../../test/conformance/agreement.ts"
 import { expectedFromReference, hasExpectedReason, isRefusedAs, type ReferenceException } from "../../test/conformance/exceptions.ts"
+import type { PartsComparison } from "../../test/conformance/parts.ts"
 import type { Coverage } from "../conformance/coverage.ts"
 import {
   type Complete,
@@ -141,6 +142,21 @@ export const parseEngineReport = (engine: EngineReport["engine"]) => (text: stri
     ...("refused" in report
       ? { refused: Object.fromEntries(Object.entries(record(report["refused"], "refused")).map(([id, value]) => [id, string(value, `${id} refusal`)])) }
       : {})
+  }
+}
+
+/** Reads how the library divides responses, from its own report. */
+export const parseParts = (text: string): PartsComparison => {
+  const parts = record(record(JSON.parse(text), "report")["parts"], "parts")
+  const names = (key: string) => array(parts[key], `parts ${key}`).map((id) => string(id, `parts ${key}`))
+  const compared = parts["compared"]
+  // Without any response in parts, no difference says nothing.
+  if (typeof compared !== "number" || !Number.isInteger(compared) || compared <= 0) throw new Error("no response in parts was compared")
+  return {
+    compared,
+    mixed: names("mixed"),
+    explained: names("explained"),
+    problems: Object.fromEntries(Object.entries(record(parts["problems"], "parts problems")).map(([id, found]) => [id, array(found, `${id} problems`).map((problem) => string(problem, `${id} problem`))]))
   }
 }
 
