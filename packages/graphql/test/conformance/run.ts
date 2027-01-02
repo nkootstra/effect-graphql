@@ -42,7 +42,8 @@ const runCase = Effect.fn(function*({ coordinate, document = "", id, operationNa
     }
   }))
   if (Result.isFailure(declared)) return Result.fail(`The schema needs ${declared.failure.message}`)
-  const checked = yield* Effect.result(Gql.compile(declared.success))
+  // GraphQL.js runs a request with any amount of work, so that limit would be a difference.
+  const checked = yield* Effect.result(Gql.compile(declared.success, { limits: { work: Number.MAX_SAFE_INTEGER } }))
   if (Result.isFailure(checked)) return Result.succeed<Outcome>({ phase: "schema", reason: checked.failure.message, errors: [], calls: [] })
   const compiled = checked.success
   if (coordinate !== undefined) return Result.succeed(yield* findElement(compiled, coordinate))

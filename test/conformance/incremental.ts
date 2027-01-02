@@ -286,10 +286,11 @@ const describe = ({ errors, kind, label, path }: Part): string => text([kind, pa
  * fields that the document does not ask for, or fields that come with the wrong
  * one of two parts at a place. The contract tests have cases for these.
  *
- * One difference that it reports is not a fault of the library. When two parts
- * share a field, GraphQL.js 17.2.0 gives a fragment below it to the first of these
- * only, and loses it when the first one fails. The proposal collects the fields
- * below each of them apart. The tests have a case for this.
+ * It also reports two differences that are not a fault of the library. When two
+ * parts share a field, an engine may send it with either of them. And GraphQL.js
+ * 17.2.0 gives a fragment below such a field to the first part only, and loses it
+ * when that one fails. The proposal collects the fields below each of them apart.
+ * `divisionProblems` tells these from a real difference.
  */
 export const partDifferences = (ours: Merged, reference: Merged): ReadonlyArray<string> => {
   const failedStreams = ours.parts.filter((part) => part.kind === "stream" && part.errors !== undefined)

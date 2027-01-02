@@ -1,9 +1,11 @@
 import { beforeAll, describe, expect, it } from "vitest"
 import { completeProblems, disagreements } from "./agreement.ts"
+import { divisionProblems } from "./deliveries.ts"
 import { runNative, runReference } from "./engines.ts"
 import { generateCases, incremental } from "./generated.ts"
 import { incrementalProblems, type Merged, mergePayloads, partDifferences, responseDifferences, responseProblems } from "./incremental.ts"
-import type { Complete, EngineReport, Json, Outcome } from "./outcome.ts"
+import type { Complete, EngineInput, EngineReport, Json, Outcome } from "./outcome.ts"
+import { compareParts } from "./parts.ts"
 
 /** An error, as it is read from a response. */
 const at = (...path: ReadonlyArray<string | number>) => ({ path, locations: [{ line: 1, column: path.length }] })
@@ -142,13 +144,11 @@ describe("generated cases with parts", () => {
     expect(streams.filter(({ errors }) => errors !== undefined).length).toBeGreaterThan(2)
     // A negative number of items, which is an error that `execute` does not give.
     expect(comparable.filter(({ input: { id } }) => outcomes[id]?.completeInParts !== undefined).length).toBeGreaterThan(5)
-    const reference = runReference(comparable.map(({ divided: { acted }, input }) => ({ ...input, acted }))).outcomes
-    const found = comparable.flatMap(({ divided, input: { document, id, variables } }) => {
-      const theirs = reference[id]
-      const problems = theirs === undefined ? ["GraphQL.js did not run it"] : responseDifferences(id, divided, theirs)
-      return problems.length === 0 ? [] : [{ id, document, variables, acted: divided.acted, problems }]
-    })
-    expect(found).toEqual([])
+    const { compared, explained, problems } = compareParts(generated, library)
+    expect(compared).toBe(comparable.length)
+    expect(problems).toEqual({})
+    // In the first two, a part that brings nothing is only there for one of them. In the last, a field that two parts share comes with the other one.
+    expect(explained).toEqual(["generated.1.879", "generated.1.1874", "generated.1.1949"])
   })
 
   it("run with the directives of the library only when their declaration is the one of the proposal", () => {
@@ -197,6 +197,8 @@ describe("a @defer below a field that two parts share", () => {
       data: { user: { best: { id: "2" } } },
       parts: [["one", "failed"], ["two", "arrived"], ["inner", "arrived"]]
     })
+    // So they divide it differently, and the document explains why.
+    expect(compareParts([input], runNative([input]))).toEqual({ compared: 1, mixed: [], explained: ["shared"], problems: {} })
   })
 
   // When this fails, GraphQL.js has changed. If it then gives the same as the library, `partDifferences` no longer has to name this.
@@ -205,6 +207,321 @@ describe("a @defer below a field that two parts share", () => {
       data: { user: { best: {} } },
       parts: [["one", "failed"], ["two", "arrived"]]
     })
+  })
+})
+
+describe("harness only: a response that GraphQL.js divides differently", () => {
+  const schema = `${incremental} type Query { user: User } type User { id: ID name: String! best: User friends: [User!] }`
+  const plain: EngineInput = {
+    id: "plain",
+    schema,
+    root: { user: { id: "1", name: "Ada", best: { id: "2" }, friends: [{ id: "3" }, { id: "4" }] } },
+    document: `{ user { friends @stream(initialCount: 1) { id } ... @defer(label: "a") { id name } ... @defer(label: "b") { id best { id } } } }`
+  }
+  const nested: EngineInput = {
+    id: "nested",
+    schema,
+    root: { user: { id: "1", name: { $error: "It failed" }, best: { id: "2" } } },
+    document: `{ user { ... @defer(label: "a") { name ...F } ... @defer(label: "b") { ...F } } }
+      fragment F on User { best { ... @defer(label: "inner") { id } } }`
+  }
+  const below: EngineInput = { ...nested, id: "below", document: `{ user { ... @defer(label: "a") { name ... @defer(label: "inner") { id } } } }` }
+  const unnamed: EngineInput = { ...plain, id: "unnamed", document: "{ user { ... @defer { id name } ... @defer { id } } }" }
+  /** Alone, the first one has all of `best`, which becomes null. With the second one it only has `name`, and fails. */
+  const shared: EngineInput = {
+    ...nested,
+    id: "shared",
+    root: { user: { best: { id: "2", name: { $error: "It failed" } } } },
+    document: `{ user { ... @defer(label: "a") { best { name ... @defer(label: "inner") { id } } } ... @defer(label: "b") { best { id } } } }`
+  }
+  let outcomes: EngineReport["outcomes"] = {}
+  beforeAll(() => {
+    outcomes = runReference([plain, nested, below, unnamed, shared].map((input) => ({ ...input, isExplained: true }))).outcomes
+  })
+  const problemsOf = ({ id }: EngineInput, payloads: ReadonlyArray<Json>) => {
+    const theirs = outcomes[id]
+    if (theirs?.explanation === undefined) throw new Error(`GraphQL.js did not explain ${id}`)
+    // `divisionProblems` is only for a response that follows the protocol.
+    expect(mergePayloads(id, payloads).problems).toEqual([])
+    return divisionProblems(id, inParts(...payloads), theirs.explanation, theirs)
+  }
+
+  const user = ["user"]
+  const friends = { pending: { id: "s", path: ["user", "friends"] }, first: [{ id: "3" }], rest: { id: "s", items: [{ id: "4" }] } }
+  const a = { id: "a", path: user, label: "a" }
+  const b = { id: "b", path: user, label: "b" }
+  /** A response to `plain`, with what each part of the user brings. */
+  const plainWith = (pending: ReadonlyArray<Json>, brought: Readonly<Record<string, Json>>): ReadonlyArray<Json> => [
+    { data: { user: { friends: friends.first } }, pending: [friends.pending, ...pending], hasNext: true },
+    { incremental: [friends.rest, ...Object.entries(brought).map(([id, data]) => ({ id, data }))], completed: [{ id: "s" }, ...Object.keys(brought).map((id) => ({ id }))], hasNext: false }
+  ]
+
+  it.each<readonly [string, () => ReadonlyArray<Json>]>([
+    ["the first part", () => plainWith([a, b], { a: { id: "1", name: "Ada" }, b: { best: { id: "2" } } })],
+    ["the second part", () => plainWith([a, b], { a: { name: "Ada" }, b: { id: "1", best: { id: "2" } } })]
+  ])("is right when %s brings the field that both ask for", (_name, payloads) => {
+    expect(problemsOf(plain, payloads())).toEqual([])
+  })
+
+  it.each<readonly [string, () => ReadonlyArray<Json>, ReadonlyArray<string>]>([
+    ["a part brings a field of the other one", () => plainWith([a, b], { a: { id: "1", name: "Ada", best: { id: "2" } }, b: {} }), [
+      `parts: no @defer asks for [["user"],"a","arrived",[["user","id"],["user","name"],["user","best"],["user","best","id"]]]`,
+      `parts: the @defer at 53 is not announced for ["user"]`
+    ]],
+    ["a part has another label", () => plainWith([a, { ...b, label: "c" }], { a: { id: "1", name: "Ada" }, b: { best: { id: "2" } } }), [
+      `parts: no @defer asks for [["user"],"c","arrived",[["user","best"],["user","best","id"]]]`,
+      `parts: the @defer at 88 is not announced for ["user"]`
+    ]],
+    ["a part has another place", () => plainWith([a, { ...b, path: [] }], { a: { id: "1", name: "Ada" }, b: {} }).map((payload, index) => index === 0 ? payload : {
+      incremental: [friends.rest, { id: "a", data: { id: "1", name: "Ada" } }, { id: "b", subPath: user, data: { best: { id: "2" } } }], completed: [{ id: "s" }, { id: "a" }, { id: "b" }], hasNext: false
+    }), [
+      `parts: no @defer asks for [[],"b","arrived",[["user","best"],["user","best","id"]]]`,
+      `parts: the @defer at 88 is not announced for ["user"]`
+    ]],
+    ["a part is not announced, and its fields never come", () => plainWith([a], { a: { id: "1", name: "Ada" } }), [`parts: the @defer at 88 is not announced for ["user"]`]],
+    ["a part fails without a reason", () => plainWith([a, b], { a: { id: "1", name: "Ada" } }).map((payload, index) => index === 0 ? payload : {
+      incremental: [friends.rest, { id: "a", data: { id: "1", name: "Ada" } }], completed: [{ id: "s" }, { id: "a" }, { id: "b", errors: [thrownAt("user", "best")] }], hasNext: false
+    }), [
+      `parts: no @defer asks for [["user"],"b","failed",[]]`,
+      `parts: the @defer at 88 is not announced for ["user"]`
+    ]],
+    ["a list starts with fewer items than the document asks for", () => plainWith([a, b], { a: { id: "1", name: "Ada" }, b: { best: { id: "2" } } }).map((_payload, index) => index === 0 ? {
+      data: { user: { friends: [] } }, pending: [friends.pending, a, b], hasNext: true
+    } : {
+      incremental: [{ id: "s", items: [{ id: "3" }, { id: "4" }] }, { id: "a", data: { id: "1", name: "Ada" } }, { id: "b", data: { best: { id: "2" } } }], completed: [{ id: "s" }, { id: "a" }, { id: "b" }], hasNext: false
+    }), [`parts: ["user","friends"] has 0 first items instead of 1`]]
+  ])("is wrong when %s", (_name, payloads, problems) => {
+    expect(problemsOf(plain, payloads())).toEqual(problems)
+  })
+
+  const inner = { id: "i", path: ["user", "best"], label: "inner" }
+  const failed = { id: "a", errors: [thrownAt("user", "name")] }
+  it("is right when a part inside two others comes once, after the one that arrives", () => {
+    expect(problemsOf(nested, [
+      { data: { user: {} }, pending: [a, b], hasNext: true },
+      { pending: [inner], incremental: [{ id: "b", data: { best: {} } }, { id: "i", data: { id: "2" } }], completed: [failed, { id: "b" }, { id: "i" }], hasNext: false }
+    ])).toEqual([])
+  })
+
+  it("is right when a part is not announced because the one around it fails", () => {
+    expect(problemsOf(below, [
+      { data: { user: {} }, pending: [a], hasNext: true },
+      { completed: [failed], hasNext: false }
+    ])).toEqual([])
+  })
+
+  it.each([["the first", ["x", "y"]], ["the second", ["y", "x"]]])("is right when two parts without a label differ in their fields, and %s has more of them", (_name, [more = "", less = ""]) => {
+    expect(problemsOf(unnamed, [
+      { data: { user: {} }, pending: [{ id: "x", path: user }, { id: "y", path: user }], hasNext: true },
+      { incremental: [{ id: more, data: { name: "Ada" } }, { id: less, data: { id: "1" } }], completed: [{ id: "x" }, { id: "y" }], hasNext: false }
+    ])).toEqual([])
+  })
+
+  it("is right when a part fails as it does with GraphQL.js, although it would arrive without the other one", () => {
+    expect(problemsOf(shared, [
+      { data: { user: {} }, pending: [a, b], hasNext: true },
+      { incremental: [{ id: "b", data: { best: { id: "2" } } }], completed: [{ id: "a", errors: [thrownAt("user", "best", "name")] }, { id: "b" }], hasNext: false }
+    ])).toEqual([])
+  })
+
+  it("is wrong when a part inside one that arrives is lost", () => {
+    expect(problemsOf(nested, [
+      { data: { user: {} }, pending: [a, b], hasNext: true },
+      { incremental: [{ id: "b", data: { best: {} } }], completed: [failed, { id: "b" }], hasNext: false }
+    ])).toEqual([`parts: the @defer at 120 is not announced for ["user","best"]`])
+  })
+
+  it("is wrong when a part arrives although one of its fields fails", () => {
+    expect(problemsOf(nested, [
+      { data: { user: {} }, pending: [a, b], hasNext: true },
+      { pending: [inner], incremental: [{ id: "b", data: { best: {} } }, { id: "i", data: { id: "2" } }], completed: [{ id: "a" }, { id: "b" }, { id: "i" }], hasNext: false }
+    ])).toEqual([`parts: the @defer at 13 is not announced for ["user"]`])
+  })
+})
+
+/** What is wrong with the responses of the library when the explanation has to judge them, also those that both engines divide alike. */
+const explainedProblems = (requests: ReadonlyArray<EngineInput>): ReadonlyArray<string> => {
+  const library = runNative(requests).outcomes
+  const reference = runReference(requests.map((request) => ({ ...request, acted: library[request.id]?.divided?.acted ?? [], isExplained: true }))).outcomes
+  return requests.flatMap(({ id }) => {
+    const [divided, theirs] = [library[id]?.divided, reference[id]]
+    if (divided?.payloads === undefined || theirs?.explanation === undefined) throw new Error(`Nothing explains ${id}`)
+    return divisionProblems(id, divided, theirs.explanation, theirs)
+  })
+}
+
+describe("harness only: the comparison of many responses in parts", () => {
+  const input = {
+    id: "one",
+    schema: `${incremental} type Query { one: Int two: [Int] }`,
+    root: { one: 1, two: [1, 2] },
+    document: "{ two @stream ... @defer { one } }"
+  }
+  const whole: Outcome = { phase: "execute", data: { two: [1, 2], one: 1 }, errors: [], calls: ["Query.two", "Query.one"], origins: [[], []] }
+
+  it.each<readonly [string, string, ReadonlyArray<string>]>([
+    ["a @defer", input.document, ["parts: the library sends one result, and GraphQL.js sends parts"]],
+    ["the only @stream", "{ two @stream one }", ["parts: the library sends one result, and GraphQL.js sends parts"]],
+    ["nothing", "{ two one }", []]
+  ])("finds that the library ignored %s", (_name, document, problems) => {
+    expect(compareParts([{ ...input, document }], { outcomes: { one: whole } })).toEqual({ compared: 0, mixed: [], explained: [], problems: problems.length === 0 ? {} : { one: problems } })
+  })
+
+  it("has nothing against a fragment that is used twice, beside parts that share a field", () => {
+    const requests = [
+      `...F ...F @defer(label: "copy") ... @defer { id }`,
+      `...F @defer(label: "copy") ...F ... @defer { id }`,
+      `... @defer { id } ...F @defer(label: "copy") ...F`,
+      // The last part brings nothing, because the one before it has the same field.
+      `...G ...G @defer(label: "copy") ... @defer(label: "first") { id } ... @defer { id }`
+    ].map((selections, index) => ({
+      id: `${index}`,
+      schema: `${incremental} type Query { user: User } type User { id: ID name: String }`,
+      root: { user: { id: "1", name: "Ada" } },
+      document: `{ user { ${selections} } } ${selections.includes("G") ? "fragment G on User { ... @defer { name } }" : "fragment F on User { ... @defer { id name } }"}`
+    }))
+    expect(compareParts(requests, runNative(requests))).toEqual({ compared: 4, mixed: [], explained: [], problems: {} })
+    expect(explainedProblems(requests)).toEqual([])
+  })
+
+  it.each([
+    ["makes the object null", "id @include(if: $wrong)"],
+    ["is in a fragment that is skipped", "... @skip(if: true) { id @include(if: $wrong) }"]
+  ])("has nothing against a part for an object, when a wrong condition in another part %s", (_name, selections) => {
+    const request = {
+      id: "one",
+      schema: `${incremental} type Query { user: User } type User { id: ID name: String }`,
+      root: { user: { id: "1", name: "Ada" } },
+      document: `query ($wrong: Boolean = true) { user { ... @defer(label: "condition") { ${selections} } ... @defer { name } } again: user { ... @defer { name } } }`,
+      variables: { wrong: null }
+    }
+    expect(compareParts([request], runNative([request]))).toEqual({ compared: 1, mixed: [], explained: [], problems: {} })
+    expect(explainedProblems([request])).toEqual([])
+  })
+
+  it("finds a part that the library loses, although the same directive is also inside a part that fails", () => {
+    const request = {
+      id: "one",
+      schema: `${incremental} type Query { user: User } type User { id: ID name: String! best: ID }`,
+      root: { user: { id: "1", best: "2", name: { $error: "It failed" } } },
+      document: `{ user { ... @defer(label: "first") { name ...F } ... @defer(label: "second") { best ...F } } } fragment F on User { ... @defer(label: "inner") { id } }`
+    }
+    const { one } = runNative([request]).outcomes
+    if (one?.divided === undefined) throw new Error("The library sent no parts")
+    expect(compareParts([request], { outcomes: { one } }).problems).toEqual({})
+    const payloads = [
+      { data: { user: {} }, pending: [{ id: "0", path: ["user"], label: "first" }, { id: "1", path: ["user"], label: "second" }], hasNext: true },
+      { incremental: [{ id: "1", data: { best: "2" } }], completed: [{ id: "0", errors: [{ message: "It failed", path: ["user", "name"], locations: [{ line: 1, column: 39 }] }] }, { id: "1" }], hasNext: false }
+    ]
+    expect(compareParts([request], { outcomes: { one: { ...one, divided: { ...one.divided, payloads } } } }).problems["one"]).toContain(`parts: the @defer at 121 is not announced for ["user"]`)
+  })
+
+  it.each<readonly [string, string, ReadonlyArray<Json>, string]>([
+    ["of the one beside it", `{ user { ... @defer(label: "a") { id name } ... @defer(label: "b") { id best } } }`, [
+      { data: { user: {} }, pending: [{ id: "0", path: ["user"], label: "a" }, { id: "1", path: ["user"], label: "b" }], hasNext: true },
+      { incremental: [{ id: "0", data: { id: "1", name: "Ada", best: "2" } }], completed: [{ id: "0" }, { id: "1" }], hasNext: false }
+    ], `parts: no @defer asks for [["user"],"a","arrived",[["user","id"],["user","name"],["user","best"]]]`],
+    ["of the one inside it", `{ user { ... @defer(label: "a") { name ... @defer(label: "b") { id } } } }`, [
+      { data: { user: {} }, pending: [{ id: "0", path: ["user"], label: "a" }], hasNext: true },
+      { pending: [{ id: "1", path: ["user"], label: "b" }], incremental: [{ id: "0", data: { id: "1", name: "Ada" } }], completed: [{ id: "0" }, { id: "1" }], hasNext: false }
+    ], `parts: no @defer asks for [["user"],"a","arrived",[["user","id"],["user","name"]]]`]
+  ])("finds a part that brings the fields %s, which then brings nothing", (_name, document, payloads, problem) => {
+    const request = { id: "one", schema: `${incremental} type Query { user: User } type User { id: ID name: String best: ID }`, root: { user: { id: "1", name: "Ada", best: "2" } }, document }
+    const { one } = runNative([request]).outcomes
+    if (one?.divided === undefined) throw new Error("The library sent no parts")
+    expect(compareParts([request], { outcomes: { one } }).problems).toEqual({})
+    expect(compareParts([request], { outcomes: { one: { ...one, divided: { ...one.divided, payloads } } } }).problems["one"]).toContain(problem)
+  })
+
+  it("finds a label that the document does not have, also when its part brings nothing", () => {
+    const { one } = runNative([input]).outcomes
+    if (one?.divided === undefined) throw new Error("The library sent no parts")
+    const payloads = [
+      { data: { two: [] }, pending: [{ id: "0", path: ["two"] }, { id: "1", path: [] }, { id: "2", path: [], label: "other" }], hasNext: true },
+      { incremental: [{ id: "0", items: [1, 2] }, { id: "1", data: { one: 1 } }], completed: [{ id: "0" }, { id: "1" }, { id: "2" }], hasNext: false }
+    ]
+    expect(compareParts([input], { outcomes: { one: { ...one, divided: { ...one.divided, payloads } } } }).problems).toEqual({ one: ["parts: no directive has the label other"] })
+  })
+
+  it.each([["escapes", "\\u0007"], ["the character itself", "\u0007"]])("knows a label with a control character that the document writes with %s", (_name, written) => {
+    const request = { ...input, document: `{ two ... @defer(label: "${written}first") { one } }` }
+    const library = runNative([request])
+    expect(mergePayloads("one", library.outcomes["one"]?.divided?.payloads ?? []).merged.parts).toMatchObject([{ label: "\u0007first" }])
+    expect(compareParts([request], library).problems).toEqual({})
+  })
+
+  // The proposal remembers the directive of a fragment, and not the part around it. So only the first part has the inner one.
+  it("has nothing against the loss of a part that the proposal itself gives to a part that fails", () => {
+    const request = {
+      id: "one",
+      schema: `${incremental} type Query { user: User } type User { id: ID name: String! }`,
+      root: { user: { id: "1", name: { $error: "It failed" } } },
+      document: `{ user { ... @defer(label: "first") { name ...F } ... @defer(label: "second") { ...F } } }
+        fragment F on User { ...G @defer(label: "inner") }
+        fragment G on User { id }`
+    }
+    const { one } = runNative([request]).outcomes
+    expect(mergePayloads("one", one?.divided?.payloads ?? []).merged).toMatchObject({ data: { user: {} }, parts: [{ label: "first" }] })
+    expect(compareParts([request], { outcomes: { one: one ?? whole } })).toEqual({ compared: 1, mixed: [], explained: [], problems: {} })
+  })
+
+  it.each<readonly [string, string, ReadonlyArray<Json>]>([
+    ["a part that fails after it brought a list that it shares, and the lost part inside it", `{ user { ... @defer(label: "a") { friends { name } ... @defer(label: "inner") { id } } ... @defer(label: "b") { friends { id } } } }`, [
+      { data: { user: {} }, pending: [{ id: "0", path: ["user"], label: "a" }, { id: "1", path: ["user"], label: "b" }], hasNext: true },
+      { incremental: [{ id: "0", data: { friends: [{}] } }, { id: "1", subPath: ["friends", 0], data: { id: "2" } }], completed: [{ id: "1" }, { id: "0", errors: [{ message: "It failed", path: ["user", "friends", 0, "name"], locations: [{ line: 1, column: 45 }] }] }], hasNext: false }
+    ]],
+    ["a part whose fields a later part asks for in the same way", `{ user { ... @defer(label: "outer") { best { id } ... @defer { id } } ... @defer { id } } }`, [
+      { data: { user: {} }, pending: [{ id: "0", path: ["user"], label: "outer" }, { id: "1", path: ["user"] }], hasNext: true },
+      { incremental: [{ id: "1", data: { id: "1" } }], completed: [{ id: "1" }], hasNext: true },
+      { incremental: [{ id: "0", data: { best: null } }], completed: [{ id: "0" }], hasNext: false }
+    ]]
+  ])("has nothing against %s", (_name, document, payloads) => {
+    const request = {
+      id: "one",
+      schema: `${incremental} type Query { user: User } type User { id: ID name: String! best: User friends: [User] }`,
+      root: { user: { id: "1", best: null, friends: [{ id: "2", name: { $error: "It failed" } }] } },
+      document
+    }
+    const { one } = runNative([request]).outcomes
+    if (one?.divided === undefined) throw new Error("The library sent no parts")
+    expect(compareParts([request], { outcomes: { one: { ...one, divided: { ...one.divided, payloads } } } })).toEqual({ compared: 1, mixed: [], explained: ["one"], problems: {} })
+  })
+
+  it("finds a part without a label that fails for no reason, beside one that has to fail", () => {
+    const request = {
+      id: "one",
+      schema: `${incremental} type Query { user: User } type User { id: ID name: String bad: String! }`,
+      root: { user: { id: "1", name: "Ada", bad: { $error: "It failed" } } },
+      document: "{ user { id ... @defer { bad } ... @defer { name } } }"
+    }
+    const { one } = runNative([request]).outcomes
+    if (one?.divided === undefined) throw new Error("The library sent no parts")
+    const errors = [{ message: "It failed", path: ["user", "bad"], locations: [{ line: 1, column: 26 }] }]
+    const payloads = [
+      { data: { user: { id: "1" } }, pending: [{ id: "0", path: ["user"] }, { id: "1", path: ["user"] }], hasNext: true },
+      { completed: [{ id: "0", errors }, { id: "1", errors }], hasNext: false }
+    ]
+    expect(compareParts([request], { outcomes: { one: { ...one, divided: { ...one.divided, payloads } } } }).problems["one"]).toContain(`parts: no @defer asks for [["user"],null,"failed",[]]`)
+  })
+
+  it("has nothing against a request that can need more work than the library allows by itself", () => {
+    const request = {
+      id: "one",
+      schema: `${incremental} type Query { users: [User] } type User { id: ID friends: [User] }`,
+      root: { users: [] },
+      document: "{ users { friends { friends { friends { friends { friends { id } } } } } } }"
+    }
+    expect(compareParts([request], runNative([request]))).toEqual({ compared: 0, mixed: [], explained: [], problems: {} })
+  })
+
+  it("finds a request that the library refuses, and one that it did not run", () => {
+    expect(compareParts([input], { outcomes: {}, refused: { one: "Not today" } }).problems).toEqual({ one: ["refused: Not today"] })
+    expect(() => compareParts([input], { outcomes: {} })).toThrow("The library did not run one")
+  })
+
+  it("finds another complete result, and another phase", () => {
+    expect(compareParts([{ ...input, document: "{ two one }" }], { outcomes: { one: { ...whole, data: { two: [1, 2], one: 2 } } } }).problems).toEqual({ one: [`data: {"two":[1,2],"one":2} has to be {"two":[1,2],"one":1}`] })
+    expect(compareParts([{ ...input, document: "{ two one }" }], { outcomes: { one: { phase: "validate", errors: [], calls: [] } } }).problems).toEqual({ one: ["phase: execute and validate"] })
   })
 })
 

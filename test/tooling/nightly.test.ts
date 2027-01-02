@@ -1,12 +1,14 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest"
 import { parse } from "yaml"
-import { nightlyCases, parseSeed } from "../../scripts/nightly/cases.ts"
+import { nightlyCases, parseSeed, partsCases } from "../../scripts/nightly/cases.ts"
 import { compareCorpus } from "../../scripts/nightly/compare.ts"
 import { newestEdition } from "../../scripts/nightly/editions.ts"
-import { engineLimit, runEngine, runNative, runReference } from "../conformance/engines.ts"
+import { engineLimit, runEngine, runReference } from "../conformance/engines.ts"
 import type { Complete, EngineReport, Outcome } from "../conformance/outcome.ts"
+import type { PartsComparison } from "../conformance/parts.ts"
 import { loadExceptions, loadReasons } from "../conformance/exceptions.ts"
 import { copyRepository, repositoryRoot, run, temporaryDirectory, writeFiles } from "./support.ts"
 
@@ -22,13 +24,22 @@ const standards = ["GraphQL", "GraphQL over HTTP"].map((name) => ({
 }))
 const succeeded = { BASELINE_RESULT: "success", UPSTREAM_RESULT: "success", STANDARDS_RESULT: "success" }
 const target = "execution.alias.list.nullableItem"
-let native: EngineReport
+let native: EngineReport & { readonly parts: PartsComparison }
 let pinned: EngineReport
 
 beforeAll(() => {
-  native = runNative(cases)
+  const directory = mkdtempSync(join(tmpdir(), "effect-graphql-nightly-"))
+  try {
+    const out = join(directory, "native.json")
+    const { status, stderr } = run(repositoryRoot, process.execPath, ["scripts/nightly/run-corpus.ts", "--engine", "native", "--out", out], { SEED: "7" })
+    if (status !== 0) throw new Error(stderr)
+    native = JSON.parse(readFileSync(out, "utf8")) as typeof native
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
   pinned = runReference(cases)
-}, 2 * engineLimit + 10_000)
+  // The script runs the library twice, and GraphQL.js once for the responses in parts.
+}, 4 * engineLimit + 10_000)
 
 const withOutcome = (id: string, change: Partial<Outcome>, report = pinned): EngineReport => {
   const outcome = report.outcomes[id]
@@ -59,13 +70,13 @@ const report = (files: Readonly<Record<string, unknown>> = {}, env: Readonly<Rec
   return { status, stdout, written }
 }
 
-/** The lines of the summary about one generated case, after a change of its phase in some engines. */
+/** The lines of the summary that start with a generated case, after a change of its phase in some engines. */
 const linesAfter = (id: string, ...files: ReadonlyArray<string>) => {
   const change = { phase: "validate", errors: [{ locations: [{ line: 1, column: 1 }] }], calls: [] } as const
   const { data: _, complete: __, ...rejected } = { ...pinned.outcomes[id], ...change }
   const { stdout, written } = report(Object.fromEntries(files.map((file) => [file, { ...pinned, outcomes: { ...pinned.outcomes, [id]: rejected } }])))
   expect(written.status).toBe("different")
-  return stdout.split("\n").filter((line) => line.includes("generated.7."))
+  return stdout.split("\n").filter((line) => /^- `(parts\.)?generated\.7\./.test(line))
 }
 const executed = () => generated.map(({ id }) => id).find((id) => pinned.outcomes[id]?.phase === "execute") ?? "none"
 
@@ -86,6 +97,32 @@ describe("nightly report", () => {
       replay: `git checkout ${nativeSha} && pnpm install --frozen-lockfile && SEED=7 UPSTREAM_SHA=${upstreamSha} pnpm run nightly`
     })
     expect(stdout).toContain("without a feature that these cases need: none")
+  })
+
+  it("says how many responses in parts were compared, and which ones are divided differently and right", () => {
+    expect(native.parts.compared).toBeGreaterThan(200)
+    const known = { ...native.parts, compared: 240, mixed: ["parts.generated.7.1"], explained: ["parts.generated.7.2", "parts.generated.7.3"] }
+    const { status, stdout, written } = report({ "native.json": { ...native, parts: known } })
+    expect(status).toBe(0)
+    expect(written).toMatchObject({ status: "agreed", parts: { cases: 2_000, compared: 240, mixed: known.mixed, explained: known.explained } })
+    expect(stdout).toContain("- Responses in parts compared with pinned: 240, of which divided differently and right: 2 (`parts.generated.7.2`, `parts.generated.7.3`)")
+    expect(stdout).toContain("- Responses in parts not compared with how pinned divides them: 1 (`parts.generated.7.1`)")
+  })
+
+  it("fails when the library divides a response wrongly, and gives the request", () => {
+    const id = "parts.generated.7.5"
+    const { status, stdout, written } = report({ "native.json": { ...native, parts: { ...native.parts, problems: { [id]: ["parts: one and two"] } } } })
+    expect(status).toBe(1)
+    expect(written.status).toBe("different")
+    expect(written.differing).toEqual([{ id, native: ["parts: one and two"], pinned: [], upstream: [], change: [], input: partsCases(7)[5] }])
+    expect(stdout).toContain(`- \`${id}\`: the library differs: \`parts: one and two\``)
+  })
+
+  it("has the same cases for parts for one seed, others for another, and none with the name of another case", () => {
+    const names = new Set(cases.map(({ id }) => id))
+    expect(partsCases(7)).toEqual(partsCases(7))
+    expect(partsCases(7).map(({ document }) => document)).not.toEqual(partsCases(8).map(({ document }) => document))
+    expect(partsCases(7).filter(({ id }) => names.has(id))).toEqual([])
   })
 
   it.each<readonly [string, () => EngineReport, string, string]>([
@@ -133,8 +170,9 @@ describe("nightly report", () => {
     const [id = "none", outcome] = Object.entries(pinned.outcomes).find(([, { complete }]) => complete !== undefined && complete.errors.length > 0) ?? []
     const { complete, ...rest } = outcome ?? { calls: [], errors: [], phase: "schema" }
     const changed = complete && change(complete)
-    const { stdout } = report({ "pinned.json": { ...pinned, outcomes: { ...pinned.outcomes, [id]: { ...rest, ...(changed && { complete: changed }) } } } })
-    const lines = stdout.split("\n").filter((line) => line.includes("generated.7."))
+    const { stdout, written } = report({ "pinned.json": { ...pinned, outcomes: { ...pinned.outcomes, [id]: { ...rest, ...(changed && { complete: changed }) } } } })
+    expect(written.status).toBe("different")
+    const lines = stdout.split("\n").filter((line) => /^- `(parts\.)?generated\.7\./.test(line))
     expect(lines).toEqual([expect.stringContaining(`- \`${id}\`: pinned differs from the specification: \`complete: ${problem}`)])
     expect(lines[0]).not.toMatch(/library|upstream/)
   })
@@ -157,8 +195,9 @@ describe("nightly report", () => {
     })) ?? "none"
     const from = file === "native.json" ? native : pinned
     const { calls = [], origins = [] } = from.outcomes[id] ?? {}
-    const { stdout } = report({ [file]: withOutcome(id, { calls: calls.slice(0, -1), origins: origins.slice(0, -1) }, from) })
-    expect(stdout.split("\n").filter((line) => line.includes("generated.7."))).toEqual([expect.stringContaining(`\`${id}\`: ${problem}`)])
+    const { stdout, written } = report({ [file]: withOutcome(id, { calls: calls.slice(0, -1), origins: origins.slice(0, -1) }, from) })
+    expect(written.status).toBe("different")
+    expect(stdout.split("\n").filter((line) => /^- `(parts\.)?generated\.7\./.test(line))).toEqual([expect.stringContaining(`\`${id}\`: ${problem}`)])
     expect(stdout.split("differs").length + stdout.split("upstream changed").length).toBe(3)
   })
 
@@ -190,6 +229,10 @@ describe("nightly report", () => {
     ["the result of another engine", () => ({ "native.json": pinned }), "native.json: engine is not effect-graphql"],
     ["a case that did not run with the library", () => ({ "native.json": { ...native, outcomes: {} } }), "did not run with the native engine"],
     ["a case that the library neither ran nor refused", () => ({ "native.json": { ...native, outcomes: Object.fromEntries(Object.entries(native.outcomes).filter(([id]) => id !== target)) } }), "did not run with the native engine"],
+    ["a result of the library without responses in parts", () => ({ "native.json": { ...native, parts: undefined } }), "native.json: parts is not an object"],
+    ["a result in which no response in parts was compared", () => ({ "native.json": { ...native, parts: { ...native.parts, compared: 0 } } }), "native.json: no response in parts was compared"],
+    ["a number of responses in parts that is less than nothing", () => ({ "native.json": { ...native, parts: { ...native.parts, compared: -1 } } }), "native.json: no response in parts was compared"],
+    ["a malformed problem of a response in parts", () => ({ "native.json": { ...native, parts: { ...native.parts, problems: { [target]: [1] } } } }), `native.json: ${target} problem is not text`],
     ["a missing baseline", () => ({ "pinned.json": undefined }), "pinned.json: ENOENT"],
     ["a missing standards result", () => ({ "standards.json": undefined }), "standards.json: ENOENT"],
     ["an empty standards result", () => ({ "standards.json": [] }), "standards.json: it does not list each specification once"],
