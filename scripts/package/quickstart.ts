@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import process from "node:process"
+import { readBlocks } from "../docs/blocks.ts"
 import { inTemporaryDirectory, requireInstalled, runIn, start } from "./example.ts"
 import { integrityOf } from "./tarball.ts"
 
@@ -20,19 +21,25 @@ const block = (text: string, language: string): string => {
 export const readQuickstart = (readme: string) => {
   const section = between(readme, "## Serve it over HTTP\n", "\n`route` takes the options")
   const query = between(readme, "## Run a query\n", "## What a document can use\n")
-  const first = block(query, "ts")
   const install = between(readme, "## Install\n", "## Run a query\n")
   const [platform = "", ...afterInstall] = section.split("```sh\n").slice(1)
   const request = afterInstall.join("```sh\n")
+  const response = block(request, "json")
+  const blocks = [...readBlocks(query), ...readBlocks(section)]
+  const file = (name: string): string => {
+    const found = blocks.find((candidate) => candidate.file === name)
+    if (found === undefined) throw new Error(`The README has no ${name} where one belongs`)
+    return found.text
+  }
   return {
     install: `${[...install.matchAll(/```sh\n([^]*?)```/g)].map(([, command]) => command).join("")}${platform.split("```")[0]}`,
     tsconfig: block(install, "json"),
-    main: first,
+    schema: file("schema.ts"),
+    main: file("main.ts"),
     output: block(query, "json"),
-    // Without `program`, `result` and the last line, as it says.
-    program: first.replace(between(first, "const program =", "const users ="), "").replace(/const result = [^]*$/, "") + block(section, "ts"),
+    server: file("server.ts"),
     request: request.split("```")[0] ?? "",
-    response: block(request, "json")
+    response
   }
 }
 
@@ -40,12 +47,13 @@ export const readQuickstart = (readme: string) => {
 export const checkQuickstart = (tarball: string, effect: string): Promise<void> =>
   inTemporaryDirectory("quickstart", async (directory) => {
     const run = runIn(directory)
-    const { install, main, output, program, request, response, tsconfig } = readQuickstart(run("tar", ["-xzOf", tarball, "package/README.md"]))
+    const { install, main, output, request, response, schema, server: serverFile, tsconfig } = readQuickstart(run("tar", ["-xzOf", tarball, "package/README.md"]))
     const wantedPort = "port: 4000"
-    if (!program.includes(wantedPort)) throw new Error("The server of the README has another port than its request")
+    if (!serverFile.includes(wantedPort)) throw new Error("The server of the README has another port than its request")
     writeFileSync(join(directory, "package.json"), `{ "name": "quickstart", "private": true, "type": "module" }`)
+    writeFileSync(join(directory, "schema.ts"), schema)
     writeFileSync(join(directory, "main.ts"), main)
-    writeFileSync(join(directory, "server.ts"), program.replace(wantedPort, "port: 0"))
+    writeFileSync(join(directory, "server.ts"), serverFile.replace(wantedPort, "port: 0"))
     // The archive takes the place of the release, and a range the place of the newest version, so that both packages of Effect fit together.
     run("sh", ["-ec", install.replace("@nkootstra/effect-graphql@beta", JSON.stringify(tarball)).replaceAll("@^4.2.2", `@${effect}`)])
     requireInstalled(directory, integrityOf(tarball))

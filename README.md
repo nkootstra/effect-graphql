@@ -30,7 +30,7 @@ pnpm run setup:hooks
 pnpm run check
 ```
 
-`check` lints, typechecks, tests, runs the native Effect check, compares the conformance cases with the specification and uses the packed library from a new project. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to propose a change.
+`check` lints, typechecks, tests, runs the native Effect check, compares the conformance cases with the specification, compiles the code in the documents and uses the packed library from a new project. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to propose a change.
 
 ## Security
 

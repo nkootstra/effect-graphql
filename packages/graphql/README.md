@@ -23,7 +23,7 @@ To check types, also install the compiler and the types of Node:
 npm install --save-dev typescript @types/node
 ```
 
-With this `tsconfig.json`, `npx tsc` checks the examples below, and a file can import another one as `./schema.ts`:
+With this `tsconfig.json`, `npx tsc` checks the examples below, and a file can import another one as `./schema.ts`. The last two options before `noEmit` refuse what Node cannot run without a build:
 
 ```json
 {
@@ -33,6 +33,8 @@ With this `tsconfig.json`, `npx tsc` checks the examples below, and a file can i
     "types": ["node"],
     "strict": true,
     "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
     "noEmit": true
   }
 }
@@ -42,39 +44,73 @@ With this `tsconfig.json`, `npx tsc` checks the examples below, and a file can i
 
 ## Run a query
 
-Put this in `main.ts`:
+Put this in `schema.ts`:
 
 ```ts
+// schema.ts
 import { Context, Effect, Layer, Schema } from "effect"
 import * as Gql from "@nkootstra/effect-graphql"
 
-const User = Schema.Struct({
+export const User = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
+  email: Schema.String,
   internalNote: Schema.String
 })
+export type User = typeof User.Type
 
-class NotAllowed extends Schema.TaggedError<NotAllowed>()("NotAllowed", {}) {}
+export class NotAllowed extends Schema.TaggedError<NotAllowed>()("NotAllowed", {}) {}
 
-class Users extends Context.Service<Users, {
-  readonly find: (id: string) => Effect.Effect<typeof User.Type | null, NotAllowed>
+export class Unavailable extends Schema.TaggedError<Unavailable>()("Unavailable", {}) {}
+
+export class Users extends Context.Service<Users, {
+  readonly find: (id: string) => Effect.Effect<User | null, NotAllowed>
+  /** The users that exist, in any order. */
+  readonly findMany: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<User>, Unavailable>
+  readonly rename: (id: string, name: string) => Effect.Effect<User | null, NotAllowed>
 }>()("app/Users") {}
 
-const UserType = Gql.object("User", User, {
+export const UserType = Gql.object("User", User, {
   id: Gql.property("id", Gql.nonNull(Gql.ID)),
   name: Gql.property("name", Gql.nonNull(Gql.String))
 })
 
-const api = Gql.schema({
-  query: {
-    user: Gql.field({
-      args: { id: Gql.nonNull(Gql.ID) },
-      output: UserType,
-      resolve: (_, { id }) => Users.use((users) => users.find(id)),
-      errors: () => ({ message: "You cannot see this user" })
-    })
-  }
+export const user = Gql.field({
+  args: { id: Gql.nonNull(Gql.ID) },
+  output: UserType,
+  resolve: (_, { id }) => Users.use((users) => users.find(id)),
+  errors: () => ({ message: "You cannot see this user" })
 })
+
+export const api = Gql.schema({ query: { user } })
+
+const stored = new Map<string, User>([
+  ["1", { id: "1", name: "Ada", email: "ada@example.com", internalNote: "Prefers email" }]
+])
+
+export const users = Layer.succeed(Users, {
+  find: (id) => Effect.sync(() => stored.get(id) ?? null),
+  findMany: (ids) => Effect.sync(() => ids.flatMap((id) => stored.get(id) ?? [])),
+  rename: (id, name) =>
+    Effect.sync(() => {
+      const user = stored.get(id)
+      if (user === undefined) return null
+      const renamed = { ...user, name }
+      stored.set(id, renamed)
+      return renamed
+    })
+})
+```
+
+The query below only uses `find`. Later examples use the other methods of `Users`.
+
+Put this in `main.ts`, next to it:
+
+```ts
+// main.ts
+import { Effect } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { api, users } from "./schema.ts"
 
 const program = Effect.gen(function*() {
   // Compile once, when the application starts.
@@ -83,10 +119,6 @@ const program = Effect.gen(function*() {
     document: "query ($id: ID!) { user(id: $id) { name } }",
     variables: { id: "1" }
   })
-})
-
-const users = Layer.succeed(Users, {
-  find: (id) => Effect.succeed(id === "1" ? { id, name: "Ada", internalNote: "Prefers email" } : null)
 })
 
 const result = await Effect.runPromise(program.pipe(Effect.provide(users)))
@@ -100,6 +132,8 @@ This prints:
 ```
 
 Run it with `node main.ts`. Node removes the types itself, and does not check them.
+
+Each example on this page is a file of its own. One that others import has its name in the first line, such as `// schema.ts` above. An example imports everything that it uses. A function that you have to write yourself is only declared, with `declare const`, unless the example runs.
 
 `execute` never fails. A document that is not valid, an operation that does not exist or a variable that does not fit gives a result with `errors` and without `data`, and then no resolver runs. An error in a resolver gives `errors` next to the `data` of the other fields. Interrupting `execute` interrupts its resolvers.
 
@@ -125,8 +159,15 @@ The whole document is checked before anything runs.
 To check a document early or run it more than once, use `prepare`. It fails with an `InvalidRequestError`, which has the errors for the client and the `phase` that found them:
 
 ```ts
-const operation = yield* Gql.prepare(compiled, { document: "query ($id: ID!) { user(id: $id) { name } }" })
-const result = yield* Gql.execute(compiled, { operation, variables: { id: "1" } })
+import { Effect } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { api } from "./schema.ts"
+
+const program = Effect.gen(function*() {
+  const compiled = yield* Gql.compile(api)
+  const operation = yield* Gql.prepare(compiled, { document: "query ($id: ID!) { user(id: $id) { name } }" })
+  return yield* Gql.execute(compiled, { operation, variables: { id: "1" } })
+})
 ```
 
 In 0.1.0-beta.0 the document is the second argument itself, and the name of the operation the third. After that version, `prepare` takes an object with `document` and `operationName`.
@@ -138,7 +179,10 @@ After 0.1.0-beta.0, `operation.type` says whether it is a `"query"`, a `"mutatio
 `compile` takes options for what one request may cost. These are the defaults:
 
 ```ts
-Gql.compile(api, {
+import * as Gql from "@nkootstra/effect-graphql"
+import { api } from "./schema.ts"
+
+const compile = Gql.compile(api, {
   concurrency: 16, // resolvers of one request that run at the same time
   limits: {
     bytes: 131_072, // of the document, in UTF-8
@@ -188,13 +232,16 @@ To serve [the first example](#run-a-query), install the server of Effect for Nod
 npm install --save-exact @effect/platform-node@^4.2.2
 ```
 
-Copy `main.ts` to `server.ts`. Remove `program`, `result` and the last line, keep `api` and `users`, and add this, with the imports at the top:
+Put this in `server.ts`, next to `schema.ts`:
 
 ```ts
+// server.ts
 import * as GqlHttp from "@nkootstra/effect-graphql/http"
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node"
+import { Layer } from "effect"
 import { HttpRouter } from "effect/http"
 import { createServer } from "node:http"
+import { api, users } from "./schema.ts"
 
 const server = GqlHttp.route(api, { path: "/graphql" }).pipe(
   HttpRouter.provideRequest(users),
@@ -205,7 +252,7 @@ const server = GqlHttp.route(api, { path: "/graphql" }).pipe(
 NodeRuntime.runMain(Layer.launch(server))
 ```
 
-In an application, declare the schema in a file of its own that both import. Start the server with `node server.ts`, and send it a query from another terminal:
+Start the server with `node server.ts`, and send it a query from another terminal:
 
 ```sh
 curl http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -d '{"query":"{ user(id: 1) { name } }"}'
@@ -231,19 +278,28 @@ curl http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -d '{"que
 
 ### Services of a request
 
-The `services` layer is built for each operation, after everything that can refuse it and just before the first resolver. It is released when the request ends. It can use the `HttpServerRequest`. Here `authenticate` is a function of your own, and `UserLoader` with `makeUserLoader` comes from [Batching](#batching):
+The `services` layer is built for each operation, after everything that can refuse it and just before the first resolver. It is released when the request ends. It can use the `HttpServerRequest`. Here `loader.ts` is the one from [Batching](#batching), and `mutations.ts` the one from [Mutations](#mutations):
 
 ```ts
+// route.ts
+import { Context, Effect, Layer } from "effect"
 import { HttpServerRequest } from "effect/http"
+import * as GqlHttp from "@nkootstra/effect-graphql/http"
+import { UserLoader } from "./loader.ts"
+import { api } from "./mutations.ts"
+import type { NotAllowed } from "./schema.ts"
 
-class Viewer extends Context.Service<Viewer, { readonly id: string }>()("app/Viewer") {}
+export class Viewer extends Context.Service<Viewer, { readonly id: string }>()("app/Viewer") {}
 
-const viewer = Layer.effect(Viewer, Effect.gen(function*() {
+// A function of your own.
+declare const authenticate: (authorization: string | undefined) => Effect.Effect<{ readonly id: string }, NotAllowed>
+
+export const viewer = Layer.effect(Viewer, Effect.gen(function*() {
   const { headers } = yield* HttpServerRequest.HttpServerRequest
   return yield* authenticate(headers["authorization"])
 }))
 
-const route = GqlHttp.route(api, { path: "/graphql", services: Layer.merge(viewer, Layer.effect(UserLoader, makeUserLoader)) })
+export const route = GqlHttp.route(api, { path: "/graphql", services: Layer.merge(viewer, UserLoader.layer) })
 ```
 
 - Each request has services of its own, also when the rest of the application is built from the same layer. So nothing that a loader remembers reaches another user. Services that all requests share, such as a pool of connections, belong in `HttpRouter.provideRequest`. That builds them once, when the server starts, although its name says otherwise.
@@ -252,11 +308,15 @@ const route = GqlHttp.route(api, { path: "/graphql", services: Layer.merge(viewe
 
 ### Authenticate before anything else
 
-A middleware of the router runs before the route reads the body or the document. Here `route` is the one from the block above, and `isSignedIn` is a function of your own, which returns an `Effect` of a boolean:
+A middleware of the router runs before the route reads the body or the document. Here `route` is the one from the block above:
 
 ```ts
 import { Effect, Layer } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { route } from "./route.ts"
+
+// A function of your own.
+declare const isSignedIn: (authorization: string | undefined) => Effect.Effect<boolean>
 
 const signedIn = HttpRouter.middleware((handled) => Effect.gen(function*() {
   const { headers, method } = yield* HttpServerRequest.HttpServerRequest
@@ -284,8 +344,9 @@ The router of Effect matches more than the exact path. By default `/GRAPHQL`, `/
 
 ```ts
 import { FindMyWay, HttpRouter } from "effect/http"
+import { route } from "./route.ts"
 
-HttpRouter.serve(route, { routerConfig: FindMyWay.strictConfig })
+const server = HttpRouter.serve(route, { routerConfig: FindMyWay.strictConfig })
 ```
 
 It is no replacement for a check behind the router. A client that writes its own request can still reach the route with `*graphql`, which does not start with a slash, or with `/graphql#a`. A parameter in the path, as in `/:tenant/graphql`, still accepts other spellings of its value.
@@ -302,6 +363,9 @@ Clients that are not a browser do not send these headers, and nothing changes fo
 If your pages are on another origin, name each one:
 
 ```ts
+import * as GqlHttp from "@nkootstra/effect-graphql/http"
+import { api } from "./schema.ts"
+
 const route = GqlHttp.route(api, {
   path: "/graphql",
   allowedOrigins: ["https://app.example.com"],
@@ -405,31 +469,34 @@ When a resolver fails with something that the client may not see, the log has it
 **Over HTTP, GET requests have the document and the variables in their URL.** The span that Effect makes for each request records that URL, and so do most proxies. Hide these parameters around the server:
 
 ```ts
-import { UrlParams } from "effect/http"
+import { Layer } from "effect"
+import { HttpRouter, UrlParams } from "effect/http"
+import { route } from "./route.ts"
 
-const Redacted = Layer.succeed(UrlParams.CurrentRedactedNames, ["query", "variables", "extensions"])
+const redacted = Layer.succeed(UrlParams.CurrentRedactedNames, ["query", "variables", "extensions"])
 
-HttpRouter.serve(GraphQL).pipe(Layer.provide(Redacted))
+const server = HttpRouter.serve(route).pipe(Layer.provide(redacted))
 ```
 
 This replaces the default list of Effect, which has the signatures of a few cloud services. Add these names again if your URLs have them.
 
 ## Mutations
 
-The `Users` of [the first example](#run-a-query) can only find a user. Here it also has a method `rename: (id: string, name: string) => Effect.Effect<typeof User.Type | null, NotAllowed>`:
+A mutation is a field like any other, below `mutation`. This one adds to [the first example](#run-a-query):
 
 ```ts
-const api = Gql.schema({
-  query: { /* as before */ },
-  mutation: {
-    renameUser: Gql.field({
-      args: { id: Gql.nonNull(Gql.ID), name: Gql.nonNull(Gql.String) },
-      output: UserType,
-      resolve: (_, { id, name }) => Users.use((users) => users.rename(id, name)),
-      errors: () => ({ message: "You cannot rename this user" })
-    })
-  }
+// mutations.ts
+import * as Gql from "@nkootstra/effect-graphql"
+import { user, Users, UserType } from "./schema.ts"
+
+export const renameUser = Gql.field({
+  args: { id: Gql.nonNull(Gql.ID), name: Gql.nonNull(Gql.String) },
+  output: UserType,
+  resolve: (_, { id, name }) => Users.use((users) => users.rename(id, name)),
+  errors: () => ({ message: "You cannot rename this user" })
 })
+
+export const api = Gql.schema({ query: { user }, mutation: { renameUser } })
 ```
 
 The root fields of a mutation run one after the other, in the order of the document. A root field is complete when everything that the client selects below it is, and only then the next one starts. The fields below it run at the same time, like those of a query, so write in the root fields only.
@@ -451,6 +518,15 @@ This is new after 0.1.0-beta.0 for the resolvers of the root fields of a mutatio
 Wait for the work in the resolver when the client has to know that it is done. Otherwise start it with `Effect.forkIn`, in a scope that lives as long as your application. A service can take the scope of its layer:
 
 ```ts
+import { Context, Effect, Layer } from "effect"
+
+class Mailer extends Context.Service<Mailer, {
+  readonly send: (to: string) => Effect.Effect<void>
+}>()("app/Mailer") {}
+
+// A function of your own.
+declare const deliver: (to: string) => Effect.Effect<void>
+
 const MailerLive = Layer.effect(Mailer, Effect.gen(function*() {
   const scope = yield* Effect.scope
   return { send: (to: string) => Effect.asVoid(Effect.forkIn(deliver(to), scope)) }
@@ -461,17 +537,15 @@ Provide this layer to the application, and not as the layer of a request or an e
 
 ## Batching
 
-A list of posts that each load their author asks the backend once for each post. With a loader, the fields ask together. It is a `Cache` of Effect in front of a `RequestResolver` of Effect. This adds to [the first example](#run-a-query), whose `Users` here also has `findMany: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<typeof User.Type>, Unavailable>`:
+A list of posts that each load their author asks the backend once for each post. With a loader, the fields ask together. It is a `Cache` of Effect in front of a `RequestResolver` of Effect. It uses `findMany` of the `Users` in [the first example](#run-a-query):
 
 ```ts
-import { Cache, Context, Effect, Exit, Request, RequestResolver } from "effect"
+// loader.ts
+import { Cache, Context, Effect, Exit, Layer, Request, RequestResolver, Schema } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { type Unavailable, type User, Users, UserType } from "./schema.ts"
 
-class Unavailable extends Schema.TaggedError<Unavailable>()("Unavailable", {}) {}
-const Post = Schema.Struct({ title: Schema.String, authorId: Schema.String })
-
-class GetUser extends Request.TaggedClass("GetUser")<{ readonly id: string }, typeof User.Type | null, Unavailable> {}
-
-class UserLoader extends Context.Service<UserLoader, Cache.Cache<GetUser, typeof User.Type | null, Unavailable>>()("app/UserLoader") {}
+export class GetUser extends Request.TaggedClass("GetUser")<{ readonly id: string }, User | null, Unavailable> {}
 
 const makeUserLoader = Effect.gen(function*() {
   const users = yield* Users
@@ -484,18 +558,29 @@ const makeUserLoader = Effect.gen(function*() {
   ))
 })
 
-const author = Gql.field({
-  output: UserType,
-  resolve: (post: typeof Post.Type) => UserLoader.use((loader) => Cache.get(loader, new GetUser({ id: post.authorId }))),
-  errors: () => ({ message: "The author is not available" })
+export class UserLoader extends Context.Service<UserLoader, Cache.Cache<GetUser, User | null, Unavailable>>()("app/UserLoader") {
+  static readonly layer = Layer.effect(UserLoader, makeUserLoader)
+}
+
+const Post = Schema.Struct({ title: Schema.String, authorId: Schema.String })
+
+export const PostType = Gql.object("Post", Post, {
+  title: Gql.property("title", Gql.nonNull(Gql.String)),
+  author: Gql.field({
+    output: UserType,
+    resolve: (post) => UserLoader.use((loader) => Cache.get(loader, new GetUser({ id: post.authorId }))),
+    errors: () => ({ message: "The author is not available" })
+  })
 })
 
-const result = yield* Gql.execute(compiled, request).pipe(Effect.provideServiceEffect(UserLoader, makeUserLoader))
+/** Runs each operation with a loader of its own. */
+export const withLoader = <A, E, R>(operation: Effect.Effect<A, E, R>) =>
+  Effect.provideServiceEffect(operation, UserLoader, makeUserLoader)
 ```
 
 Complete each request by its key, as above, and not by its position: a backend can return rows in another order, or leave some out. `Exit.fail` gives one request an error, and the others keep their result. When the whole resolver fails, all requests that have no result yet get that error. Each field has its own error, with its own path.
 
-**Make a loader for each operation.** It answers from memory without asking who wants to know, so one that two users share gives the data of one to the other. `Effect.provideServiceEffect` around `execute` makes a new one each time, and so does the [`services` layer](#services-of-a-request) of the HTTP route. `Layer` does not when an outer layer has built the same one before, so do not put a loader in the layer of your application. Neither does `Effect.cached(makeUserLoader)`, which makes one loader and gives it to all operations. The `RequestResolver` can be shared, because each loader keeps its own batches. One that remembers results itself, such as that of `RequestResolver.withCache`, also shares those between all operations.
+**Make a loader for each operation.** It answers from memory without asking who wants to know, so one that two users share gives the data of one to the other. `Effect.provideServiceEffect` around `execute`, as in `withLoader`, makes a new one each time, and so does the [`services` layer](#services-of-a-request) of the HTTP route. `Layer` does not when an outer layer has built the same one before, so do not put a loader in the layer of your application. Neither does `Effect.cached(makeUserLoader)`, which makes one loader and gives it to all operations. The `RequestResolver` can be shared, because each loader keeps its own batches. One that remembers results itself, such as that of `RequestResolver.withCache`, also shares those between all operations.
 
 ### When a batch forms
 
@@ -520,6 +605,11 @@ There is one exception. When a second lookup, mostly of another operation, has w
 A loader keeps what it has read until the operation ends. The root fields of a mutation share it, so a field that writes has to say what changed:
 
 ```ts
+import { Cache, Effect } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { GetUser, UserLoader } from "./loader.ts"
+import { Users, UserType } from "./schema.ts"
+
 const renameUser = Gql.field({
   args: { id: Gql.nonNull(Gql.ID), name: Gql.nonNull(Gql.String) },
   output: UserType,
@@ -538,26 +628,26 @@ The next field that asks for the user reads it again, and the other users stay i
 
 ## Authorization
 
-The library has no rules of its own for who may see what. A resolver asks a service of the request, and fails when the answer is no:
+The library has no rules of its own for who may see what. A resolver asks a service of the request, and fails when the answer is no. This `Viewer` is the one from [Services of a request](#services-of-a-request):
 
 ```ts
-class Viewer extends Context.Service<Viewer, { readonly id: string; readonly tenant: string }>()("app/Viewer") {}
-
-class NotAllowed extends Schema.TaggedError<NotAllowed>()("NotAllowed", {}) {}
+import { Effect } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { Viewer } from "./route.ts"
+import { NotAllowed, type User } from "./schema.ts"
 
 const onlyFor = (id: string) =>
   Viewer.use((viewer) => viewer.id === id ? Effect.void : Effect.fail(new NotAllowed()))
 
+// A field of the type `User`.
 const email = Gql.field({
   output: Gql.String,
   resolve: (user: User) => Effect.as(onlyFor(user.id), user.email),
   errors: () => ({ message: "Users can only see their own email address" })
 })
-
-const result = yield* Gql.execute(compiled, request).pipe(Effect.provideService(Viewer, viewer))
 ```
 
-A denied field is an ordinary error of that field: it has the message of `errors` and its own path, and the other fields keep their data. `Viewer` is part of the type of the schema, so the effect of `execute` needs it, and TypeScript refuses to run that before you provide it.
+A denied field is an ordinary error of that field: it has the message of `errors` and its own path, and the other fields keep their data. `Viewer` is part of the type of the schema, so the effect of `execute` needs it, and TypeScript refuses to run that before you provide it. The HTTP route takes it from [the `services` layer](#services-of-a-request). Without HTTP, put `Effect.provideService(Viewer, { id: "1" })` around `execute`.
 
 - **Put the check before the work.** What comes after it in the resolver does not run for a field that is denied. A write that is denied writes nothing.
 - **Make the field nullable.** Without that, one denied field makes the object that it is in null, and also what that is in, up to the first place where null is allowed.
@@ -569,12 +659,26 @@ A denied field is an ordinary error of that field: it has the message of `errors
 A loader answers a field from memory, so a check inside its resolver does not run again for the next field. Check in the field, before `Cache.get`, or put everything that the answer depends on in the request. Two requests are the same only when all their fields are equal:
 
 ```ts
+import { type Effect, Request, RequestResolver } from "effect"
+import type { NotAllowed } from "./schema.ts"
+
+interface Invoice {
+  readonly id: string
+  readonly total: number
+}
+
 class GetInvoice extends Request.TaggedClass("GetInvoice")<{
   readonly tenant: string
   readonly viewer: string
   readonly columns: string
   readonly id: string
 }, Invoice | null, NotAllowed> {}
+
+// A function of your own, which completes each entry.
+declare const readInvoices: (
+  entries: ReadonlyArray<Request.Entry<GetInvoice>>,
+  shared: { readonly tenant: string; readonly viewer: string; readonly columns: string }
+) => Effect.Effect<void>
 
 const invoices = RequestResolver.makeGrouped({
   key: ({ request: { columns, tenant, viewer } }: Request.Entry<GetInvoice>) => ({ columns, tenant, viewer }),
@@ -591,15 +695,18 @@ With a loader for each operation and a resolver that remembers nothing, operatio
 These exist in the version after 0.1.0-beta.0. A root field of a subscription is made with `Gql.subscription`. Its `subscribe` returns a `Stream` of Effect with the events, and its `resolve` runs for each event:
 
 ```ts
+// subscription.ts
 import { Context, Effect, PubSub, Result, Schema, Stream } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { user } from "./schema.ts"
 
 const Message = Schema.Struct({ room: Schema.String, text: Schema.String })
 const MessageType = Gql.object("Message", Message, { text: Gql.property("text", Gql.nonNull(Gql.String)) })
 
-class Messages extends Context.Service<Messages, PubSub.PubSub<typeof Message.Type>>()("app/Messages") {}
+export class Messages extends Context.Service<Messages, PubSub.PubSub<typeof Message.Type>>()("app/Messages") {}
 
-const api = Gql.schema({
-  query: { /* as before */ },
+export const api = Gql.schema({
+  query: { user },
   subscription: {
     messageAdded: Gql.subscription({
       args: { room: Gql.nonNull(Gql.ID) },
@@ -614,7 +721,7 @@ const api = Gql.schema({
   }
 })
 
-const program = Effect.gen(function*() {
+export const program = Effect.gen(function*() {
   const compiled = yield* Gql.compile(api)
   const started = yield* Gql.subscribe(compiled, { document: `subscription { messageAdded(room: "1") { text } }` })
   if (Result.isFailure(started)) return yield* Effect.log(started.failure)
@@ -645,9 +752,20 @@ In each case the source is released once, after the event that runs. The stream 
 `execute` runs once, and a subscription for as long as its client stays. So give the services that belong to one operation, such as a viewer and loaders, as a layer:
 
 ```ts
-const started = yield* Gql.subscribe(compiled, request, {
-  services: Layer.merge(viewer, Layer.effect(UserLoader, makeUserLoader)),
-  timeout: "10 seconds"
+import { Effect, Layer } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { UserLoader } from "./loader.ts"
+import { Viewer } from "./route.ts"
+import { api } from "./subscription.ts"
+
+const viewer = Layer.succeed(Viewer, { id: "1" })
+
+const program = Effect.gen(function*() {
+  const compiled = yield* Gql.compile(api)
+  return yield* Gql.subscribe(compiled, { document: `subscription { messageAdded(room: "1") { text } }` }, {
+    services: Layer.merge(viewer, UserLoader.layer),
+    timeout: "10 seconds"
+  })
 })
 ```
 
@@ -678,7 +796,7 @@ curl -N http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' -H 'Ac
   -d '{"query":"subscription { messageAdded(room: \"1\") { text } }"}'
 ```
 
-```
+```text
 :
 
 event: next
@@ -757,18 +875,37 @@ graphql-sse sends a `POST` with the headers that you give it, and stops at `comp
 The function in `errors` returns a `message` for people and, after 0.1.0-beta.0, a `code` for programs:
 
 ```ts
+import { Effect, Schema } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { NotAllowed, type User, user, users, UserType } from "./schema.ts"
+
+class AlreadyInvited extends Schema.TaggedError<AlreadyInvited>()("AlreadyInvited", {}) {}
+
+// Your own code. Here nobody may invite people.
+const inviteUser = (_email: string): Effect.Effect<User, AlreadyInvited | NotAllowed> => Effect.fail(new NotAllowed())
+
 const invite = Gql.field({
   args: { email: Gql.nonNull(Gql.String) },
   output: UserType,
-  resolve: (_, { email }) => inviteUser(email), // fails with AlreadyInvited or NotAllowed
+  resolve: (_, { email }) => inviteUser(email),
   errors: (error) => error._tag === "AlreadyInvited"
     ? { message: "This person has an invitation already", code: "ALREADY_INVITED" }
     : { message: "You cannot invite people", code: "NOT_ALLOWED" }
 })
+
+const program = Effect.gen(function*() {
+  const compiled = yield* Gql.compile(Gql.schema({ query: { user }, mutation: { invite } }))
+  return yield* Gql.execute(compiled, { document: `mutation { invite(email: "grace@example.com") { name } }` })
+})
+
+const { errors } = await Effect.runPromise(program.pipe(Effect.provide(users)))
+console.log(JSON.stringify(errors))
 ```
 
+This prints:
+
 ```json
-{ "message": "You cannot invite people", "path": ["invite"], "locations": [{ "line": 1, "column": 12 }], "extensions": { "code": "NOT_ALLOWED" } }
+[{"message":"You cannot invite people","path":["invite"],"locations":[{"line":1,"column":12}],"extensions":{"code":"NOT_ALLOWED"}}]
 ```
 
 - **A code is public,** like the message. Everyone who can send the request can read it, so do not put an ID or the code of a database error in it.
@@ -781,6 +918,8 @@ const invite = Gql.field({
 Fields, arguments, enum values and the fields of input objects are declared in a record, and the library takes their types from the type of that record. TypeScript lets a record have more entries than its type says, for example after a spread of a `Record<string, ...>`, or when a constant has a narrower type:
 
 ```ts
+import * as Gql from "@nkootstra/effect-graphql"
+
 const more: Record<string, typeof Gql.ID> = { email: Gql.ID }
 const By = Gql.oneOf("By", { id: Gql.ID, ...more }) // the type only has `id`, and clients can also send `email`
 ```
@@ -802,7 +941,32 @@ Write the record in the call, without a spread of a record whose keys TypeScript
 Fields are plain values, so a file can export records of them, and one file puts these together:
 
 ```ts
-// users.ts exports `const userFields = { query: { user, users }, mutation: { rename } }`, and posts.ts has `postFields`
+// user-fields.ts
+import { renameUser } from "./mutations.ts"
+import { user } from "./schema.ts"
+
+export const userFields = { query: { user }, mutation: { renameUser } }
+```
+
+```ts
+// post-fields.ts
+import { Effect } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { PostType } from "./loader.ts"
+
+const posts = Gql.field({
+  output: Gql.list(PostType),
+  resolve: () => Effect.succeed([{ title: "Notes", authorId: "1" }])
+})
+
+export const postFields = { query: { posts }, mutation: {} }
+```
+
+```ts
+import * as Gql from "@nkootstra/effect-graphql"
+import { postFields } from "./post-fields.ts"
+import { userFields } from "./user-fields.ts"
+
 const api = Gql.schema({
   query: { ...userFields.query, ...postFields.query },
   mutation: { ...userFields.mutation, ...postFields.mutation }
@@ -814,13 +978,22 @@ TypeScript knows the keys of these records, and the schema needs the services of
 ### Enums and your own scalars
 
 ```ts
+import { type DateTime, type Effect, Schema } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+
 const Role = Gql.enum("Role", { ADMIN: "admin", GUEST: "guest" })
-const DateTime = Gql.scalar("DateTime", { codec: Schema.DateTimeUtcFromString })
+const Time = Gql.scalar("DateTime", { codec: Schema.DateTimeUtcFromString })
+
+// A function of your own.
+declare const findJoined: (
+  role: "admin" | "guest",
+  since: DateTime.Utc | null | undefined
+) => Effect.Effect<ReadonlyArray<DateTime.Utc>>
 
 const joined = Gql.field({
-  args: { role: Gql.withDefault(Gql.nonNull(Role), "guest"), since: DateTime },
-  output: Gql.list(DateTime),
-  resolve: (_, { role, since }) => findJoined(role, since) // role is "admin" | "guest", since is DateTime.Utc | null | undefined
+  args: { role: Gql.withDefault(Gql.nonNull(Role), "guest"), since: Time },
+  output: Gql.list(Time),
+  resolve: (_, { role, since }) => findJoined(role, since)
 })
 ```
 
@@ -830,6 +1003,9 @@ const joined = Gql.field({
 - **A codec has to limit its own work.** It runs for each object that a field is read from, and nothing can interrupt it while it does. So give a text or a number a maximum length before you do something with it that takes long. Reading an integer of 125,000 digits takes milliseconds, and a query can ask for that 1,000 times:
 
 ```ts
+import { Schema } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+
 const Digits = Schema.String.check(Schema.isMaxLength(1_000))
 
 const Big = Gql.scalar("Big", {
@@ -841,6 +1017,15 @@ const Big = Gql.scalar("Big", {
 ### Interfaces and unions
 
 ```ts
+import { Effect, Schema } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+
+const BookRow = Schema.Struct({ id: Schema.String, title: Schema.String })
+const AuthorRow = Schema.Struct({ id: Schema.String, name: Schema.String })
+
+// A function of your own.
+declare const findBooks: (text: string) => Effect.Effect<ReadonlyArray<typeof BookRow.Type>>
+
 const Node = Gql.interface("Node", { id: Gql.signature({ output: Gql.nonNull(Gql.ID) }) })
 
 const Book = Gql.object("Book", BookRow, {
@@ -871,6 +1056,14 @@ const search = Gql.field({
 ### Input objects
 
 ```ts
+import type { Effect } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { type User, UserType } from "./schema.ts"
+
+// Functions of your own.
+declare const findById: (id: string, size: number) => Effect.Effect<ReadonlyArray<User>>
+declare const findByEmail: (email: string, size: number, after: string | null | undefined) => Effect.Effect<ReadonlyArray<User>>
+
 const By = Gql.oneOf("UserBy", { id: Gql.ID, email: Gql.String })
 const Page = Gql.input("Page", { size: Gql.withDefault(Gql.nonNull(Gql.Int), 10), after: Gql.ID })
 
@@ -892,6 +1085,9 @@ const find = Gql.field({
 ### Descriptions, deprecation and directives
 
 ```ts
+import * as Gql from "@nkootstra/effect-graphql"
+import { Users, UserType } from "./schema.ts"
+
 const Owner = Gql.directive("owner", {
   args: { team: Gql.nonNull(Gql.String) },
   locations: ["OBJECT", "FIELD_DEFINITION"]
@@ -903,7 +1099,8 @@ const user = Gql.field({
   appliedDirectives: [Gql.apply(Owner, { team: "accounts" })],
   args: { id: Gql.annotate(Gql.nonNull(Gql.ID), { description: "From the URL of the profile." }) },
   output: UserType,
-  resolve: (_, { id }) => findUser(id)
+  resolve: (_, { id }) => Users.use((users) => users.find(id)),
+  errors: () => ({ message: "You cannot see this user" })
 })
 ```
 
@@ -928,22 +1125,36 @@ With them, a client says which fields of a fragment or items of a list may come 
 They are off until your schema lists them, and it can list one without the other:
 
 ```ts
-const api = Gql.schema({ query, directives: [Gql.defer, Gql.stream] })
+// parts.ts
+import * as Gql from "@nkootstra/effect-graphql"
+import { user } from "./schema.ts"
+
+export const api = Gql.schema({ query: { user }, directives: [Gql.defer, Gql.stream] })
 ```
 
 **Listing them is the only switch in your server.** Clients can then also ask for [parts over HTTP](#parts-over-http), and a proxy in front of it has to pass these on. Leave a directive out of the list to turn its parts off. That also refuses every document that uses it, because such a document is then not valid. Introspection and `toSDL` have the directives that you list. No directive of your own can have the name `defer` or `stream`.
 
-`Gql.executeIncrementally` gives the parts in your own process, as a `Stream`. Here `compiled` is the compiled `api`, and `users` the layer from [the first example](#run-a-query):
+`Gql.executeIncrementally` gives the parts in your own process, as a `Stream`. Here `users` is the layer from [the first example](#run-a-query):
 
 ```ts
-import { Console, Stream } from "effect"
+import { Console, Effect, Stream } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { api } from "./parts.ts"
+import { users } from "./schema.ts"
 
 const document = `{ user(id: "1") { id ... @defer { name } } }`
 
-const program = Gql.executeIncrementally(compiled, { document }, { services: users, timeout: "30 seconds" }).pipe(
-  Stream.runForEach((result) => Console.log(JSON.stringify(result)))
-)
+const program = Effect.gen(function*() {
+  const compiled = yield* Gql.compile(api)
+  yield* Gql.executeIncrementally(compiled, { document }, { services: users, timeout: "30 seconds" }).pipe(
+    Stream.runForEach((result) => Console.log(JSON.stringify(result)))
+  )
+})
+
+await Effect.runPromise(program)
 ```
+
+This prints:
 
 ```json
 {"data":{"user":{"id":"1"}},"pending":[{"id":"0","path":["user"]}],"hasNext":true}
@@ -976,7 +1187,7 @@ curl -N http://127.0.0.1:4000/graphql -H 'Content-Type: application/json' \
   -d '{"query":"{ user(id: 1) { id ... @defer { name } } }"}'
 ```
 
-```
+```text
 
 ---
 content-type: application/json; charset=utf-8
@@ -1035,11 +1246,25 @@ A default has to fit in the GraphQL language, in at most 1,000,000 characters. W
 `toSDL` writes a compiled schema in the GraphQL language, for tools that read a file:
 
 ```ts
-const compiled = yield* Gql.compile(api)
-const text = Gql.toSDL(compiled)
-// type Query {
-//   user(id: ID!): User
-// }
+import { Effect } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { api } from "./schema.ts"
+
+const compiled = await Effect.runPromise(Gql.compile(api))
+console.log(Gql.toSDL(compiled))
+```
+
+This prints:
+
+```graphql
+type Query {
+  user(id: ID!): User
+}
+
+type User {
+  id: ID!
+  name: String!
+}
 ```
 
 The text has what introspection has about your own types and directives, and also the directives that you apply. It leaves out what every service has. The same declaration always gives the same text, so you can commit it and see in a review what a change means for clients.
@@ -1051,9 +1276,23 @@ When you deprecate a directive or apply one to a directive, the text has that to
 A [schema coordinate](https://spec.graphql.org/September2026/#sec-Schema-Coordinates) is a short text that names one part of a schema, for tools that report about it. After 0.1.0-beta.0, `resolveCoordinate` finds the part in a compiled schema:
 
 ```ts
-const compiled = yield* Gql.compile(api)
-const element = yield* Gql.resolveCoordinate(compiled, "Query.user(id:)")
-// Some({ kind: "FieldArgument", type: "Query", field: "user", argument: "id" })
+import { Effect, Option } from "effect"
+import * as Gql from "@nkootstra/effect-graphql"
+import { api } from "./schema.ts"
+
+const program = Effect.gen(function*() {
+  const compiled = yield* Gql.compile(api)
+  return yield* Gql.resolveCoordinate(compiled, "Query.user(id:)")
+})
+
+const element = await Effect.runPromise(program)
+console.log(JSON.stringify(Option.getOrNull(element)))
+```
+
+This prints:
+
+```json
+{"kind":"FieldArgument","type":"Query","field":"user","argument":"id"}
 ```
 
 | Coordinate | `kind` |
