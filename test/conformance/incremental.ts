@@ -287,9 +287,9 @@ const describe = ({ errors, kind, label, path }: Part): string => text([kind, pa
  * one of two parts at a place. The contract tests have cases for these.
  *
  * One difference that it reports is not a fault of the library. When two parts
- * share a field with a `@defer` below it, GraphQL.js 17.2.0 gives that one to the
- * first of these only, and loses it when the first one fails. The proposal
- * collects the fields below each of them apart.
+ * share a field, GraphQL.js 17.2.0 gives a fragment below it to the first of these
+ * only, and loses it when the first one fails. The proposal collects the fields
+ * below each of them apart. The tests have a case for this.
  */
 export const partDifferences = (ours: Merged, reference: Merged): ReadonlyArray<string> => {
   const failedStreams = ours.parts.filter((part) => part.kind === "stream" && part.errors !== undefined)

@@ -176,6 +176,38 @@ describe("generated cases with parts", () => {
   })
 })
 
+describe("a @defer below a field that two parts share", () => {
+  const input = {
+    id: "shared",
+    schema: `${incremental} type Query { user: User } type User { id: ID name: String! best: User }`,
+    root: { user: { id: "1", name: { $error: "It failed" }, best: { id: "2" } } },
+    document: `{ user { ... @defer(label: "one") { name ...F } ... @defer(label: "two") { ...F } } }
+      fragment F on User { best { ...G @defer(label: "inner") } }
+      fragment G on User { id }`
+  }
+  const mergedOf = (outcome: Outcome | undefined) => {
+    const { merged: whole, problems } = mergePayloads(input.id, outcome?.payloads ?? [])
+    expect(problems).toEqual([])
+    return { data: whole.data, parts: whole.parts.map(({ errors, label }) => [label, errors === undefined ? "arrived" : "failed"]) }
+  }
+
+  // The proposal collects the fields below "best" for each part, so the inner one also belongs to "two".
+  it("arrives with the library when one of these fails", () => {
+    expect(mergedOf(runNative([input]).outcomes[input.id]?.divided)).toEqual({
+      data: { user: { best: { id: "2" } } },
+      parts: [["one", "failed"], ["two", "arrived"], ["inner", "arrived"]]
+    })
+  })
+
+  // When this fails, GraphQL.js has changed. If it then gives the same as the library, `partDifferences` no longer has to name this.
+  it("is lost by GraphQL.js 17.2.0, which gives it to the first one only", () => {
+    expect(mergedOf(runReference([input]).outcomes[input.id])).toEqual({
+      data: { user: { best: {} } },
+      parts: [["one", "failed"], ["two", "arrived"]]
+    })
+  })
+})
+
 describe("harness only: the payloads of one response", () => {
   const first = {
     data: { user: { id: "1", friends: [{ name: "Bo" }] } },
