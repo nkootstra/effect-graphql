@@ -19,8 +19,6 @@ ${fenced("ts", "// main.ts\nconsole.log(4)\n")}
 This prints:
 
 ${fenced("json", "4\n")}
-## What a document can use
-
 ## Serve it over HTTP
 
 ${fenced("sh", "npm install platform\n")}
@@ -31,7 +29,7 @@ Send this:
 
 ${fenced("sh", "curl http://127.0.0.1:4000/graphql\n")}
 ${fenced("json", "{}\n")}
-\`route\` takes the options
+## Limits
 `
 
 describe("the first program and the first server of the README", () => {

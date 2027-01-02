@@ -19,8 +19,8 @@ const block = (text: string, language: string): string => {
 
 /** What the README of the library says about its first program and its first server: the commands, the code, and what each answers. */
 export const readQuickstart = (readme: string) => {
-  const section = between(readme, "## Serve it over HTTP\n", "\n`route` takes the options")
-  const query = between(readme, "## Run a query\n", "## What a document can use\n")
+  const section = between(readme, "## Serve it over HTTP\n", "\n## Limits\n")
+  const query = between(readme, "## Run a query\n", "## Serve it over HTTP\n")
   const install = between(readme, "## Install\n", "## Run a query\n")
   const [platform = "", ...afterInstall] = section.split("```sh\n").slice(1)
   const request = afterInstall.join("```sh\n")

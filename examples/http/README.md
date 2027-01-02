@@ -146,11 +146,11 @@ npm install
 - **Services of a request** come from the `services` layer. The route builds it in the scope of the request, so its finalizers run when the request ends. The loader is one of these services, because it remembers what it read.
 - **A subscription** gets its events from a `PubSub` in `Users`. The route builds the `services` layer when it starts, and again for each event.
 - **A client that disconnects** interrupts the fiber of its request. That interrupts the resolvers, and runs their finalizers and those of the `services` layer.
-The [README of the library](../../packages/graphql/README.md#what-a-client-gets) lists the status of each kind of request.
+[What a client gets](../../docs/http.md#what-a-client-gets) lists the status of each kind of request.
 
 ## What is missing
 
 - **Authentication.** The server believes the `X-User-Id` header.
 - **A limit on the number of requests and open subscriptions** of each client.
 - **A `timeout` of the Node server**, which closes the connection of a client that does not read.
-- **An exporter** for the [spans and metrics](../../packages/graphql/README.md#observe-requests) of the library.
+- **An exporter** for the [spans and metrics](../../docs/observability.md) of the library.

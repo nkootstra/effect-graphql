@@ -99,6 +99,10 @@ describe("coverage reconciliation", () => {
 describe("the support page", () => {
   const table = capabilityTable(coverage)
 
+  it("says when a capability is planned that is not ready", () => {
+    expect(table).toBe("| Capability | Status |\n|---|---|\n| Parsing | Partly supported, planned for text queries |\n| HTTP | Supported |")
+  })
+
   it("matches when its first table is the capability table", () => {
     expect(supportPageMatches(`# Support\n\n${table}\n\nMore.\n\n| Node |\n|---|\n`, coverage)).toBe(true)
   })
