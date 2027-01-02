@@ -4,7 +4,7 @@ import { HttpRouter, HttpServerRequest, HttpServerRespondable, HttpServerRespons
 import { TestClock } from "effect/testing"
 import * as GqlHttp from "../../src/http.ts"
 import * as Gql from "../../src/index.ts"
-import { json, open, origin, send, withServer, written } from "./server.ts"
+import { json, open, origin, send, type Sent, withServer, written } from "./server.ts"
 
 /** What Apollo Client 4.3.12 sends with the handler for this format. */
 const accept = "multipart/mixed;incrementalSpec=v0.2,application/graphql-response+json,application/json;q=0.9"
@@ -218,6 +218,32 @@ describe("who gets a response in parts", () => {
       expect([reply.status, { ...reply.headers, date: "" }, reply.body]).toEqual([sameStatus, { ...sameHeaders, date: "" }, same])
     }).pipe(withServer(GqlHttp.route(schema, { path: "/graphql" })))
   })
+
+  // A response in parts runs in a fiber of its own, and costs more.
+  it.effect.each<readonly [what: string, field: string, query: string, sent: Omit<Sent, "headers">]>([
+    ["a query", "user", "{ user { id } }", {}],
+    ["a mutation", "touch", "mutation { touch { id } }", {}],
+    ["a query in a GET", "user", "{ user { id } }", { method: "GET" }]
+  ])("does not change how %s without the directives runs", ([, field, query, sent]) =>
+    Effect.gen(function*() {
+      const started = Effect.map(Metric.snapshot, (metrics) =>
+        metrics.reduce((sum, metric) => metric.type === "Counter" && metric.id === "child_fibers_started" ? sum + Number(metric.state.count) : sum, 0))
+      const fibersFor = Effect.fnUntraced(function*(document: string, accepted: string) {
+        const before = yield* started
+        const reply = yield* sent.method === "GET"
+          ? send(undefined, { ...sent, headers: { accept: accepted }, url: `/graphql?query=${encodeURIComponent(document)}` })
+          : send({ query: document }, { ...sent, headers: { ...json, accept: accepted } })
+        expect(reply).toMatchObject({ status: 200, body: { data: { [field]: { id: "1" } } } })
+        return (yield* started) - before
+      })
+      const onlyJson = "application/graphql-response+json"
+      // The first request also starts what the server keeps.
+      yield* fibersFor(query, onlyJson)
+      const ordinary = yield* fibersFor(query, onlyJson)
+      expect(yield* fibersFor(query, accept)).toBe(ordinary)
+      // This one also comes at once, but takes the other way. It shows that the count sees the difference.
+      expect(yield* fibersFor(query.replace("id", "id ... @defer(if: false) { name }"), accept)).toBeGreaterThan(ordinary)
+    }).pipe(withServer(GqlHttp.route(makeApi().schema, { path: "/graphql" })), Metric.enableRuntimeMetrics))
 
   it.effect("decides whether a negative number of first items is an error, because nobody else gets parts", () => {
     const query = "{ users @stream(initialCount: -1) { id } }"

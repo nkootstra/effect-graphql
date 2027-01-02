@@ -7,9 +7,12 @@
     "run a prepared operation, 1,000 objects": { "fastest": 50, "batches": 0, "keys": 0 },
     "run a prepared operation, 40,000 objects": { "fastest": 1500, "batches": 0, "keys": 0 },
     "1,000 objects that need 50 keys": { "fastest": 200, "batches": 4, "keys": 50 },
+    "100 objects with a @defer each": { "fastest": 60, "batches": 4, "keys": 50 },
+    "1,000 objects with @stream": { "fastest": 30, "batches": 0, "keys": 0 },
     "100 fields that wait 20 ms": { "fastest": 400, "batches": 0, "keys": 0 },
     "interrupt an operation of 1,000 fields, 16 of them running": { "fastest": 50, "batches": 0, "keys": 0 },
-    "a request over HTTP, 10 objects": { "fastest": 15, "batches": 1, "keys": 10 }
+    "a request over HTTP, 10 objects": { "fastest": 15, "batches": 1, "keys": 10 },
+    "the same request from a client that accepts parts": { "fastest": 15, "batches": 1, "keys": 10 }
   },
   "growth": {
     "parse and check a document with 8,000 fields": { "from": "parse and check a document with 1,000 fields", "times": 20 },
